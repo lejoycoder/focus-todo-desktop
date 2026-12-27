@@ -83,6 +83,21 @@ public class QueryTests
     }
 
     [Fact]
+    public void CompletionFilterSkipsOutOfRangeTimestampsWithoutLosingValidResults()
+    {
+        var noon = new DateTimeOffset(Today.ToDateTime(new TimeOnly(12, 0), DateTimeKind.Local))
+            .ToUnixTimeMilliseconds();
+        Todo[] items = [
+            new Todo("microseconds", "").WithDone(true, noon * 1000),
+            new Todo("valid", "").WithDone(true, noon),
+            new Todo("underflow", "").WithDone(true, long.MinValue)
+        ];
+
+        var query = new TodoQuery { Completed = DoneRange.Today };
+        Assert.Equal("valid", Assert.Single(query.Apply(items, Today)).Id);
+    }
+
+    [Fact]
     public void ArchiveCutoffUsesElapsedTimeAndZeroDisables()
     {
         var done = new Todo("a", "").WithDone(true, 5000);

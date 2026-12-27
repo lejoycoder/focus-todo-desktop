@@ -80,6 +80,102 @@ public class RepositoryTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => repo.SaveAsync(saved, saved with { Lists = [] }));
     }
 
+    [Theory]
+    [InlineData(null, 0, null)]
+    [InlineData("Max", 1, "one")]
+    [InlineData("Sam", 2, "one")]
+    [InlineData("Sam", 1, "two")]
+    public async Task StaleReopenPreservesExternalUnlinkOrReplacement(string? bot, long number, string? uid)
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var empty = await repo.ReadAsync();
+        var original = await repo.SaveAsync(empty, empty with
+        {
+            Todos = [new("a", "A")
+            {
+                Done = true, DoneAt = 10, BotItem = new("Sam", 1) { Uid = "one", AutoTicked = true }
+            }]
+        });
+        var todo = original.Todos.Single();
+        var replacement = bot == null ? null : new BotItemLink(bot, number) { Uid = uid, AutoTicked = true };
+        await repo.SaveAsync(original, original with { Todos = [todo with { BotItem = replacement }] });
+
+        var saved = await repo.SaveAsync(original, original with { Todos = [todo.WithDone(false, 20)] });
+        var reopened = Assert.Single(saved.Todos);
+        Assert.False(reopened.Done);
+        Assert.Null(reopened.DoneAt);
+        Assert.Equal(replacement, reopened.BotItem);
+    }
+
+    [Fact]
+    public async Task StaleLinkEditsRespectExternalBotAndChatChanges()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var empty = await repo.ReadAsync();
+        var original = await repo.SaveAsync(empty, empty with
+        {
+            Todos = [new("a", "A")
+            {
+                Bot = new("Sam", "1"), BotChat = new("Sam", 10) { ChatId = "first" }
+            }]
+        });
+        var todo = original.Todos.Single();
+        var edit = todo with
+        {
+            Bot = todo.Bot! with { Server = "office" },
+            BotChat = todo.BotChat! with { Title = "old" }
+        };
+        var stale = original with { Todos = [edit] };
+        var unlinked = todo with { Bot = null, BotChat = null };
+        var detached = await repo.SaveAsync(original, original with { Todos = [unlinked] });
+        Assert.Equal(unlinked, (await repo.SaveAsync(original, stale)).Todos.Single());
+
+        var rebound = todo with { Bot = new("Sam", "2"), BotChat = new("Sam", 20) { ChatId = "second" } };
+        await repo.SaveAsync(detached, detached with { Todos = [rebound] });
+        Assert.Equal(rebound, (await repo.SaveAsync(original, stale)).Todos.Single());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StaleSaveKeepsExternalTodoOrderWithOrWithoutTextEdit(bool editText)
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var empty = await repo.ReadAsync();
+        var original = await repo.SaveAsync(empty, empty with { Todos = [new("a", "A"), new("b", "B")] });
+        var a = original.Todos[0];
+        var b = original.Todos[1];
+        await repo.SaveAsync(original, original with { Todos = [b, a] });
+
+        var edit = editText ? original with { Todos = [a with { Text = "Edited" }, b] } : original;
+        var saved = await repo.SaveAsync(original, edit);
+        Assert.Equal(["b", "a"], saved.Todos.Select(t => t.Id));
+        Assert.Equal(editText ? "Edited" : "A", saved.Todos[1].Text);
+    }
+
+    [Fact]
+    public async Task StaleSaveKeepsExternalListOrderAcrossLocalAddsAndDeletes()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var empty = await repo.ReadAsync();
+        var original = await repo.SaveAsync(empty, empty with
+        {
+            Lists = [.. empty.Lists, new("a", "A"), new("b", "B"), new("c", "C")]
+        });
+        var lists = original.Lists;
+        await repo.SaveAsync(original, original with
+        {
+            Lists = [lists[0], lists[2], new("other", "Other"), lists[1], lists[3]]
+        });
+
+        var saved = await repo.SaveAsync(original, original with
+        {
+            Lists = [lists[0], new("mine", "Mine"), lists[1] with { Title = "Edited" }, lists[2]]
+        });
+        Assert.Equal(["default", "b", "other", "a", "mine"], saved.Lists.Select(l => l.Id));
+        Assert.Equal("Edited", saved.Lists[3].Title);
+    }
+
     [Fact]
     public async Task WritersWaitForLiveLockThenRecoverStaleGuardAndLock()
     {

@@ -51,6 +51,8 @@ public sealed record TodoQuery
     {
         if (Completed == DoneRange.Any) return true;
         if (!todo.Done || todo.DoneAt is not long ms) return false;
+        if (ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
+            ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()) return false;
         var date = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime);
         return Completed switch
         {

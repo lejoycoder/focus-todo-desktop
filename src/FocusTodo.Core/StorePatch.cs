@@ -41,13 +41,20 @@ internal static class StorePatch
     {
         var previous = before.DistinctBy(id).ToDictionary(id);
         var present = latest.DistinctBy(id).ToDictionary(id);
+        var edits = after.DistinctBy(id).ToDictionary(id);
+
+        // Only a change in the relative order of retained IDs is a local reorder.
+        var beforeIds = before.Select(id);
+        var afterIds = after.Select(id);
+        var latestIds = latest.Select(id);
+        var reordered = !beforeIds.Intersect(afterIds).SequenceEqual(afterIds.Intersect(beforeIds));
+        var order = reordered ? afterIds.Union(latestIds) : latestIds.Union(afterIds);
         var result = new List<T>();
-        foreach (var edited in after.DistinctBy(id))
+        foreach (var key in order)
         {
-            var key = id(edited);
             if (!previous.TryGetValue(key, out var old))
-                result.Add(present.GetValueOrDefault(key) ?? edited);
-            else if (present.TryGetValue(key, out var current))
+                result.Add(present.GetValueOrDefault(key) ?? edits[key]);
+            else if (present.TryGetValue(key, out var current) && edits.TryGetValue(key, out var edited))
             {
                 if (old == edited) result.Add(current);
                 else
@@ -58,8 +65,6 @@ internal static class StorePatch
                 }
             }
         }
-        var ordered = result.Select(id).ToHashSet();
-        result.AddRange(latest.Where(item => !previous.ContainsKey(id(item)) && !ordered.Contains(id(item))));
         return result;
 
         static JsonObject Fields(T value) => JsonSerializer.SerializeToNode(value, StoreJson.Options)!.AsObject();
@@ -72,9 +77,25 @@ internal static class StorePatch
         foreach (var (key, value) in after)
         {
             if (JsonNode.DeepEquals(before[key], value)) continue;
-            if (before[key] is JsonObject old && value is JsonObject edited && target[key] is JsonObject latest)
-                Patch(latest, old, edited);
+            if (before[key] is JsonObject old && value is JsonObject edited)
+            {
+                // A nested edit must not recreate an object removed by another writer.
+                if (target[key] is JsonObject latest && SameBinding(key, old, latest))
+                    Patch(latest, old, edited);
+            }
             else target[key] = value?.DeepClone();
         }
+    }
+
+    private static bool SameBinding(string key, JsonObject before, JsonObject latest)
+    {
+        bool Same(string field) => JsonNode.DeepEquals(before[field], latest[field]);
+        return key switch
+        {
+            "botItem" => Same("botName") && Same("itemNumber") && Same("uid"),
+            "botChat" => Same("botName") && Same("botId") && Same("server") && Same("chatId") && Same("messageId"),
+            "bot" => Same("name") && Same("id") && Same("server"),
+            _ => true
+        };
     }
 }
