@@ -17,6 +17,14 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Build failed.' }
     dotnet test FocusTodo.sln --no-build -- RunConfiguration.TreatNoTestsAsError=true
     if ($LASTEXITCODE -ne 0) { throw 'Tests failed.' }
+
+    $shots = Join-Path $temp.FullName 'capture'
+    & (Join-Path $PSScriptRoot 'capture.ps1') -CaptureDir $shots
+    foreach ($name in '01-drawer-dark.png','02-wide-dark.png','03-drawer-light.png','04-expanded-edit.png') {
+        $file = Get-Item -LiteralPath (Join-Path $shots $name)
+        if ($file.Length -eq 0) { throw "Empty capture $name" }
+    }
+    Write-Host 'Headless desktop smoke test passed (4 PNGs).'
 }
 finally {
     $env:ORCA_FOCUS_TODO_DIR = $originalDir

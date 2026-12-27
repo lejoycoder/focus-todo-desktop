@@ -5,7 +5,12 @@ namespace FocusTodo.Core;
 public sealed record DesktopSettings : Extensible
 {
     public string Theme { get; init; } = "dark";
-    public int DrawerWidth { get; init; } = 400;
+    public int DrawerWidth { get; init; } = 420;
+    public int WideWidth { get; init; } = 920;
+    public int WideHeight { get; init; } = 780;
+    public int? WideX { get; init; }
+    public int? WideY { get; init; }
+    public bool IncludeArchived { get; init; }
     public bool Pinned { get; init; }
     public string GlobalHotkey { get; init; } = "";
     public bool StartAtLogin { get; init; }

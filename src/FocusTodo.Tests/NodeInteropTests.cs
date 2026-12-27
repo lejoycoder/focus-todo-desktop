@@ -122,4 +122,19 @@ public class NodeInteropTests : IDisposable
         Assert.Equal(21, result.Refs.Next["TODO"]);
         Assert.Single(Directory.GetFiles(paths.Directory));
     }
+
+    [Fact]
+    public async Task DesktopObservesCliWriteWithoutManualRefresh()
+    {
+        var vm = new Desktop.MainViewModel(paths, TimeProvider.System);
+        await vm.LoadAsync();
+        var updated = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        vm.PropertyChanged += (_, _) =>
+        {
+            if (vm.Open.FirstOrDefault() is { } item) updated.TrySetResult(item.Text);
+        };
+        await using var watch = vm.Watch(action => action(), error => updated.TrySetException(error));
+        await Cli("add", "外部写入");
+        Assert.Equal("外部写入", await updated.Task.WaitAsync(TimeSpan.FromSeconds(8)));
+    }
 }

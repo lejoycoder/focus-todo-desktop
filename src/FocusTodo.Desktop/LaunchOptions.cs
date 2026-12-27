@@ -1,0 +1,38 @@
+using FocusTodo.Core;
+
+namespace FocusTodo.Desktop;
+
+public record LaunchOptions(StorePaths Paths, string Mode, string? Theme, bool Tray, bool Hotkey, string? CaptureDir)
+{
+    public static LaunchOptions Parse(string[] args)
+    {
+        string? directory = null, theme = null, capture = null;
+        var mode = "drawer";
+        bool tray = true, hotkey = true;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string Value() => ++i < args.Length && !args[i].StartsWith("--") && !string.IsNullOrWhiteSpace(args[i])
+                ? args[i].Trim() : throw new ArgumentException("缺少参数值");
+            switch (args[i])
+            {
+                case "--no-tray": tray = false; break;
+                case "--no-hotkey": hotkey = false; break;
+                case "--data-dir": directory = Value(); break;
+                case "--theme": theme = Value(); break;
+                case "--capture-dir": capture = Value(); break;
+                case "--window-mode": mode = Value(); break;
+                default: throw new ArgumentException($"未知参数 {args[i]}");
+            }
+        }
+        if (theme is not (null or "dark" or "light") || mode is not ("wide" or "drawer" or "expanded"))
+            throw new ArgumentException("无效的主题或窗口模式");
+        if (capture != null)
+        {
+            var home = StorePaths.Resolve(environment: "").Directory;
+            if (directory == null || Path.GetRelativePath(home, directory) == ".")
+                throw new ArgumentException("离屏截图需要独立的 --data-dir");
+            tray = hotkey = false;
+        }
+        return new(StorePaths.Resolve(directory), mode, theme, tray, hotkey, capture);
+    }
+}
