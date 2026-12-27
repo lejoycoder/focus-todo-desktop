@@ -1,0 +1,62 @@
+<UserControl xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FocusTodo.Desktop" x:Class="FocusTodo.Desktop.Views.MainView"
+             x:DataType="vm:MainViewModel" Background="{DynamicResource Canvas}" Foreground="{DynamicResource Ink}"
+             FontFamily="Microsoft YaHei UI" FontSize="13">
+  <Grid RowDefinitions="Auto,*">
+    <Border Background="{DynamicResource Panel}" BorderThickness="0,0,0,1" BorderBrush="{DynamicResource Line}">
+      <StackPanel Margin="11,11,11,9" Spacing="8">
+        <Grid ColumnDefinitions="Auto,*,Auto" Height="32">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <Border Background="#7659ED" Width="22" Height="22" CornerRadius="7">
+              <TextBlock Text="&#xE73E;" Foreground="White" FontFamily="Segoe MDL2 Assets" FontWeight="Bold"
+                         HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <TextBlock x:Name="Brand" Text="Focus" FontFamily="Segoe UI" FontWeight="Bold" FontSize="16" VerticalAlignment="Center"/>
+            <Button x:Name="NeedsButton" Background="{DynamicResource Attention}" Foreground="{DynamicResource Amber}"
+                    ToolTip.Tip="定位 Needs you" CornerRadius="12" Padding="7,2" MinHeight="23">
+              <StackPanel Orientation="Horizontal" Spacing="4">
+                <Ellipse Width="6" Height="6" Fill="{DynamicResource Amber}"/>
+                <TextBlock x:Name="NeedsNumber" Text="{Binding NeedsCount}" FontWeight="Bold" FontSize="12"/>
+              </StackPanel>
+            </Button>
+          </StackPanel>
+          <StackPanel Grid.Column="2" Orientation="Horizontal">
+            <Button x:Name="Sort" Classes="icon" Content="&#xE8CB;" ToolTip.Tip="排序"/>
+            <Button x:Name="SearchButton" Classes="icon" Content="&#xE721;" ToolTip.Tip="搜索"/>
+            <Button x:Name="Filter" Classes="icon" Content="&#xE71C;" ToolTip.Tip="筛选"/>
+            <Button x:Name="History" Classes="icon" Content="&#xE787;" ToolTip.Tip="完成时间"/>
+            <Button x:Name="Refresh" Classes="icon" Content="&#xE72C;" ToolTip.Tip="刷新"/>
+            <Button x:Name="Pin" Classes="icon" Content="&#xE718;" ToolTip.Tip="图钉"/>
+            <Button x:Name="Wide" Classes="icon" Content="&#xE8A7;" ToolTip.Tip="切换宽窗"/>
+            <Button x:Name="ThemeButton" Classes="icon" Content="&#xE706;" ToolTip.Tip="切换深浅主题"/>
+            <Button x:Name="AddButton" Classes="icon primary" Content="&#xE710;" ToolTip.Tip="新建待办"/>
+          </StackPanel>
+        </Grid>
+        <Grid ColumnDefinitions="*,Auto,Auto">
+          <ScrollViewer x:Name="TabScroll" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="Tabs" Orientation="Horizontal" Spacing="2"/>
+          </ScrollViewer>
+          <Button Grid.Column="1" x:Name="AddList" Classes="icon" Content="&#xE710;" ToolTip.Tip="新建分类"/>
+          <Button Grid.Column="2" x:Name="Manage" Classes="icon" Content="&#xE712;" ToolTip.Tip="管理分类和导入导出"/>
+        </Grid>
+        <TextBox x:Name="Search" IsVisible="False" Watermark="搜索待办、标签、Bot 或短编号"/>
+        <StackPanel x:Name="Banner" Spacing="6" IsVisible="False"/>
+        <Button x:Name="Reset" IsVisible="False" Classes="selected"/>
+      </StackPanel>
+    </Border>
+    <ScrollViewer x:Name="Scroller" Grid.Row="1">
+      <StackPanel Name="Cards" Margin="12,12,12,20" Spacing="10"/>
+    </ScrollViewer>
+    <Button x:Name="Undo" Grid.Row="1" IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+            Classes="primary" Margin="14" Padding="16,8"/>
+    <Border Grid.RowSpan="2" x:Name="Overlay" IsVisible="False" Background="#88090A12">
+      <Border Classes="card" Margin="16" VerticalAlignment="Center" MaxWidth="550" Padding="18">
+        <ScrollViewer>
+          <StackPanel x:Name="Dialog" Spacing="12"/>
+        </ScrollViewer>
+      </Border>
+    </Border>
+    <Button Grid.RowSpan="2" x:Name="Notice" IsVisible="False" HorizontalAlignment="Center" VerticalAlignment="Bottom"
+            Background="{DynamicResource Soft}" Foreground="{DynamicResource Ink}" Margin="14" Padding="12,8"/>
+  </Grid>
+</UserControl>

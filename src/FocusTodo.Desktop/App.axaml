@@ -1,0 +1,79 @@
+<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="FocusTodo.Desktop.App" RequestedThemeVariant="Dark">
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="Canvas" Color="#15161C"/>
+          <SolidColorBrush x:Key="Panel" Color="#1D1F28"/>
+          <SolidColorBrush x:Key="Line" Color="#30323F"/>
+          <SolidColorBrush x:Key="Ink" Color="#F0F1FA"/>
+          <SolidColorBrush x:Key="Muted" Color="#A5ABC1"/>
+          <SolidColorBrush x:Key="Soft" Color="#292C39"/>
+          <SolidColorBrush x:Key="Lilac" Color="#B2A3FF"/>
+          <SolidColorBrush x:Key="Tint" Color="#342F50"/>
+          <SolidColorBrush x:Key="Amber" Color="#FFC38A"/>
+          <SolidColorBrush x:Key="Attention" Color="#403020"/>
+          <SolidColorBrush x:Key="Green" Color="#76D7BD"/>
+          <SolidColorBrush x:Key="Red" Color="#FF929E"/>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="Canvas" Color="#F3F5FA"/>
+          <SolidColorBrush x:Key="Panel" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="Line" Color="#DFE3EF"/>
+          <SolidColorBrush x:Key="Ink" Color="#1A2135"/>
+          <SolidColorBrush x:Key="Muted" Color="#55607B"/>
+          <SolidColorBrush x:Key="Soft" Color="#EDF0F8"/>
+          <SolidColorBrush x:Key="Lilac" Color="#6043CB"/>
+          <SolidColorBrush x:Key="Tint" Color="#EEE9FF"/>
+          <SolidColorBrush x:Key="Amber" Color="#984400"/>
+          <SolidColorBrush x:Key="Attention" Color="#FFF1DF"/>
+          <SolidColorBrush x:Key="Green" Color="#0F715D"/>
+          <SolidColorBrush x:Key="Red" Color="#B42840"/>
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme DensityStyle="Compact"/>
+    <Style Selector="Button">
+      <Setter Property="Padding" Value="8,4"/>
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="MinHeight" Value="28"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.icon">
+      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+      <Setter Property="FontSize" Value="15"/>
+      <Setter Property="Width" Value="30"/>
+      <Setter Property="Height" Value="30"/>
+      <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style Selector="Button.selected">
+      <Setter Property="Background" Value="{DynamicResource Tint}"/>
+      <Setter Property="Foreground" Value="{DynamicResource Lilac}"/>
+    </Style>
+    <Style Selector="Button.primary">
+      <Setter Property="Background" Value="#7456E8"/>
+      <Setter Property="Foreground" Value="White"/>
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#866AFA"/>
+    </Style>
+    <Style Selector="Border.card">
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="Background" Value="{DynamicResource Panel}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Border.card:pointerover">
+      <Setter Property="BorderBrush" Value="#8876CE"/>
+    </Style>
+  </Application.Styles>
+</Application>

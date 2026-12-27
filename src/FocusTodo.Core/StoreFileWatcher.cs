@@ -32,7 +32,8 @@ public sealed class StoreFileWatcher : IAsyncDisposable
         watcher.Error += (_, e) => { onError(e.GetException()); pending.Writer.TryWrite(true); };
         repository.Written += MarkWritten;
         watcher.EnableRaisingEvents = true;
-        loop = RunAsync();
+        // The desktop lifetime joins this loop on the UI thread during shutdown.
+        loop = Task.Run(RunAsync);
     }
 
     private void Schedule(object sender, FileSystemEventArgs args) => debounce.Change(80, Timeout.Infinite);
@@ -40,19 +41,19 @@ public sealed class StoreFileWatcher : IAsyncDisposable
 
     private async Task RunAsync()
     {
-        await foreach (var _ in pending.Reader.ReadAllAsync())
+        await foreach (var _ in pending.Reader.ReadAllAsync().ConfigureAwait(false))
         {
-            try { await RefreshAsync(); }
+            try { await RefreshAsync().ConfigureAwait(false); }
             catch (Exception e) { onError(e); }
         }
     }
 
     public async Task RefreshAsync()
     {
-        await refresh.WaitAsync();
+        await refresh.WaitAsync().ConfigureAwait(false);
         try
         {
-            var store = await repository.ReadAsync();
+            var store = await repository.ReadAsync().ConfigureAwait(false);
             var next = StoreJson.Serialize(store);
             if (next == signature) return;
             signature = next;
@@ -64,9 +65,9 @@ public sealed class StoreFileWatcher : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         watcher.Dispose();
-        await debounce.DisposeAsync();
+        await debounce.DisposeAsync().ConfigureAwait(false);
         pending.Writer.TryComplete();
-        await loop;
+        await loop.ConfigureAwait(false);
         repository.Written -= MarkWritten;
     }
 }
