@@ -46,8 +46,8 @@ public partial class App : Application
         lifetime.Exit += (_, _) =>
         {
             integration.Dispose();
+            watch.DisposeAsync().AsTask().GetAwaiter().GetResult();
             drawer.Dispose();
-            Task.Run(async () => await watch.DisposeAsync()).GetAwaiter().GetResult();
         };
         shell.Start(options.Mode);
     }

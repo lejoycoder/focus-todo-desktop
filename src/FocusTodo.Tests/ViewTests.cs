@@ -103,6 +103,25 @@ public class ViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task NeedsYouTooltipContainsFullSummaryWithoutTitleOrDetail()
+    {
+        var summary = new string('待', 118) + "确认";
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("a", "评审")
+        {
+            BotItem = new("Lee", 7) { Status = "needs_you", Summary = summary }
+        });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("expanded");
+        shell.Main.UpdateLayout();
+        var line = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == summary);
+        var status = line.FindAncestorOfType<Button>()!;
+        var tip = Assert.IsType<TextBlock>(ToolTip.GetTip(status));
+        Assert.Contains(summary, tip.Text);
+    }
+
+    [AvaloniaFact]
     public async Task CardFadesLongTextAndOpensConfirmationToContinueLinkedChat()
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
@@ -172,6 +191,108 @@ public class ViewTests : IDisposable
             Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
         }
         finally { window.Close(); }
+    }
+
+    private static void OpenCardEditor(DrawerShell shell)
+    {
+        shell.Main.UpdateLayout();
+        var more = shell.View.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+        Click(shell.Main, more);
+        var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+        var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+        edit.RaiseEvent(new(MenuItem.ClickEvent));
+        menu.Hide();
+        shell.Main.UpdateLayout();
+    }
+
+    [AvaloniaFact]
+    public async Task EditingOnlyTextPreservesExternalListTagsAndColor()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync("原文");
+        await vm.CreateListAsync("评审");
+        var list = vm.CurrentList;
+        vm.Query = new();
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("wide");
+        OpenCardEditor(shell);
+
+        var external = new FocusTodoStoreRepository(paths);
+        var before = await external.ReadAsync();
+        var changed = before.Todos.Single() with { List = list, Tags = ["同步", "待确认"], Color = "blue" };
+        await external.SaveAsync(before, before with { Todos = [changed] });
+        await vm.RefreshAsync();
+        shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor").Text = "修订正文";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await vm.RefreshAsync();
+
+        var saved = Assert.Single((await external.ReadAsync()).Todos);
+        Assert.Equal("修订正文", saved.Text);
+        Assert.Equal(list, saved.List);
+        Assert.Equal(["同步", "待确认"], saved.Tags!);
+        Assert.Equal("blue", saved.Color);
+        Assert.Null(vm.UndoLabel);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task QuickAddKeepsDraftAndRefocusesEditor(bool existing)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        if (existing) await vm.AddAsync(new Todo("original", "原文"));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("wide");
+        if (existing) OpenCardEditor(shell);
+        else shell.QuickAdd();
+        shell.Main.UpdateLayout();
+        TextBox Field(string name) => shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == name);
+        Field("Editor").Text = "未提交的草稿";
+        Field("Tags").Text = "草稿标签";
+        Assert.True(Field("Tags").Focus());
+
+        shell.QuickAdd();
+        shell.Main.UpdateLayout();
+        Assert.Equal("未提交的草稿", Field("Editor").Text);
+        Assert.Equal("草稿标签", Field("Tags").Text);
+        Assert.True(Field("Editor").IsFocused);
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await vm.RefreshAsync();
+        var saved = Assert.Single(vm.Open);
+        Assert.Equal("未提交的草稿", saved.Text);
+        if (existing) Assert.Equal("original", saved.Id);
+    }
+
+    [AvaloniaFact]
+    public async Task UndoEditorMoveRestoresListAndKeepsEditedText()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync("原文");
+        await vm.CreateListAsync("里程碑");
+        var list = vm.CurrentList;
+        vm.Query = new();
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("wide");
+        OpenCardEditor(shell);
+        var fields = shell.View.GetVisualDescendants();
+        fields.OfType<TextBox>().Single(t => t.Name == "Editor").Text = "修改后";
+        fields.OfType<ComboBox>().Single(c => c.Items.Contains("里程碑")).SelectedItem = "里程碑";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await vm.RefreshAsync();
+        shell.Main.UpdateLayout();
+        Assert.Equal(list, Assert.Single(vm.Open).List);
+        var undo = shell.View.FindControl<Button>("Undo")!;
+        Assert.True(undo.IsVisible);
+
+        Click(shell.Main, undo);
+        await vm.RefreshAsync();
+        var restored = Assert.Single(vm.Open);
+        Assert.Null(restored.List);
+        Assert.Equal("修改后", restored.Text);
+        Assert.False(undo.IsVisible);
     }
 
     [AvaloniaFact]

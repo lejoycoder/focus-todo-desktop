@@ -76,6 +76,30 @@ public class MainViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task DefaultListAndEmptyTagsOnlyClearPreviouslyPopulatedFields()
+    {
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync("初稿");
+        var original = Assert.Single(vm.Open);
+        var other = new MainViewModel(paths, clock);
+        await other.RefreshAsync();
+        await other.CreateListAsync("评审");
+        await other.UpdateAsync(original, original with { List = other.CurrentList, Tags = ["外部"] });
+
+        await vm.UpdateAsync(original, original with { Text = "定稿", List = "default", Tags = [] });
+        var merged = Assert.Single(vm.Open);
+        Assert.Equal(other.CurrentList, merged.List);
+        Assert.Equal(["外部"], merged.Tags!);
+        Assert.Null(vm.UndoLabel);
+
+        await vm.UpdateAsync(merged, merged with { List = "default", Tags = [] });
+        await vm.RefreshAsync();
+        var cleared = Assert.Single(vm.Open);
+        Assert.Null(cleared.List);
+        Assert.Null(cleared.Tags);
+    }
+
+    [Fact]
     public async Task UndoReorderMoveArchiveAndDeleteWithoutRollingBackAnotherWriter()
     {
         var vm = new MainViewModel(paths, clock);

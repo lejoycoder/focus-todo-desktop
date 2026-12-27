@@ -48,13 +48,13 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     }
 
     private async Task SaveAsync(FocusTodoStore before, FocusTodoStore after,
-        string? label = null, TodoSort? previousSort = null)
+        string? label = null, TodoSort? previousSort = null, FocusTodoStore? undoBefore = null)
     {
         await writes.WaitAsync();
         try
         {
             var result = await repository.SaveAsync(before, after);
-            undo = label == null ? null : (before, after, previousSort);
+            undo = label == null ? null : (undoBefore ?? before, after, previousSort);
             UndoLabel = label;
             Display(result);
         }
@@ -102,8 +102,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         if (edit.Sort is { } sort) Query = Query with { Sort = sort };
     }
 
-    public Task MoveAsync(Todo item, string list) =>
-        SaveAsync(Replace(item), Replace(item with { List = list }), "已移动待办");
+    public Task MoveAsync(Todo item, string list) => UpdateAsync(item, item with { List = list });
 
     public Task ArchiveAsync(IEnumerable<Todo> items)
     {
@@ -194,6 +193,20 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     };
 
     // Use the version the editor opened as the base, even after an external refresh.
-    public Task UpdateAsync(Todo original, Todo edited) => SaveAsync(Replace(original), Replace(edited));
+    public Task UpdateAsync(Todo original, Todo edited)
+    {
+        var moved = (original.List ?? "default") != (edited.List ?? "default");
+        edited = edited with
+        {
+            List = moved ? edited.List : original.List,
+            Tags = (original.Tags ?? []).SequenceEqual(edited.Tags ?? []) ? original.Tags : edited.Tags
+        };
+        if (!moved) return SaveAsync(Replace(original), Replace(edited));
+
+        // Undo only the move, keeping any other edits submitted in the same dialog.
+        return SaveAsync(Replace(original), Replace(edited), "已移动待办",
+            undoBefore: Replace(edited with { List = original.List }));
+    }
+
     public Task ToggleDoneAsync(Todo item) => UpdateAsync(item, item.WithDone(!item.Done, Now));
 }

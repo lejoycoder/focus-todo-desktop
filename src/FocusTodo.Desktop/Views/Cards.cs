@@ -188,7 +188,7 @@ public partial class MainView
         button.Padding = new(10, 6);
         ToolTip.SetTip(button, new TextBlock
         {
-            Text = string.Join("\n", new[] { link.Title, link.Detail }.Where(t => t != null)),
+            Text = string.Join("\n", new[] { link.Title, link.Summary, link.Detail }.OfType<string>().Distinct()),
             MaxWidth = 370, TextWrapping = TextWrapping.Wrap
         });
         return button;

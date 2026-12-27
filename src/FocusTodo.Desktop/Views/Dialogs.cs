@@ -9,6 +9,7 @@ namespace FocusTodo.Desktop.Views;
 public partial class MainView
 {
     private Func<Task>? submit;
+    private TextBox? editor;
     private bool menuOpen;
     private void Interaction(bool editing) => drawer.SetInteraction(editing, Overlay.IsVisible || menuOpen || pickingFile);
 
@@ -33,6 +34,7 @@ public partial class MainView
     private void CloseDialog()
     {
         submit = null;
+        editor = null;
         Overlay.IsVisible = false;
         Dialog.Children.Clear();
         Interaction(false);
@@ -57,7 +59,11 @@ public partial class MainView
         (focus ?? ok).Focus();
     }
 
-    public void QuickAdd() => Edit(null);
+    public void QuickAdd()
+    {
+        if (editor != null) editor.Focus();
+        else Edit(null);
+    }
 
     private void Edit(Todo? item)
     {
@@ -72,7 +78,8 @@ public partial class MainView
         var list = Choice(lists.Select(l => l.Title).ToArray(),
             Array.FindIndex(lists, l => l.Id == (item == null ? vm.CurrentList : item.List ?? "default")));
         var priority = Choice(PriorityLabels, Array.IndexOf(Priorities, item?.Priority ?? "none"));
-        var tags = new TextBox { Name = "Tags", Watermark = "标签，用逗号分隔", Text = string.Join(", ", item?.Tags ?? []) };
+        var originalTags = string.Join(", ", item?.Tags ?? []);
+        var tags = new TextBox { Name = "Tags", Watermark = "标签，用逗号分隔", Text = originalTags };
         var due = new TextBox { Name = "Due", Watermark = "到期日 YYYY-MM-DD", Text = item?.Due };
         var bot = new TextBox { Name = "BotName", Watermark = "绑定 Bot 名称", Text = item?.Bot?.Name };
         form.Children.Add(Label("分类与优先级", "Muted", 12));
@@ -87,13 +94,16 @@ public partial class MainView
             var name = bot.Text?.Trim();
             var edited = (item ?? new Todo(Guid.NewGuid().ToString("N"), "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) with
             {
-                Text = input.Text.Trim(), List = lists[list.SelectedIndex].Id,
-                Tags = SplitTags(tags.Text), Due = ParseDate(due.Text)?.ToString("yyyy-MM-dd"),
+                Text = input.Text == item?.Text ? item.Text : input.Text.Trim(),
+                List = lists[list.SelectedIndex].Id,
+                Tags = tags.Text == originalTags ? item?.Tags : SplitTags(tags.Text),
+                Due = due.Text == item?.Due ? item?.Due : ParseDate(due.Text)?.ToString("yyyy-MM-dd"),
                 Priority = priority.SelectedIndex == 4 ? null : Priorities[priority.SelectedIndex],
                 Bot = string.IsNullOrEmpty(name) ? null : name == item?.Bot?.Name ? item.Bot : new BotRef(name)
             };
             if (item == null) await vm.AddAsync(edited);
             else await vm.UpdateAsync(item, edited);
         }, input);
+        editor = input;
     }
 }
