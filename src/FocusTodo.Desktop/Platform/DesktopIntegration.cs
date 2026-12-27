@@ -15,6 +15,7 @@ internal sealed class DesktopIntegration : IDisposable
     {
         if (options.Hotkey && OperatingSystem.IsWindows())
             hotkeys = new(shell.Main, drawer.ToggleVisibility, shell.QuickAdd);
+        if (hotkeys != null) shell.View.HotkeyStatus = hotkeys.Status;
         if (!options.Tray) return;
         try
         {

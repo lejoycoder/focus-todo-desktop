@@ -11,6 +11,12 @@ public partial class MainView
     private IEnumerable<MenuItem> CardOptions(Todo item)
     {
         yield return Option("编辑", () => Edit(item));
+        yield return Option(item.BotItem == null ? "绑定事项" : "换绑事项", () => _ = Run(() => PickAsync(item, false)));
+        if (item.BotItem != null)
+            yield return Option("解绑事项", () => _ = Run(() => BindAsync(item, false, null)));
+        yield return Option(item.BotChat == null ? "绑定对话" : "换绑对话", () => _ = Run(() => PickAsync(item, true)));
+        if (item.BotChat != null)
+            yield return Option("解绑对话", () => _ = Run(() => BindAsync(item, true, null)));
         var colors = new MenuItem { Header = "卡色" };
         colors.Items.Add(Option("清除颜色", () => _ = Run(() => vm.UpdateAsync(item, item with { Color = null }))));
         foreach (var (color, hex) in ColorsByName)

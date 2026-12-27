@@ -25,20 +25,33 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     private void Display(FocusTodoStore store)
     {
+        var previous = Store;
         Store = store;
+        if (Reminder != null && Settings.DueReminders)
+        {
+            var waiting = previous.Todos.Where(t => t.BotItem?.Status == "needs_you").Select(t => t.Id).ToHashSet();
+            Alert("Needs you", store.Todos.Where(t => !t.Done && t.ArchivedAt == null &&
+                t.BotItem?.Status == "needs_you" && !waiting.Contains(t.Id)).Take(4));
+        }
         if (Query.List != null && store.Lists.All(l => l.Id != Query.List))
             Query = Query with { List = null };
         OnPropertyChanged(nameof(Store));
         OnPropertyChanged(nameof(NeedsCount));
     }
 
-    public StoreFileWatcher Watch(Action<Action> dispatch, Action<Exception> report) =>
+    public StoreFileWatcher Watch(Action<Func<Task>> dispatch, Action<Exception> report) =>
         new(repository, Store, _ => dispatch(async () =>
         {
             // Read inside the write queue so delayed notifications never install a stale snapshot.
-            try { await RefreshAsync(); }
+            try
+            {
+                Bridge?.Catalog.ExpireItems();
+                await RefreshAsync();
+                await SyncAsync();
+            }
+            catch (OperationCanceledException) when (Shutdown.IsCancellationRequested) { }
             catch (Exception e) { report(e); }
-        }), e => dispatch(() => report(e)));
+        }), e => dispatch(() => { report(e); return Task.CompletedTask; }));
 
     public async Task RefreshAsync()
     {

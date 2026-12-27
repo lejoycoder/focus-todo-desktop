@@ -18,4 +18,7 @@
     <Using Include="Xunit" />
     <Using Include="FocusTodo.Core" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FocusTodo.Orca\FocusTodo.Orca.csproj" />
+  </ItemGroup>
 </Project>

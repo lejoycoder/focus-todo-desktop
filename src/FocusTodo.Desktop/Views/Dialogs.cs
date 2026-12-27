@@ -9,6 +9,8 @@ namespace FocusTodo.Desktop.Views;
 public partial class MainView
 {
     private Func<Task>? submit;
+    private bool sendDialog;
+    private int dialogVersion;
     private TextBox? editor;
     private bool menuOpen;
     private void Interaction(bool editing) => drawer.SetInteraction(editing, Overlay.IsVisible || menuOpen || pickingFile);
@@ -17,7 +19,7 @@ public partial class MainView
     {
         if (!Overlay.IsVisible) return;
         if (e.Key == Key.Escape) CloseDialog();
-        else if (e.Key == Key.Enter && e.KeyModifiers.HasFlag(KeyModifiers.Control)) _ = Run(SubmitAsync);
+        else if (e.Key == Key.Enter && (sendDialog && e.KeyModifiers == KeyModifiers.None && e.Source is TextBox || e.KeyModifiers.HasFlag(KeyModifiers.Control))) _ = Run(SubmitAsync);
         else return;
         e.Handled = true;
     }
@@ -27,14 +29,18 @@ public partial class MainView
         if (submit == null) return;
         var action = submit;
         submit = null;
-        try { await action(); CloseDialog(); }
-        catch { submit = action; throw; }
+        var version = dialogVersion;
+        try { await action(); if (dialogVersion == version) CloseDialog(); }
+        catch { if (dialogVersion == version) submit = action; throw; }
     }
 
     private void CloseDialog()
     {
         submit = null;
         editor = null;
+        populatePicker = null;
+        dialogVersion++;
+        sendDialog = false;
         Overlay.IsVisible = false;
         Dialog.Children.Clear();
         Interaction(false);
@@ -42,6 +48,8 @@ public partial class MainView
 
     private void ShowDialog(string title, Control content, string accept, Func<Task> action, Control? focus = null)
     {
+        dialogVersion++;
+        sendDialog = false;
         submit = action;
         Dialog.Children.Clear();
         var heading = Label(title, size: 17);

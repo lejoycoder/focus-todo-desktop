@@ -27,7 +27,7 @@ public partial class MainView
         };
         Pin.Click += (_, _) => drawer.TogglePin();
         Wide.Click += (_, _) => drawer.ToggleWide();
-        Refresh.Click += async (_, _) => await Run(vm.RefreshAsync);
+        Refresh.Click += async (_, _) => await Run(async () => { await vm.RefreshAsync(); await vm.SyncAsync(); });
         Sort.Click += (_, _) => Menu(Sort, Enum.GetValues<TodoSort>().Select(sort =>
             Option((vm.Query.Sort == sort ? "✓  " : "") + SortNames[(int)sort],
                 () => vm.Query = vm.Query with { Sort = sort })));

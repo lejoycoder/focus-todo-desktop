@@ -2,19 +2,20 @@ using FocusTodo.Core;
 
 namespace FocusTodo.Desktop;
 
-public record LaunchOptions(StorePaths Paths, string Mode, string? Theme, bool Tray, bool Hotkey, string? CaptureDir)
+public record LaunchOptions(StorePaths Paths, string Mode, string? Theme, bool Tray, bool Hotkey, string? CaptureDir, bool DisableOrca = false)
 {
     public static LaunchOptions Parse(string[] args)
     {
         string? directory = null, theme = null, capture = null;
         var mode = "drawer";
-        bool tray = true, hotkey = true;
+        bool tray = true, hotkey = true, offline = false;
         for (int i = 0; i < args.Length; i++)
         {
             string Value() => ++i < args.Length && !args[i].StartsWith("--") && !string.IsNullOrWhiteSpace(args[i])
                 ? args[i].Trim() : throw new ArgumentException("缺少参数值");
             switch (args[i])
             {
+                case "--disable-orca": offline = true; break;
                 case "--no-tray": tray = false; break;
                 case "--no-hotkey": hotkey = false; break;
                 case "--data-dir": directory = Value(); break;
@@ -33,6 +34,6 @@ public record LaunchOptions(StorePaths Paths, string Mode, string? Theme, bool T
                 throw new ArgumentException("离屏截图需要独立的 --data-dir");
             tray = hotkey = false;
         }
-        return new(StorePaths.Resolve(directory), mode, theme, tray, hotkey, capture);
+        return new(StorePaths.Resolve(directory), mode, theme, tray, hotkey, capture, offline || capture != null);
     }
 }

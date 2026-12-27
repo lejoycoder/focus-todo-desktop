@@ -20,11 +20,12 @@ public static class Program
             if (options.CaptureDir is { } output)
             {
                 Headless().SetupWithoutStarting();
-                Capture.Render(vm, output);
+                Capture.Render(vm, output, dialogs: true);
                 return 0;
             }
             if (options.Theme != null) vm.Settings = vm.Settings with { Theme = options.Theme };
-            return AppBuilder.Configure(() => new App { Options = options, Model = vm }).UsePlatformDetect()
+            if (!options.DisableOrca) vm.Connect(new(new Orca.ProcessRunner()), Platform.WindowsIntegration.FocusOrcaAsync);
+            return AppBuilder.Configure(() => new App { Options = options, Model = vm, NativeDesktop = true }).UsePlatformDetect()
                 .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
         }
         catch (Exception e)
