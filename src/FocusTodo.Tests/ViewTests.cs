@@ -66,23 +66,29 @@ public class ViewTests : IDisposable
 
     sealed class DialogRunner : FocusTodo.Orca.IProcessRunner
     {
+        public TaskCompletionSource ReleaseList { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public List<string> Calls { get; } = [];
-        public Task<string> RunAsync(System.Diagnostics.ProcessStartInfo info, CancellationToken token)
+        public async Task<string> RunAsync(System.Diagnostics.ProcessStartInfo info, CancellationToken token)
         {
             Calls.Add(string.Join(" ", info.ArgumentList));
-            return Task.FromResult(info.ArgumentList[1] == "list"
-                ? """{"ok":true,"result":{"bots":[{"name":"Sam","id":"s"}]}}"""
-                : """{"ok":true,"result":{"messageId":"sent"}}""");
+            if (info.ArgumentList[1] == "list")
+            {
+                await ReleaseList.Task.WaitAsync(token);
+                return """{"ok":true,"result":{"bots":[{"name":"Sam","id":"s"}]}}""";
+            }
+            return """{"ok":true,"result":{"messageId":"sent","chatId":"chat:2"}}""";
         }
     }
 
-    [AvaloniaFact]
-    public async Task EnterInSendNoteResumesAndOpensUsingCliBoundary()
+    [AvaloniaTheory]
+    [InlineData(false, "chat:1", "chat:1")]
+    [InlineData(true, "new", "chat:2")]
+    public async Task EnterInSendNoteHonorsResumeChoiceWhileBotsLoad(bool uncheck, string target, string opened)
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
         var runner = new DialogRunner();
         vm.Connect(new(runner), () => Task.CompletedTask);
-        await vm.AddAsync(new Todo("a", "review") { BotChat = new("Sam", 1) { ChatId = "chat:123" } });
+        await vm.AddAsync(new Todo("a", "review") { BotChat = new("Sam", 1) { ChatId = "chat:1" } });
         using var drawer = new DrawerStateMachine(TimeProvider.System);
         var view = new MainView(vm, drawer);
         var window = new Window { Content = view, Width = 420, Height = 850 };
@@ -95,7 +101,14 @@ public class ViewTests : IDisposable
             var bot = view.GetVisualDescendants().OfType<ComboBox>().Single();
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             bot.PropertyChanged += (_, e) => { if (e.Property == Control.IsEnabledProperty && bot.IsEnabled) ready.TrySetResult(); };
-            if (!bot.IsEnabled) await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.False(bot.IsEnabled);
+            var resume = view.GetVisualDescendants().OfType<CheckBox>().Single(b => b.Name == "ContinueChat");
+            Assert.True(resume.IsChecked);
+            if (uncheck) Click(window, resume);
+            Assert.Equal(!uncheck, resume.IsChecked);
+            runner.ReleaseList.SetResult();
+            await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal(!uncheck, resume.IsChecked);
             var note = view.GetVisualDescendants().OfType<TextBox>().Single(b => b.Name == "SendNote");
             note.Focus();
             note.Text = "extra";
@@ -103,8 +116,9 @@ public class ViewTests : IDisposable
             vm.PropertyChanged += (_, _) => { if (vm.Store.Todos[0].BotChat?.MessageId == "sent") sent.TrySetResult(); };
             window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
             await sent.Task.WaitAsync(TimeSpan.FromSeconds(4));
-            Assert.Contains("--chat chat:123 --type handoff --subject review --body-file", runner.Calls[1]);
-            Assert.Equal("bot chats open chat:123 --bot Sam --focus --json", runner.Calls.Last());
+            var send = Assert.Single(runner.Calls, call => call.StartsWith("orchestration send "));
+            Assert.Contains($"--chat {target} --type handoff --subject review --body-file", send);
+            Assert.Equal($"bot chats open {opened} --bot Sam --focus --json", runner.Calls.Last());
         }
         finally { window.Close(); }
     }

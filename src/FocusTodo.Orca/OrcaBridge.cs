@@ -19,6 +19,7 @@ public sealed partial class OrcaBridge(FocusTodoStoreRepository repo, OrcaCliCli
     private Todo Apply(Todo todo, BotItemLink found, bool autoTick)
     {
         var old = todo.BotItem is { } link && OrcaCatalog.Matches(link, found) ? link : null;
+        if (old?.UpdatedAt > found.UpdatedAt) return todo;
         bool tick = autoTick && !todo.Done && found.Status == "done" && old?.Status != "done";
         var snapshot = found with
         {
@@ -46,14 +47,14 @@ public sealed partial class OrcaBridge(FocusTodoStoreRepository repo, OrcaCliCli
             var todos = store.Todos.Select(Refresh).ToList();
             changed = !todos.SequenceEqual(store.Todos);
             return changed ? store with { Todos = todos } : store;
-        });
+        }, cli.Stopping);
         return changed;
-    }));
+    }, cli.Stopping));
 
     private Task EditAsync(string id, Func<Todo, Todo> edit) => repo.UpdateAsync(store => store with
     {
         Todos = store.Todos.Select(t => t.Id == id ? edit(t) : t).ToList()
-    });
+    }, cli.Stopping);
 
     public Task BindItemAsync(string id, BotItemLink? item, bool autoTick) => EditAsync(id, todo =>
     {

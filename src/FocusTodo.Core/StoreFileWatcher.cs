@@ -32,7 +32,6 @@ public sealed class StoreFileWatcher : IAsyncDisposable
         watcher.Error += (_, e) => { onError(e.GetException()); pending.Writer.TryWrite(true); };
         repository.Written += MarkWritten;
         watcher.EnableRaisingEvents = true;
-        // The desktop lifetime joins this loop on the UI thread during shutdown.
         loop = Task.Run(RunAsync);
     }
 

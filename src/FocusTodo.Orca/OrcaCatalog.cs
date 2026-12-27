@@ -13,6 +13,11 @@ internal sealed class Cache<T>(TimeProvider clock, int seconds)
     private Task<T>? current;
     private DateTimeOffset expires;
 
+    public void Expire()
+    {
+        lock (this) expires = DateTimeOffset.MinValue;
+    }
+
     public Task<T> Get(Func<Task<T>> load)
     {
         lock (this)
@@ -35,6 +40,7 @@ public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock)
         public readonly System.Collections.Concurrent.ConcurrentDictionary<(string?, string, long), Lazy<Task<BotItemLink?>>> Lookups = new();
     }
     private readonly Cache<Page> items = new(clock, 15);
+    public void ExpireItems() => items.Expire();
 
     public Task<AvailableBot[]> BotsAsync() => bots.Get(async () =>
     {

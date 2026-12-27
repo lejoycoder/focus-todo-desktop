@@ -31,10 +31,13 @@ public partial class MainView
         bots.SelectionChanged += (_, _) => Update();
         void Populate(AvailableBot[] choices)
         {
+            // Replacing ItemsSource fires SelectionChanged even for the same target.
+            bool declined = resume.IsEnabled && resume.IsChecked == false;
             bots.ItemsSource = choices;
             bots.SelectedIndex = Array.FindIndex(choices, b => b.Bot.Server == target?.Server &&
                 (target?.Id != null ? b.Bot.Id == target.Id : b.Bot.Name == target?.Name));
             Update();
+            if (declined) resume.IsChecked = false;
         }
         if (target != null) Populate([new(target, null, false)]);
         var title = Label(SendPayload.Build(item.Text, "", false).Title, "Ink", 15);

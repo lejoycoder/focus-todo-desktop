@@ -39,13 +39,19 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         OnPropertyChanged(nameof(NeedsCount));
     }
 
-    public StoreFileWatcher Watch(Action<Action> dispatch, Action<Exception> report) =>
+    public StoreFileWatcher Watch(Action<Func<Task>> dispatch, Action<Exception> report) =>
         new(repository, Store, _ => dispatch(async () =>
         {
             // Read inside the write queue so delayed notifications never install a stale snapshot.
-            try { await RefreshAsync(); await SyncAsync(); }
+            try
+            {
+                Bridge?.Catalog.ExpireItems();
+                await RefreshAsync();
+                await SyncAsync();
+            }
+            catch (OperationCanceledException) when (Shutdown.IsCancellationRequested) { }
             catch (Exception e) { report(e); }
-        }), e => dispatch(() => report(e)));
+        }), e => dispatch(() => { report(e); return Task.CompletedTask; }));
 
     public async Task RefreshAsync()
     {

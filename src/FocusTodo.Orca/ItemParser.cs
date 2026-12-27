@@ -22,7 +22,14 @@ internal static class ItemParser
         ((node as JsonObject)?["questions"] as JsonArray)?.Select(Text).FirstOrDefault(s => s != null);
 
     static string? Decision(JsonObject d) => First(d, "question", "prompt", "text");
-    static string? Clip(string? s, int max) => s?.Length > max ? s[..(max - 1)] + "…" : s;
+    static string? Clip(string? s, int max)
+    {
+        if (s == null || s.Length <= max) return s;
+        int end = max - 1;
+        if (char.IsSurrogatePair(s, end - 1)) end--;
+        return s[..end] + "…";
+    }
+
     static string? Line(string? s) => s == null ? null : Clip(Regex.Replace(s, @"\s+", " "), 180);
 
     static string? Detail(JsonNode? node)

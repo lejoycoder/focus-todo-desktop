@@ -6,7 +6,9 @@ namespace FocusTodo.Desktop;
 public sealed partial class MainViewModel
 {
     public OrcaBridge? Bridge { get; private set; }
-    public void Connect(OrcaCliClient cli, Func<Task> focus) => Bridge = new(repository, cli, clock, focus);
+    internal CancellationTokenSource Shutdown { get; } = new();
+    public void Connect(OrcaCliClient cli, Func<Task> focus) =>
+        Bridge = new(repository, cli.WithCancellation(Shutdown.Token), clock, focus);
 
     public async Task SyncAsync()
     {
@@ -38,7 +40,7 @@ public sealed partial class MainViewModel
             await Task.Run(() => repository.UpdateAsync(s => s with
             {
                 Todos = s.Todos.Select(t => Eligible(t) ? t with { ArchivedAt = now } : t).ToList()
-            }));
+            }, Shutdown.Token), Shutdown.Token);
             await RefreshAsync();
         }
         if (Settings.DueReminders && Reminder != null)

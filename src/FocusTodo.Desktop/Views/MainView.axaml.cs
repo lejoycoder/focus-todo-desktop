@@ -12,10 +12,23 @@ public partial class MainView : UserControl
 {
     private MainViewModel vm => (MainViewModel)DataContext!;
     private DrawerStateMachine drawer = null!;
-    private async Task Run(Func<Task> operation)
+    // UI actions and scheduled work both enter here on the dispatcher thread.
+    private readonly HashSet<Task> pending = [];
+    internal Task DrainAsync() => Task.WhenAll(pending);
+
+    internal async Task Run(Func<Task> operation)
     {
-        try { await operation(); }
-        catch (Exception e) { Report(e); }
+        if (vm.Shutdown.IsCancellationRequested) return;
+        async Task ExecuteAsync()
+        {
+            try { await operation(); }
+            catch (OperationCanceledException) when (vm.Shutdown.IsCancellationRequested) { }
+            catch (Exception e) { Report(e); }
+        }
+        var task = ExecuteAsync();
+        pending.Add(task);
+        try { await task; }
+        finally { pending.Remove(task); }
     }
 
     public void Report(Exception e) => Notify(e.Message);

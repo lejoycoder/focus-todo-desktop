@@ -40,7 +40,11 @@ public sealed class ProcessRunner : IProcessRunner
         }
         finally
         {
-            if (!process.HasExited) process.Kill(true);
+            if (!process.HasExited)
+            {
+                process.Kill(true);
+                await process.WaitForExitAsync();
+            }
         }
     }
 }
@@ -49,6 +53,9 @@ public sealed class OrcaException(string message) : Exception(message);
 
 public sealed class OrcaCliClient(IProcessRunner runner, TimeProvider? clock = null)
 {
+    internal CancellationToken Stopping { get; private init; }
+    public OrcaCliClient WithCancellation(CancellationToken token) => new(runner, clock) { Stopping = token };
+
     public Task<JsonNode?> CallAsync(params string[] args) => Task.Run(async () =>
     {
         var seconds = args switch
@@ -58,6 +65,9 @@ public sealed class OrcaCliClient(IProcessRunner runner, TimeProvider? clock = n
             _ => 20
         };
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(seconds), clock ?? TimeProvider.System);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(Stopping, timeout.Token);
+        // Give the runner time to release file handles, even when shutdown interrupts a send.
+        using var grace = Stopping.Register(() => timeout.CancelAfter(TimeSpan.FromSeconds(1)));
         try
         {
             var info = new ProcessStartInfo("orca")
@@ -78,14 +88,17 @@ public sealed class OrcaCliClient(IProcessRunner runner, TimeProvider? clock = n
             }
             foreach (var arg in args) info.ArgumentList.Add(arg);
             info.ArgumentList.Add("--json");
-            var result = JsonNode.Parse(await runner.RunAsync(info, timeout.Token).WaitAsync(timeout.Token)) as JsonObject;
+            linked.Token.ThrowIfCancellationRequested();
+            var result = JsonNode.Parse(await runner.RunAsync(info, linked.Token).WaitAsync(timeout.Token)) as JsonObject;
+            Stopping.ThrowIfCancellationRequested();
             if (result?["ok"].Flag() == true) return result["result"];
             var error = result?["error"] as JsonObject;
             throw new OrcaException($"{error?["code"]} {error?["message"] ?? "Orca CLI 调用失败"}".Trim());
         }
+        catch (OperationCanceledException) when (Stopping.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { throw new OrcaException($"Orca 请求超时（{seconds} 秒）"); }
         catch (System.Text.Json.JsonException) { throw new OrcaException("Orca 返回的 JSON 无效"); }
         catch (OrcaException) { throw; }
         catch (Exception ex) { throw new OrcaException("无法连接 Orca，请确认已安装并运行。 " + ex.Message); }
-    });
+    }, Stopping);
 }

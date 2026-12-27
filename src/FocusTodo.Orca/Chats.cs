@@ -50,7 +50,7 @@ public sealed partial class OrcaBridge
         var needle = Normalize(payload.Generic ? payload.Body : payload.Subject);
         foreach (int delay in new[] { 0, 250, 500 })
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(delay), clock);
+            await Task.Delay(TimeSpan.FromMilliseconds(delay), clock, cli.Stopping);
             var candidates = (await ProbeAsync(bot) ?? []).Where(c => !c.Home && (before == null
                 ? c.Activity >= start - (payload.Generic ? 0 : 1000)
                 : !before.Any(b => b.Id == c.Id))).ToArray();
@@ -127,7 +127,7 @@ public sealed partial class OrcaBridge
             if (payload.Body.Length > 0)
             {
                 file = Path.GetTempFileName();
-                await File.WriteAllTextAsync(file, payload.Body);
+                await File.WriteAllTextAsync(file, payload.Body, cli.Stopping);
                 args.AddRange(["--body-file", file]);
             }
             return await cli.CallAsync([.. args, "--full"]) as JsonObject;

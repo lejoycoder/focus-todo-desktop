@@ -62,6 +62,62 @@ public class OrcaTests : IDisposable
     readonly StorePaths paths = new(Directory.CreateTempSubdirectory("orca-tests-").FullName);
     public void Dispose() => Directory.Delete(paths.Directory, true);
 
+    [Theory]
+    [InlineData("u")]
+    [InlineData(null)]
+    public async Task OlderItemCannotReplaceNewerBoundSnapshot(string? uid)
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var item = new BotItemLink("A", 1) { Uid = uid, Status = "done", UpdatedAt = 20 };
+        await repo.SaveAsync(new(), new() { Todos = [new("t", "task") { BotItem = item }] });
+        var bridge = new OrcaBridge(repo, new(new Runner(p => Ok(p.ArgumentList[1] == "list"
+            ? """{"bots":[{"name":"A","id":"a"}]}"""
+            : """{"items":[{"uid":"u","number":1,"status":"in_progress","updatedAt":10}]}"""))), clock);
+        Assert.False(await bridge.SyncAsync(true));
+        Assert.Equal(item, (await repo.ReadAsync()).Todos.Single().BotItem);
+    }
+
+    [Fact]
+    public async Task ExternalCompletionRefreshesCachedItemAndStaysReopenedAtNextPoll()
+    {
+        var vm = new FocusTodo.Desktop.MainViewModel(paths, clock);
+        vm.Settings = vm.Settings with { AutoTickOnItemDone = true };
+        var page = """{"items":[{"uid":"u","number":1,"status":"in_progress","updatedAt":10}]}""";
+        vm.Connect(new(new Runner(p => Ok(p.ArgumentList[1] == "list"
+            ? """{"bots":[{"name":"A","id":"a"}]}""" : page))), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t", "task") { BotItem = new("A", 1) });
+        await vm.SyncAsync();
+        var original = Assert.Single(vm.Open);
+        Assert.Equal("in_progress", original.BotItem!.Status);
+        Assert.Equal(10, original.BotItem!.UpdatedAt);
+
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var notified = new TaskCompletionSource<Func<Task>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var watch = vm.Watch(action => notified.TrySetResult(action), e => throw e);
+        var external = new FocusTodoStoreRepository(paths);
+        page = """{"items":[{"uid":"u","number":1,"status":"done","updatedAt":20,"title":"fresh"}]}""";
+        var done = original.WithDone(true, 20) with
+        {
+            BotItem = original.BotItem with { Status = "done", UpdatedAt = 20, AutoTicked = true }
+        };
+        await external.UpdateAsync(s => s with { Todos = [done] });
+        var refresh = await notified.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await refresh();
+        var synced = Assert.Single((await external.ReadAsync()).Todos);
+        Assert.True(synced.Done && synced.BotItem!.AutoTicked);
+        Assert.Equal("done", synced.BotItem!.Status);
+        Assert.Equal(20, synced.BotItem.UpdatedAt);
+        Assert.Equal("fresh", synced.BotItem.Title);
+
+        await vm.ToggleDoneAsync(synced);
+        clock.Advance(TimeSpan.FromSeconds(20));
+        await vm.SyncAsync();
+        var reopened = Assert.Single((await external.ReadAsync()).Todos);
+        Assert.False(reopened.Done);
+        Assert.False(reopened.BotItem!.AutoTicked);
+        Assert.DoesNotContain("autoTicked", await File.ReadAllTextAsync(paths.StoreFile));
+    }
+
     [Fact]
     public async Task SyncBindsByPrioritySuppressesUnboundAndOnlyTicksOnTransition()
     {
@@ -280,6 +336,29 @@ public class OrcaTests : IDisposable
         var payload = SendPayload.Build("\r\n###### " + new string('a', 60) + "\r\n\r\n  1\r\n  2\r\n", "", false);
         Assert.Equal(new string('a', 60), payload.Subject);
         Assert.Equal("  1\r\n  2", payload.Body);
+    }
+
+    [Fact]
+    public async Task EmojiAtSummaryAndDetailLimitsDoesNotRewriteIdenticalSnapshots()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new() { Todos = [new("t", "task") { BotItem = new("A", 1) }] });
+        var gist = new string('a', 178);
+        var text = new string('b', 798);
+        var page = """
+            {"items":[{"uid":"u","number":1,"status":"needs_you","question":{"gist":"GIST😀x","text":"TEXT😀x"}}]}
+            """.Replace("GIST", gist).Replace("TEXT", text);
+        var bridge = new OrcaBridge(repo, new(new Runner(p => Ok(p.ArgumentList[1] == "list"
+            ? """{"bots":[{"name":"A","id":"a"}]}""" : page))), clock);
+        Assert.True(await bridge.SyncAsync(false));
+        var saved = (await repo.ReadAsync()).Todos.Single().BotItem!;
+        Assert.Equal(gist + "…", saved.Summary);
+        Assert.Equal(text + "…", saved.Detail);
+        for (int i = 0; i < 2; i++)
+        {
+            clock.Advance(TimeSpan.FromSeconds(20));
+            Assert.False(await bridge.SyncAsync(false));
+        }
     }
 
     [Fact]

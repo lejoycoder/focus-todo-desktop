@@ -23,10 +23,11 @@ public sealed class StoreLock : IAsyncDisposable
         this.clock = clock;
     }
 
-    public static async Task<StoreLock> AcquireAsync(StorePaths paths, TimeProvider? clock = null)
+    public static async Task<StoreLock> AcquireAsync(StorePaths paths, TimeProvider? clock = null,
+        CancellationToken token = default)
     {
         var lease = new StoreLock(paths, clock ?? TimeProvider.System);
-        await lease.gate.WaitAsync();
+        await lease.gate.WaitAsync(token);
         try
         {
             Directory.CreateDirectory(paths.Directory);
@@ -35,7 +36,7 @@ public sealed class StoreLock : IAsyncDisposable
             {
                 if (timer.ElapsedMilliseconds >= 10_000)
                     throw new TimeoutException($"Timed out waiting for {lease.file}");
-                await Task.Delay(Random.Shared.Next(10, 35));
+                await Task.Delay(Random.Shared.Next(10, 35), token);
             }
             var period = TimeSpan.FromMilliseconds(1250);
             lease.renewal = lease.clock.CreateTimer(_ => lease.Renew(), null, period, period);

@@ -29,21 +29,24 @@ public partial class App : Application
         var drawer = new DrawerStateMachine(TimeProvider.System, Dispatch);
         var shell = new DrawerShell(vm, drawer);
         bool exiting = false;
+        void Schedule(Func<Task> operation) => Dispatch(() => _ = shell.View.Run(operation));
+        var watch = vm.Watch(Schedule, shell.View.Report);
+        ITimer? poll = null, maintenance = null;
         async void Exit()
         {
             if (exiting) return;
             exiting = true;
-            await shell.FlushAsync();
-            lifetime.Shutdown();
+            poll?.Dispose();
+            maintenance?.Dispose();
+            try
+            {
+                await Task.WhenAll(vm.Shutdown.CancelAsync(), watch.DisposeAsync().AsTask(),
+                    shell.View.DrainAsync(), shell.FlushAsync()).WaitAsync(TimeSpan.FromSeconds(4));
+            }
+            catch (Exception e) { System.Diagnostics.Trace.WriteLine(e); }
+            finally { lifetime.Shutdown(); }
         }
         var integration = new DesktopIntegration(options, shell, drawer, Exit);
-        var watch = vm.Watch(Dispatch, shell.View.Report);
-        void Schedule(Func<Task> operation) => Dispatch(async () =>
-        {
-            if (exiting) return;
-            try { await operation(); }
-            catch (Exception e) { shell.View.Report(e); }
-        });
         nint handle = 0;
         if (NativeDesktop && OperatingSystem.IsWindows())
         {
@@ -58,8 +61,7 @@ public partial class App : Application
                 };
             }
         }
-        var maintenance = NativeDesktop ? vm.StartMaintenance(Schedule) : null;
-        ITimer? poll = null;
+        if (NativeDesktop) maintenance = vm.StartMaintenance(Schedule);
         if (vm.Bridge != null)
         {
             void Sync() => Schedule(vm.SyncAsync);
@@ -69,18 +71,17 @@ public partial class App : Application
         }
         shell.Main.Closing += (_, e) =>
         {
-            if (exiting || e.CloseReason != WindowCloseReason.WindowClosing) return;
+            if (e.CloseReason != WindowCloseReason.WindowClosing) return;
             e.Cancel = true;
+            if (exiting) return;
             if (integration.HasTray) drawer.ToggleVisibility();
             else Dispatch(Exit);
         };
         lifetime.Exit += (_, _) =>
         {
-            poll?.Dispose();
-            maintenance?.Dispose();
             if (handle != 0) WindowsIntegration.Notify(handle, null);
             integration.Dispose();
-            watch.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            vm.Shutdown.Dispose();
             drawer.Dispose();
         };
         shell.Start(options.Mode);
