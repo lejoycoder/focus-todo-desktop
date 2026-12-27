@@ -21,7 +21,9 @@ public partial class App : Application
         base.OnFrameworkInitializationCompleted();
     }
 
-    private static void StartDesktop(IClassicDesktopStyleApplicationLifetime lifetime, LaunchOptions options, MainViewModel vm)
+    public bool NativeDesktop { get; init; }
+
+    private void StartDesktop(IClassicDesktopStyleApplicationLifetime lifetime, LaunchOptions options, MainViewModel vm)
     {
         static void Dispatch(Action action) => Dispatcher.UIThread.Post(action);
         var drawer = new DrawerStateMachine(TimeProvider.System, Dispatch);
@@ -36,6 +38,35 @@ public partial class App : Application
         }
         var integration = new DesktopIntegration(options, shell, drawer, Exit);
         var watch = vm.Watch(Dispatch, shell.View.Report);
+        void Schedule(Func<Task> operation) => Dispatch(async () =>
+        {
+            if (exiting) return;
+            try { await operation(); }
+            catch (Exception e) { shell.View.Report(e); }
+        });
+        nint handle = 0;
+        if (NativeDesktop && OperatingSystem.IsWindows())
+        {
+            shell.View.Startup = new WindowsStartup();
+            if (integration.HasTray && options.Tray)
+            {
+                handle = shell.Main.TryGetPlatformHandle()?.Handle ?? 0;
+                vm.Reminder += message =>
+                {
+                    shell.View.Notify(message);
+                    if (handle != 0) WindowsIntegration.Notify(handle, message);
+                };
+            }
+        }
+        var maintenance = NativeDesktop ? vm.StartMaintenance(Schedule) : null;
+        ITimer? poll = null;
+        if (vm.Bridge != null)
+        {
+            void Sync() => Schedule(vm.SyncAsync);
+            shell.Main.Activated += (_, _) => Sync();
+            drawer.Changed += () => { if (drawer.State != DrawerState.Collapsed) Sync(); };
+            poll = TimeProvider.System.CreateTimer(_ => Sync(), null, TimeSpan.Zero, TimeSpan.FromSeconds(20));
+        }
         shell.Main.Closing += (_, e) =>
         {
             if (exiting || e.CloseReason != WindowCloseReason.WindowClosing) return;
@@ -45,6 +76,9 @@ public partial class App : Application
         };
         lifetime.Exit += (_, _) =>
         {
+            poll?.Dispose();
+            maintenance?.Dispose();
+            if (handle != 0) WindowsIntegration.Notify(handle, null);
             integration.Dispose();
             watch.DisposeAsync().AsTask().GetAwaiter().GetResult();
             drawer.Dispose();

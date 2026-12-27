@@ -25,12 +25,18 @@ public sealed class FocusTodoStoreRepository(StorePaths paths)
         }
     }
 
-    public async Task<FocusTodoStore> SaveAsync(FocusTodoStore before, FocusTodoStore after)
+    public Task<FocusTodoStore> SaveAsync(FocusTodoStore before, FocusTodoStore after) =>
+        UpdateAsync(current => StorePatch.Apply(current, before, after));
+
+    // Re-evaluate live binding and completion conditions under the shared store lock.
+    public async Task<FocusTodoStore> UpdateAsync(Func<FocusTodoStore, FocusTodoStore> edit)
     {
         await using var lease = await StoreLock.AcquireAsync(paths);
         var current = await ReadAsync();
         var previous = StoreJson.Serialize(current);
-        var next = StorePatch.Apply(current, before, after);
+        var next = edit(current);
+        if (ReferenceEquals(next, current)) return current;
+
         var signature = StoreJson.Serialize(next);
         if (signature != previous)
         {

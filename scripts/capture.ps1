@@ -1,6 +1,6 @@
-param([string]$CaptureDir = (Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-m2-shots'))
+param([string]$CaptureDir = (Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-m3-shots'))
 $ErrorActionPreference = 'Stop'
-$dir = [IO.Directory]::CreateTempSubdirectory('focus-m2-demo-')
+$dir = [IO.Directory]::CreateTempSubdirectory('focus-m3-demo-')
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
     $now = [DateTimeOffset]::Now.ToUnixTimeMilliseconds()
@@ -51,7 +51,7 @@ try {
         )
     }
     $store | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $dir.FullName 'store.json') -Encoding utf8
-    dotnet run --no-build --project src/FocusTodo.Desktop -- --capture-dir $CaptureDir --data-dir $dir.FullName --no-tray --no-hotkey
+    dotnet run --no-build --project src/FocusTodo.Desktop -- --capture-dir $CaptureDir --data-dir $dir.FullName --no-tray --no-hotkey --disable-orca
     if ($LASTEXITCODE -ne 0) { throw "Capture failed ($LASTEXITCODE)." }
     Get-ChildItem -LiteralPath $CaptureDir -Filter '*.png' | ForEach-Object FullName
 }

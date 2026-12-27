@@ -13,4 +13,7 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <ProjectReference Include="../FocusTodo.Core/FocusTodo.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\FocusTodo.Orca\FocusTodo.Orca.csproj" />
+  </ItemGroup>
 </Project>

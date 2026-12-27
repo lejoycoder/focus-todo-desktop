@@ -18,6 +18,7 @@ public partial class MainView
 
     private IEnumerable<MenuItem> ListOptions()
     {
+        yield return Option("应用设置", ShowSettings);
         var list = vm.Store.Lists.Single(l => l.Id == vm.CurrentList);
         yield return Option("重命名 · " + list.Title, () => ListEditor(list));
         if (list.Id != "default")

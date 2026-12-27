@@ -20,7 +20,7 @@ public partial class MainView : UserControl
 
     public void Report(Exception e) => Notify(e.Message);
 
-    private void Notify(string text)
+    internal void Notify(string text)
     {
         Notice.Content = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap };
         Notice.IsVisible = true;

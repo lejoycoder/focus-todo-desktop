@@ -1,0 +1,344 @@
+using System.Diagnostics;
+using FocusTodo.Orca;
+
+namespace FocusTodo.Tests;
+
+public class OrcaTests : IDisposable
+{
+    sealed class Runner(Func<ProcessStartInfo, string> run) : IProcessRunner
+    {
+        public Task<string> RunAsync(ProcessStartInfo info, CancellationToken token) => Task.FromResult(run(info));
+    }
+
+    [Fact]
+    public async Task CliUsesLiteralArgumentsAndReportsProtocolAndTimeoutErrors()
+    {
+        var cli = new OrcaCliClient(new Runner(p =>
+        {
+            Assert.False(p.UseShellExecute);
+            Assert.Equal(["a & b", "--json"], p.ArgumentList);
+            return """{"ok":true,"result":42}""";
+        }));
+        Assert.Equal(42, (await cli.CallAsync("a & b"))!.GetValue<int>());
+        foreach (var (output, expected) in new[] {
+            ("""{"ok":false,"error":{"code":"OFF","message":"offline"}}""", "OFF offline"),
+            ("bad", "JSON"), ("", "超时") })
+        {
+            var broken = new OrcaCliClient(new Runner(_ => output == "" ? throw new OperationCanceledException() : output));
+            Assert.Contains(expected, (await Assert.ThrowsAsync<OrcaException>(() => broken.CallAsync("bot"))).Message);
+        }
+    }
+
+    static string Ok(string json) => """{"ok":true,"result":""" + json + "}";
+    readonly Microsoft.Extensions.Time.Testing.FakeTimeProvider clock = new();
+
+    [Fact]
+    public async Task ListsLocalAndRemoteBotsOnceAndIsolatesLocalItemFailures()
+    {
+        int calls = 0;
+        var catalog = new OrcaCatalog(new(new Runner(p =>
+        {
+            Interlocked.Increment(ref calls);
+            return p.ArgumentList.ToArray() switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a","paused":true},{"name":"B","id":"b","agent":"x"},{"id":"c","name":"A","server":{"on":"lab"}}]}"""),
+                ["bot", "item", "list", "--bot", "A", "--all", "--limit", "100", "--json"] => Ok("""
+                    {"items":[{"number":3,"uid":"u","status":"needs_you","question":{"gist":"ask","decisions":[{},{"prompt":"Which  one?"}],"text":"one  \n\n\n two"}}]}
+                    """),
+                _ => throw new IOException()
+            };
+        })), clock);
+        await Task.WhenAll(catalog.BotsAsync(), catalog.BotsAsync());
+        var bots = await catalog.BotsAsync();
+        Assert.True(bots[0].Paused);
+        Assert.Equal("x", bots[1].Agent);
+        Assert.Equal("lab", bots[2].Bot.Server);
+        var item = Assert.Single(await catalog.ItemsAsync([]));
+        Assert.Equal("Which one?", item.Summary);
+        Assert.Equal("one\n\n two", item.Detail);
+        Assert.Equal(3, calls);
+    }
+
+    readonly StorePaths paths = new(Directory.CreateTempSubdirectory("orca-tests-").FullName);
+    public void Dispose() => Directory.Delete(paths.Directory, true);
+
+    [Fact]
+    public async Task SyncBindsByPrioritySuppressesUnboundAndOnlyTicksOnTransition()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var todo = new Todo("t", "task") { BotChat = new("A", 1) { ChatId = "c" } };
+        await repo.SaveAsync(new(), new() { Todos = [todo, todo with { Id = "second" }] });
+        var status = "needs_you";
+        var bridge = new OrcaBridge(repo, new(new Runner(p => p.ArgumentList[1] == "list"
+            ? Ok("""{"bots":[{"name":"A","id":"a"}]}""")
+            : Ok("""{"items":[{"uid":"d","number":1,"status":"done","chat":{"id":"c"}},{"uid":"u","number":2,"chat":{"id":"c"},"status":"STATUS"}]}""".Replace("STATUS", status)))), clock);
+        Assert.True(await bridge.SyncAsync(true));
+        var first = (await repo.ReadAsync()).Todos[0];
+        Assert.Equal("u", first.BotItem!.Uid);
+        var stamp = File.GetLastWriteTimeUtc(paths.StoreFile);
+        clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.False(await bridge.SyncAsync(true));
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(paths.StoreFile));
+        await bridge.BindItemAsync(first.Id, null, true);
+        status = "done";
+        clock.Advance(TimeSpan.FromSeconds(20));
+        await bridge.SyncAsync(true);
+        var store = await repo.ReadAsync();
+        Assert.Null(store.Todos[0].BotItem);
+        Assert.True(store.Todos[0].BotChat!.AutoBindSuppressed);
+        var done = store.Todos[1];
+        Assert.True(done.Done && done.BotItem!.AutoTicked);
+        await repo.SaveAsync(store, store with { Todos = [store.Todos[0], done.WithDone(false, 0)] });
+        Assert.False(await bridge.SyncAsync(true));
+        Assert.False((await repo.ReadAsync()).Todos[1].Done);
+        await bridge.BindItemAsync(first.Id, done.BotItem, true);
+        Assert.True((await repo.ReadAsync()).Todos[0].Done);
+    }
+
+    [Fact]
+    public async Task SendDiscoversAndRenamesNewChatThenResumesWithoutRenaming()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var todo = new Todo("id", "## Review\n  line\n    code");
+        await repo.SaveAsync(new(), new() { Todos = [todo] });
+        List<string> calls = [];
+        string? file = null, body = null;
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList;
+            calls.Add(string.Join(" ", args));
+            if (args[1] == "chats") return Ok(calls.Count == 1 ? """{"chats":[]}""" :
+                """{"chats":[{"id":"chat:x","title":"Review"},{"id":"y","closed":true}]}""");
+            if (args.Contains("--body-file"))
+            {
+                file = args[args.IndexOf("--body-file") + 1];
+                body = File.ReadAllText(file);
+            }
+            return Ok("""{"message":{"id":"msg"}}""");
+        })), clock);
+        await bridge.SendAsync(todo, new("A"), " ok ", false, false);
+        Assert.Equal("  line\n    code\n\n补充说明：ok", body);
+        Assert.False(File.Exists(file));
+        Assert.Contains("--chat new --type handoff --subject Review --body-file", calls[1]);
+        Assert.Equal("chat rename --session x --name Review --json", calls[3]);
+        var bound = (await repo.ReadAsync()).Todos.Single();
+        Assert.Equal("msg", bound.BotChat!.MessageId);
+        await bridge.SendAsync(bound, new("A"), "", true, false);
+        Assert.Contains("--chat chat:x", calls.Last());
+        Assert.Equal(5, calls.Count);
+        await bridge.SendAsync(bound with { Text = "- list" }, new("B", "b", "lab"), "", false, false);
+        Assert.Contains("--on lab --to bot:B --chat new --type handoff --subject 待办任务", calls.Last());
+        Assert.Equal("- list", body);
+    }
+
+    [Fact]
+    public async Task OpenResolvesItemAndFallsBackForWrongOwnerWithoutOpeningRemote()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        List<string> calls = [];
+        int focuses = 0;
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            calls.Add(string.Join(" ", p.ArgumentList));
+            return Ok("""{"item":{"uid":"u","number":1,"owner":{"name":"A"},"status":"waiting","chat":{"id":"chat:x"}}}""");
+        })), clock, () => { focuses++; return Task.CompletedTask; });
+        var t = new Todo("t", "go") { BotItem = new("A", 1) };
+        await repo.SaveAsync(new(), new() { Todos = [t] });
+        await bridge.OpenAsync(t, false);
+        Assert.Equal("chat:x", (await repo.ReadAsync()).Todos.Single().BotItem!.ChatId);
+        Assert.Equal("bot chats open chat:x --bot A --focus --json", calls.Last());
+        Assert.Contains("新窗口", await bridge.OpenAsync(t with { BotItem = new("B", 1) }, false));
+        Assert.Equal("open --new-window --bot B --json", calls.Last());
+        Assert.Contains("lab", await bridge.OpenAsync(t with { BotChat = new("B", 1) { Server = "lab" } }, true));
+        Assert.Equal(4, calls.Count);
+        Assert.Equal(2, focuses);
+    }
+
+    [Fact]
+    public async Task BackgroundChecksEveryMinuteAndDeduplicatesDueAndNeedsYou()
+    {
+        var vm = new FocusTodo.Desktop.MainViewModel(paths, clock);
+        var done = new Todo("a", "archive").WithDone(true, clock.GetUtcNow().AddDays(-14).AddMinutes(1).ToUnixTimeMilliseconds());
+        await vm.AddAsync(done);
+        var open = new Todo("b", "review") { Due = "1999-12-31" };
+        await vm.AddAsync(open);
+        List<string> notices = [];
+        vm.Reminder += notices.Add;
+        var queue = new Queue<Func<Task>>();
+        using var timer = vm.StartMaintenance(queue.Enqueue);
+        await queue.Dequeue()();
+        Assert.Single(notices);
+        clock.Advance(TimeSpan.FromSeconds(59));
+        Assert.Empty(queue);
+        Assert.Null(vm.Store.Todos[0].ArchivedAt);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await queue.Dequeue()();
+        Assert.NotNull(vm.Store.Todos[0].ArchivedAt);
+        Assert.Single(notices);
+        await vm.UpdateAsync(open, open with { BotItem = new("X", 2) { Status = "needs_you" } });
+        await vm.RefreshAsync();
+        Assert.Equal(2, notices.Count);
+        Assert.Contains("Needs you", notices.Last());
+        vm.Settings = vm.Settings with { DueReminders = false };
+        await vm.AddAsync(open with { Id = "silent" });
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await queue.Dequeue()();
+        Assert.Equal(2, notices.Count);
+    }
+
+    [Fact]
+    public async Task ChatPickerFiltersClosedSortsCachesThenReplacesIncompatibleLinks()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new() { Todos = [new("id", "test") { BotItem = new("B", 1) { ChatId = "x" } }] });
+        int calls = 0;
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            calls++;
+            return Ok(p.ArgumentList[1] == "list" ? """{"bots":[{"id":"a","name":"A"}]}""" :
+                """{"chats":[{"id":"old","lastActivityAt":1},{"id":"x","lastActivityAt":4},{"id":"gone","closed":true}]}""");
+        })), clock);
+        var chats = await bridge.Catalog.ChatsAsync();
+        Assert.Equal(["x", "old"], chats.Select(c => c.Id));
+        await bridge.Catalog.ChatsAsync();
+        Assert.Equal(2, calls);
+        await bridge.BindChatAsync("id", chats[0]);
+        var bound = (await repo.ReadAsync()).Todos.Single();
+        Assert.Equal("A", bound.Bot!.Name);
+        Assert.Equal("x", bound.BotChat!.ChatId);
+        Assert.Null(bound.BotItem);
+        await bridge.BindChatAsync("id", null);
+        Assert.Null((await repo.ReadAsync()).Todos.Single().BotChat);
+        var entry = PickerEntry.ForItem(new("A", 2) { Status = "needs_you", Summary = "Confirm" });
+        Assert.Equal("A #2 · needs_you", entry.Label);
+        Assert.True(entry.Matches("#2 confirm", false));
+        Assert.False(PickerEntry.ForItem(new("B", 3) { Status = "done" }).Matches("", false));
+    }
+
+    [Fact]
+    public async Task MissingItemLookupSharesFifteenSecondCacheAndSkipsArchived()
+    {
+        int calls = 0;
+        var catalog = new OrcaCatalog(new(new Runner(p =>
+        {
+            calls++;
+            return Ok(p.ArgumentList[1] == "list" ? """{"bots":[]}""" :
+                """{"item":{"uid":"u","number":1,"status":"waiting","wait":{"questions":[{"text":"Need input"}]}}}""");
+        })), clock);
+        var todo = new Todo("t", "test") { BotItem = new("A", 1) { Uid = "u" } };
+        Todo[] todos = [todo, todo with { Id = "other", ArchivedAt = 1, BotItem = new("B", 2) }];
+        var item = Assert.Single(await catalog.ItemsAsync(todos));
+        Assert.Equal("Need input", item.Summary);
+        Assert.Null(item.Detail);
+        clock.Advance(TimeSpan.FromSeconds(14));
+        await catalog.ItemsAsync(todos);
+        Assert.Equal(2, calls);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await catalog.ItemsAsync(todos);
+        Assert.Equal(4, calls);
+    }
+
+    [Fact]
+    public async Task SendGuardsAgainstDoubleClicksAndConcurrentRebind()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var todo = new Todo("id", "task") { BotChat = new("A", 1) { ChatId = "old" } };
+        await repo.SaveAsync(new(), new() { Todos = [todo] });
+        var runner = new PendingSend();
+        var bridge = new OrcaBridge(repo, new(runner), clock);
+        var first = bridge.SendAsync(todo, new("A"), "", true, false);
+        await runner.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        await Assert.ThrowsAsync<OrcaException>(() => bridge.SendAsync(todo, new("A"), "", true, false));
+        await bridge.BindChatAsync(todo.Id, new(new("A"), "other", null, null, null, false));
+        runner.Result.SetResult(Ok("""{"messageId":"m"}"""));
+        Assert.Contains("未覆盖", await first);
+        var chat = (await repo.ReadAsync()).Todos.Single().BotChat!;
+        Assert.Equal("other", chat.ChatId);
+        Assert.Null(chat.MessageId);
+    }
+
+    sealed class PendingSend : IProcessRunner
+    {
+        public readonly TaskCompletionSource Started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource<string> Result = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public Task<string> RunAsync(ProcessStartInfo info, CancellationToken token)
+        {
+            Started.TrySetResult();
+            return Result.Task;
+        }
+    }
+
+    [Fact]
+    public void SubjectLiftingHandlesMarkdownBoundaries()
+    {
+        foreach (var line in new[] { "> quote", "1. list", "~~~", "-flag", "* list", new string('a', 61) })
+        {
+            var fallback = SendPayload.Build(line, "", true);
+            Assert.Equal("续发待办", fallback.Subject);
+            Assert.Equal(line, fallback.Body);
+        }
+        var payload = SendPayload.Build("\r\n###### " + new string('a', 60) + "\r\n\r\n  1\r\n  2\r\n", "", false);
+        Assert.Equal(new string('a', 60), payload.Subject);
+        Assert.Equal("  1\r\n  2", payload.Body);
+    }
+
+    [Fact]
+    public async Task SnapshotsLimitDetailsAndRespectNeedsYouFallbacks()
+    {
+        var raw = """
+            {"items":[
+                {"uid":"a","number":1,"status":"needs_you","question":{"gist":"gist","question":"question"},"wait":"wait"},
+                {"uid":"b","number":2,"status":"needs_you","question":{"questions":[{"prompt":"nested"}]},"wait":"wait"},
+                {"uid":"c","number":3,"status":"needs_you","question":{},"wait":"wait"},
+                {"uid":"d","number":4,"status":"canceled","closeNote":"LONG"},
+                {"uid":"e","number":5,"status":"waiting","wait":"same"}
+            ]}
+            """.Replace("LONG", new string('q', 810));
+        var catalog = new OrcaCatalog(new(new Runner(p => Ok(p.ArgumentList[1] == "list"
+            ? """{"bots":[{"name":"A","id":"a"}]}""" : raw))), clock);
+        var rows = (await catalog.ItemsAsync([])).ToDictionary(i => i.ItemNumber);
+        Assert.Equal("gist", rows[1].Summary);
+        Assert.Equal("nested", rows[2].Summary);
+        Assert.Equal("wait", rows[3].Summary);
+        Assert.Equal(180, rows[4].Summary!.Length);
+        Assert.Equal(800, rows[4].Detail!.Length);
+        Assert.Null(rows[5].Detail);
+    }
+
+    [Fact]
+    public async Task RemoteNewChatOpensOnlyByHintAndRenameErrorDoesNotUndoSend()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var todo = new Todo("id", "## Review");
+        await repo.SaveAsync(new(), new() { Todos = [todo] });
+        List<string> calls = [];
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            calls.Add(string.Join(" ", p.ArgumentList));
+            return p.ArgumentList[0] == "chat" ? """{"ok":false,"error":{"message":"fail"}}""" :
+                Ok("""{"chat":{"id":"chat:abc"}}""");
+        })), clock);
+        Assert.Contains("lab", await bridge.SendAsync(todo, new("A", "a", "lab"), "", false, true));
+        Assert.Equal(["orchestration send --from todo --on lab --to bot:A --chat new --type handoff --subject Review --full --json",
+            "chat rename --environment lab --session abc --name Review --json"], calls);
+        Assert.Equal("chat:abc", (await repo.ReadAsync()).Todos.Single().BotChat!.ChatId);
+    }
+
+    [Theory]
+    [InlineData("bot list", 8)]
+    [InlineData("bot item list", 8)]
+    [InlineData("bot item show uid", 6)]
+    [InlineData("orchestration send", 20)]
+    public async Task EnforcesRealDeadlineWithVirtualTime(string args, int seconds)
+    {
+        var runner = new PendingSend();
+        var cli = new OrcaCliClient(runner, clock);
+        var call = cli.CallAsync(args.Split(' '));
+        await runner.Started.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        clock.Advance(TimeSpan.FromSeconds(seconds - 1));
+        Assert.False(call.IsCompleted);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        var error = await Assert.ThrowsAsync<OrcaException>(() => call.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Contains("超时", error.Message);
+    }
+}

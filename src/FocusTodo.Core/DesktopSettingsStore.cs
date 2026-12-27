@@ -14,7 +14,8 @@ public sealed record DesktopSettings : Extensible
     public bool Pinned { get; init; }
     public string GlobalHotkey { get; init; } = "";
     public bool StartAtLogin { get; init; }
-    public int ArchiveAfterDays { get; init; } = 14;
+    public bool AutoTickOnItemDone { get; init; }
+    public int ArchiveAfterDays { get; init => field = Math.Clamp(value, 0, 3650); } = 14;
     public bool DueReminders { get; init; } = true;
 }
 

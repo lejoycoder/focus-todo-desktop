@@ -6,13 +6,12 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FocusTodo.Core;
-using FocusTodo.Desktop.Platform;
 
 namespace FocusTodo.Desktop.Views;
 
 public partial class MainView
 {
-    public IOrcaBridge Bridge { get; init; } = new OfflineBridge();
+    private Orca.OrcaBridge Bridge => vm.Bridge ?? throw new InvalidOperationException("Orca 联动已禁用");
 
     private static readonly Dictionary<string, string> ColorsByName = new()
     {
@@ -180,7 +179,7 @@ public partial class MainView
             line.TextTrimming = TextTrimming.CharacterEllipsis;
             stack.Children.Add(line);
         }
-        var button = ActionButton("", () => _ = Run(async () => Notify(await Bridge.OpenAsync(item, false))));
+        var button = ActionButton("", () => _ = Run(async () => { Notify(await Bridge.OpenAsync(item, false)); await vm.RefreshAsync(); }));
         button.Content = stack;
         button.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -192,16 +191,5 @@ public partial class MainView
             MaxWidth = 370, TextWrapping = TextWrapping.Wrap
         });
         return button;
-    }
-
-    private void Send(Todo item)
-    {
-        var bot = new TextBox { Text = item.BotChat?.BotName ?? item.Bot?.Name ?? item.BotItem?.BotName, Watermark = "Bot 名称" };
-        var message = new TextBox { Text = item.Text, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 220 };
-        var resume = new CheckBox { Name = "ContinueChat", Content = "续发到已绑定聊天",
-            IsChecked = item.BotChat != null, IsEnabled = item.BotChat != null };
-        var form = new StackPanel { Spacing = 8, Children = { bot, message, resume } };
-        ShowDialog("发送到 Orca", form, "确认发送", async () =>
-            Notify(await Bridge.SendAsync(item, bot.Text ?? "", message.Text ?? "", resume.IsChecked == true)), message);
     }
 }

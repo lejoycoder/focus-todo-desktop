@@ -1,0 +1,51 @@
+using FocusTodo.Core;
+using FocusTodo.Orca;
+
+namespace FocusTodo.Desktop;
+
+public sealed partial class MainViewModel
+{
+    public OrcaBridge? Bridge { get; private set; }
+    public void Connect(OrcaCliClient cli, Func<Task> focus) => Bridge = new(repository, cli, clock, focus);
+
+    public async Task SyncAsync()
+    {
+        if (Bridge != null && await Bridge.SyncAsync(Settings.AutoTickOnItemDone)) await RefreshAsync();
+    }
+
+    public event Action<string>? Reminder;
+    readonly HashSet<(string, string)> reminded = [];
+
+    private void Alert(string label, IEnumerable<Todo> batch)
+    {
+        var titles = batch.Select(t => t.Text.Split('\n')[0]).ToArray();
+        if (titles.Length > 0) Reminder?.Invoke(label + " · " + string.Join("、", titles));
+    }
+
+    public ITimer StartMaintenance(Action<Func<Task>> dispatch)
+    {
+        dispatch(MaintainAsync);
+        return clock.CreateTimer(_ => dispatch(MaintainAsync), null, TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
+    }
+
+    private async Task MaintainAsync()
+    {
+        var now = Now;
+        var days = Settings.ArchiveAfterDays;
+        bool Eligible(Todo t) => TodoQuery.ShouldArchive(t, days, now);
+        if (Store.Todos.Any(Eligible))
+        {
+            await Task.Run(() => repository.UpdateAsync(s => s with
+            {
+                Todos = s.Todos.Select(t => Eligible(t) ? t with { ArchivedAt = now } : t).ToList()
+            }));
+            await RefreshAsync();
+        }
+        if (Settings.DueReminders && Reminder != null)
+        {
+            var today = DateOnly.FromDateTime(clock.GetLocalNow().DateTime);
+            Alert("待办到期", Store.Todos.Where(t => !t.Done && t.ArchivedAt == null && t.Due is string due &&
+                DateOnly.TryParseExact(due, "yyyy-MM-dd", out var date) && date <= today && reminded.Add((t.Id, due))));
+        }
+    }
+}

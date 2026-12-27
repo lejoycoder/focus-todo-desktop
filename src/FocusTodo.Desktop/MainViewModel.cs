@@ -25,7 +25,14 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     private void Display(FocusTodoStore store)
     {
+        var previous = Store;
         Store = store;
+        if (Reminder != null && Settings.DueReminders)
+        {
+            var waiting = previous.Todos.Where(t => t.BotItem?.Status == "needs_you").Select(t => t.Id).ToHashSet();
+            Alert("Needs you", store.Todos.Where(t => !t.Done && t.ArchivedAt == null &&
+                t.BotItem?.Status == "needs_you" && !waiting.Contains(t.Id)).Take(4));
+        }
         if (Query.List != null && store.Lists.All(l => l.Id != Query.List))
             Query = Query with { List = null };
         OnPropertyChanged(nameof(Store));
@@ -36,7 +43,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         new(repository, Store, _ => dispatch(async () =>
         {
             // Read inside the write queue so delayed notifications never install a stale snapshot.
-            try { await RefreshAsync(); }
+            try { await RefreshAsync(); await SyncAsync(); }
             catch (Exception e) { report(e); }
         }), e => dispatch(() => report(e)));
 

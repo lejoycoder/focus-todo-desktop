@@ -19,6 +19,96 @@ public class ViewTests : IDisposable
     public void Dispose() => Directory.Delete(paths.Directory, true);
     public static AppBuilder BuildAvaloniaApp() => Program.Headless();
 
+    sealed class Startup : FocusTodo.Desktop.Platform.IStartup
+    {
+        public bool Enabled { get; set; }
+    }
+
+    [AvaloniaFact]
+    public async Task SettingsDialogSavesPreferencesAndTogglesIsolatedStartup()
+    {
+        var offline = LaunchOptions.Parse(["--data-dir", paths.Directory, "--disable-orca"]);
+        Assert.True(offline.DisableOrca);
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        var startup = new Startup();
+        var view = new MainView(vm, drawer) { Startup = startup };
+        var window = new Window { Content = view, Width = 420, Height = 860 };
+        window.Show();
+        try
+        {
+            view.ShowSettings();
+            window.UpdateLayout();
+            T Named<T>(string name) where T : Control => view.GetVisualDescendants().OfType<T>().Single(x => x.Name == name);
+            Named<NumericUpDown>("ArchiveDays").Value = 17;
+            Named<CheckBox>("Login").IsChecked = true;
+            Named<CheckBox>("AutoTick").IsChecked = true;
+            Named<CheckBox>("Reminders").IsChecked = false;
+            Named<ComboBox>("ThemeChoice").SelectedIndex = 1;
+            window.UpdateLayout();
+            var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            view.FindControl<Border>("Overlay")!.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == Visual.IsVisibleProperty && Equals(e.NewValue, false)) closed.TrySetResult();
+            };
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存")));
+            if (view.FindControl<Border>("Overlay")!.IsVisible)
+                await closed.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.True(startup.Enabled);
+            var saved = await new DesktopSettingsStore(paths).ReadAsync();
+            Assert.True(saved.StartAtLogin && saved.AutoTickOnItemDone);
+            Assert.False(saved.DueReminders);
+            Assert.Equal(17, saved.ArchiveAfterDays);
+            Assert.Equal("light", saved.Theme);
+        }
+        finally { window.Close(); }
+    }
+
+    sealed class DialogRunner : FocusTodo.Orca.IProcessRunner
+    {
+        public List<string> Calls { get; } = [];
+        public Task<string> RunAsync(System.Diagnostics.ProcessStartInfo info, CancellationToken token)
+        {
+            Calls.Add(string.Join(" ", info.ArgumentList));
+            return Task.FromResult(info.ArgumentList[1] == "list"
+                ? """{"ok":true,"result":{"bots":[{"name":"Sam","id":"s"}]}}"""
+                : """{"ok":true,"result":{"messageId":"sent"}}""");
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task EnterInSendNoteResumesAndOpensUsingCliBoundary()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        var runner = new DialogRunner();
+        vm.Connect(new(runner), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("a", "review") { BotChat = new("Sam", 1) { ChatId = "chat:123" } });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 420, Height = 850 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "Send"));
+            window.UpdateLayout();
+            var bot = view.GetVisualDescendants().OfType<ComboBox>().Single();
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bot.PropertyChanged += (_, e) => { if (e.Property == Control.IsEnabledProperty && bot.IsEnabled) ready.TrySetResult(); };
+            if (!bot.IsEnabled) await ready.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            var note = view.GetVisualDescendants().OfType<TextBox>().Single(b => b.Name == "SendNote");
+            note.Focus();
+            note.Text = "extra";
+            var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) => { if (vm.Store.Todos[0].BotChat?.MessageId == "sent") sent.TrySetResult(); };
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await sent.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Contains("--chat chat:123 --type handoff --subject review --body-file", runner.Calls[1]);
+            Assert.Equal("bot chats open chat:123 --bot Sam --focus --json", runner.Calls.Last());
+        }
+        finally { window.Close(); }
+    }
+
     private class BindingErrors : ILogSink
     {
         public List<string> Errors { get; } = [];
@@ -127,7 +217,8 @@ public class ViewTests : IDisposable
         var vm = new MainViewModel(paths, TimeProvider.System);
         await vm.AddAsync(new Todo("1", "正文\n第二行\n第三行\n第四行\n第五行\n第六行")
         {
-            Bot = new("Sam"), BotItem = new("Sam", 42) { Status = "needs_you", ChatId = "chat", Title = "完整标题", Summary = "确认版本" },
+            Bot = new("Sam"),
+            BotItem = new("Sam", 42) { Status = "needs_you", ChatId = "chat", Title = "完整标题", Summary = "确认版本" },
             BotChat = new("Sam", 1) { ChatId = "chat", Title = "重复回链" }
         });
         using var drawer = new DrawerStateMachine(TimeProvider.System);

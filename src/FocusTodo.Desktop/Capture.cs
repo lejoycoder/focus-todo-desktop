@@ -18,7 +18,7 @@ public static class Capture
     }
 
     // Only invoked after the headless backend is initialized. Never starts the desktop lifetime.
-    public static void Render(MainViewModel vm, string directory)
+    public static void Render(MainViewModel vm, string directory, bool dialogs = false)
     {
         Directory.CreateDirectory(directory);
         using var drawer = new DrawerStateMachine(TimeProvider.System);
@@ -51,6 +51,21 @@ public static class Capture
             vm.ShowCompleted = true;
             window.Height = 1280;
             Save("04-expanded-edit.png");
+            if (dialogs)
+            {
+                window.Height = 850;
+                var todo = vm.Open.FirstOrDefault(t => t.BotChat != null) ?? new Core.Todo("preview", "确认发布范围")
+                {
+                    BotChat = new("Atlas", 1) { ChatId = "review", Title = "版本确认" }
+                };
+                view.Send(todo);
+                Save("01-send-dialog.png");
+                view.ShowPicker(todo, false, vm.Store.Todos.Select(t => t.BotItem).OfType<Core.BotItemLink>()
+                    .Select(Orca.PickerEntry.ForItem).ToArray());
+                Save("02-bind-picker.png");
+                view.ShowSettings();
+                Save("03-settings-dialog.png");
+            }
         }
         finally { window.Close(); }
     }

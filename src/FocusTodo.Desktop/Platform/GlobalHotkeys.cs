@@ -40,6 +40,9 @@ internal sealed class GlobalHotkeys : IDisposable
         return 0;
     }
 
+    private string StatusOf(int id) => registered.ContainsKey(id) ? "已注册" : "注册失败";
+    public string Status => $"Ctrl + Alt + .    {StatusOf(1)}\nCtrl + Alt + Shift + .    {StatusOf(2)}";
+
     public void Dispose()
     {
         if (handle == 0) return;
