@@ -53,18 +53,21 @@ dotnet run --no-build --project src/FocusTodo.Desktop -- --data-dir $isolatedDir
 `src/FocusTodo.Cli` 是极薄 .NET 10 Console 入口，仅引用 `FocusTodo.Core`（零 Avalonia / 零 Orca / 零第三方包依赖），与桌面端共用同一份 `FocusTodo.Core.dll` 与 `store.lock` 原子写回协议。数据目录优先级为 `--data-dir <目录>` > 环境变量 `ORCA_FOCUS_TODO_DIR` > `~/.orca/focus-todo`。
 
 ```powershell
-# 查看顶层或子命令帮助（退出码 0，含 --bot 与 --data-dir，故意不含 --project）
-focus-todo.exe --help
-focus-todo.exe list --help
+$cli = Join-Path "$env:LOCALAPPDATA\FocusTodoDesktop" 'focus-todo.exe'
+$isolatedDir = Join-Path $env:TEMP 'focus-todo-cli-demo'
 
-# 常用命令（全部 6 条大小写敏感子命令：categories / list / add / done / move / update）
-focus-todo.exe categories --data-dir $isolatedDir --json
-focus-todo.exe add "完成激光标定方案" --category 工作 --priority high --due 2026-12-31 --bot 小星 --item CEO#42 --json
-focus-todo.exe list --bot 小星 --open --json
-focus-todo.exe move TODO-1 --category 工作
-focus-todo.exe update TODO-1 --text "更新后待办" --due none --clear-tags
-focus-todo.exe done TODO-1
-focus-todo.exe done TODO-1 --undo
+# 查看顶层或子命令帮助（退出码 0，含 --bot 与 --data-dir，故意不含 --project）
+& $cli --help
+& $cli list --help
+
+# 常用命令（全部 6 条大小写敏感子命令：categories / list / add / done / move / update，统一共享隔离目录）
+& $cli categories --data-dir $isolatedDir --json
+& $cli add "完成激光标定方案" --category default --priority high --due 2026-12-31 --bot 小星 --item CEO#42 --data-dir $isolatedDir --json
+& $cli list --bot 小星 --open --data-dir $isolatedDir --json
+& $cli move TODO-1 --category default --data-dir $isolatedDir
+& $cli update TODO-1 --text "更新后待办" --due none --clear-tags --data-dir $isolatedDir
+& $cli done TODO-1 --data-dir $isolatedDir
+& $cli done TODO-1 --undo --data-dir $isolatedDir
 ```
 
 - **契约与编码**：Windows 控制台统一无 BOM UTF-8 与 LF（`\n`）输出，JSON 不转义中文；所有写操作在 `store.lock` 内经 `StoreJson.Normalize` 规范化，默认分类磁盘省略 `list` 而 `--json` 输出始终包含 `"list": "default"`；`list` 严格保留存储原序（不置顶 `needs_you`）且 `--bot` 仅匹配 `todo.bot.name`（大小写不敏感，`none`/空串仅匹配 `todo.bot == null`）。错误统一退出码 `1`、`stdout` 为空、`stderr` 输出 `Error: <msg>\n` 或紧凑单行 `{"error":"<msg>"}\n`（含 `--json` 时）。

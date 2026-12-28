@@ -197,12 +197,75 @@ public class CliTests : IDisposable
         var missingDataDir = await Run("--data-dir");
         Assert.Equal(1, missingDataDir.ExitCode);
         Assert.Empty(missingDataDir.Stdout);
-        Assert.Contains("--data-dir", missingDataDir.Stderr);
+        Assert.Equal("Error: Missing value for --data-dir.\n", missingDataDir.Stderr);
 
-        var emptyDataDir = await Run("list", "--data-dir", "   ", "--json");
-        Assert.Equal(1, emptyDataDir.ExitCode);
-        Assert.Empty(emptyDataDir.Stdout);
-        Assert.Contains("--data-dir", (string)JsonNode.Parse(emptyDataDir.Stderr)!["error"]!);
+        var leadingSepDataDir = await Run("--data-dir", "--", "list", "--json");
+        Assert.Equal(1, leadingSepDataDir.ExitCode);
+        Assert.Empty(leadingSepDataDir.Stdout);
+        Assert.Equal("Error: Missing value for --data-dir.\n", leadingSepDataDir.Stderr);
+
+        var subSepDataDir = await Run("add", "--json", "--data-dir", "--", "task from separator");
+        Assert.Equal(1, subSepDataDir.ExitCode);
+        Assert.Empty(subSepDataDir.Stdout);
+        Assert.Equal("Missing value for --data-dir.", (string)JsonNode.Parse(subSepDataDir.Stderr)!["error"]!);
+        Assert.False(File.Exists(paths.StoreFile));
+
+        var subSepBotHelp = await Run("add", "--json", "--bot", "--", "--help");
+        Assert.Equal(1, subSepBotHelp.ExitCode);
+        Assert.Empty(subSepBotHelp.Stdout);
+        Assert.Equal("Missing value for --bot.", (string)JsonNode.Parse(subSepBotHelp.Stderr)!["error"]!);
+        Assert.False(File.Exists(paths.StoreFile));
+
+        var subSepCat = await Run("move", "TODO-1", "--category", "--", "work");
+        Assert.Equal(1, subSepCat.ExitCode);
+        Assert.Equal("Error: Missing value for --category.\n", subSepCat.Stderr);
+
+        var subSepDue = await Run("update", "TODO-1", "--due", "--", "2026-12-31");
+        Assert.Equal(1, subSepDue.ExitCode);
+        Assert.Equal("Error: Missing value for --due.\n", subSepDue.Stderr);
+    }
+
+    [Fact]
+    public async Task EmptyDataDirFallsBackSymmetricallyAndRespectsLastWins()
+    {
+        var otherDir = Directory.CreateTempSubdirectory("focus-cli-lastwins-");
+        try
+        {
+            await File.WriteAllTextAsync(paths.StoreFile,
+                """{"schemaVersion":1,"todos":[{"id":"fallback-1","ref":"TODO-1","text":"回退目录项"}]}""");
+            await File.WriteAllTextAsync(Path.Combine(otherDir.FullName, "store.json"),
+                """{"schemaVersion":1,"todos":[{"id":"alt-1","ref":"TODO-1","text":"显式目录项"}]}""");
+
+            var eqEmpty = await Run("list", "--data-dir=", "--json");
+            Assert.Equal(0, eqEmpty.ExitCode);
+            Assert.Empty(eqEmpty.Stderr);
+            Assert.Equal(["fallback-1"], JsonNode.Parse(eqEmpty.Stdout)!["todos"]!.AsArray().Select(n => (string)n!["id"]!));
+
+            var blankEmpty = await Run("list", "--data-dir", "   ", "--json");
+            Assert.Equal(0, blankEmpty.ExitCode);
+            Assert.Empty(blankEmpty.Stderr);
+            Assert.Equal(["fallback-1"], JsonNode.Parse(blankEmpty.Stdout)!["todos"]!.AsArray().Select(n => (string)n!["id"]!));
+
+            var leadingEmptyThenValid = await Run("--data-dir=", "list", "--data-dir", otherDir.FullName, "--json");
+            Assert.Equal(0, leadingEmptyThenValid.ExitCode);
+            Assert.Equal(["alt-1"], JsonNode.Parse(leadingEmptyThenValid.Stdout)!["todos"]!.AsArray().Select(n => (string)n!["id"]!));
+
+            var leadingValidThenEmpty = await Run("--data-dir", otherDir.FullName, "list", "--data-dir=", "--json");
+            Assert.Equal(0, leadingValidThenEmpty.ExitCode);
+            Assert.Equal(["fallback-1"], JsonNode.Parse(leadingValidThenEmpty.Stdout)!["todos"]!.AsArray().Select(n => (string)n!["id"]!));
+
+            var trailingEmptyThenValid = await Run("list", "--data-dir=", "--data-dir", otherDir.FullName, "--json");
+            Assert.Equal(0, trailingEmptyThenValid.ExitCode);
+            Assert.Equal(["alt-1"], JsonNode.Parse(trailingEmptyThenValid.Stdout)!["todos"]!.AsArray().Select(n => (string)n!["id"]!));
+
+            var trailingValidThenBlank = await Run("list", "--data-dir", otherDir.FullName, "--data-dir", "  ", "--json");
+            Assert.Equal(0, trailingValidThenBlank.ExitCode);
+            Assert.Equal(["fallback-1"], JsonNode.Parse(trailingValidThenBlank.Stdout)!["todos"]!.AsArray().Select(n => (string)n!["id"]!));
+        }
+        finally
+        {
+            otherDir.Delete(true);
+        }
     }
 
     [Fact]
@@ -691,6 +754,133 @@ public class CliTests : IDisposable
     }
 
     [Fact]
+    public async Task UpdatePreservesExistingBotAndItemMetadataWhenRebindingSameTarget()
+    {
+        const string seededStore = """
+            {
+              "schemaVersion": 1,
+              "lists": [{ "id": "default", "title": "Focus Todo" }],
+              "todos": [
+                {
+                  "id": "t1",
+                  "ref": "TODO-1",
+                  "text": "远端绑定任务",
+                  "done": false,
+                  "createdAt": 100,
+                  "bot": { "name": "Sam", "id": "bot-1", "server": "office", "extraBot": 2 },
+                  "botItem": {
+                    "botName": "Sam",
+                    "itemNumber": 5,
+                    "uid": "item-1",
+                    "botId": "bot-1",
+                    "chatId": "chat-1",
+                    "status": "needs_you",
+                    "title": "Need decision",
+                    "summary": "Pick A or B",
+                    "detail": "Full detail",
+                    "updatedAt": 1000,
+                    "syncedAt": 2000,
+                    "autoTicked": true,
+                    "extraItem": 4
+                  }
+                }
+              ],
+              "refs": { "prefixes": {}, "next": { "TODO": 2 } }
+            }
+            """;
+        await File.WriteAllTextAsync(paths.StoreFile, seededStore);
+
+        // Same bot name & same item number: preserve all remote metadata & extensions
+        var sameRes = await Run("update", "TODO-1", "--bot", "Sam", "--item", "Sam#5", "--json");
+        Assert.Equal(0, sameRes.ExitCode);
+        foreach (var todoNode in new[]
+        {
+            JsonNode.Parse(sameRes.Stdout)!["todo"]!.AsObject(),
+            JsonNode.Parse(await File.ReadAllTextAsync(paths.StoreFile))!["todos"]![0]!.AsObject()
+        })
+        {
+            var bot = todoNode["bot"]!.AsObject();
+            Assert.Equal("Sam", (string)bot["name"]!);
+            Assert.Equal("bot-1", (string)bot["id"]!);
+            Assert.Equal("office", (string)bot["server"]!);
+            Assert.Equal(2, (int)bot["extraBot"]!);
+
+            var item = todoNode["botItem"]!.AsObject();
+            Assert.Equal("Sam", (string)item["botName"]!);
+            Assert.Equal(5, (long)item["itemNumber"]!);
+            Assert.Equal("item-1", (string)item["uid"]!);
+            Assert.Equal("bot-1", (string)item["botId"]!);
+            Assert.Equal("chat-1", (string)item["chatId"]!);
+            Assert.Equal("needs_you", (string)item["status"]!);
+            Assert.Equal("Need decision", (string)item["title"]!);
+            Assert.Equal("Pick A or B", (string)item["summary"]!);
+            Assert.Equal("Full detail", (string)item["detail"]!);
+            Assert.Equal(1000, (long)item["updatedAt"]!);
+            Assert.Equal(2000, (long)item["syncedAt"]!);
+            Assert.True((bool)item["autoTicked"]!);
+            Assert.Equal(4, (int)item["extraItem"]!);
+        }
+
+        // Case-only difference updates name/botName while preserving remote identity & extensions
+        var caseRes = await Run("update", "TODO-1", "--bot", "sam", "--item", "SAM#5", "--json");
+        Assert.Equal(0, caseRes.ExitCode);
+        foreach (var todoNode in new[]
+        {
+            JsonNode.Parse(caseRes.Stdout)!["todo"]!.AsObject(),
+            JsonNode.Parse(await File.ReadAllTextAsync(paths.StoreFile))!["todos"]![0]!.AsObject()
+        })
+        {
+            var bot = todoNode["bot"]!.AsObject();
+            Assert.Equal("sam", (string)bot["name"]!);
+            Assert.Equal("bot-1", (string)bot["id"]!);
+            Assert.Equal("office", (string)bot["server"]!);
+            Assert.Equal(2, (int)bot["extraBot"]!);
+
+            var item = todoNode["botItem"]!.AsObject();
+            Assert.Equal("SAM", (string)item["botName"]!);
+            Assert.Equal(5, (long)item["itemNumber"]!);
+            Assert.Equal("item-1", (string)item["uid"]!);
+            Assert.Equal("needs_you", (string)item["status"]!);
+            Assert.True((bool)item["autoTicked"]!);
+            Assert.Equal(4, (int)item["extraItem"]!);
+        }
+
+        // Different item number or different bot replaces cleanly without leaking stale metadata
+        var rebindNum = await Run("update", "TODO-1", "--bot", "Alice", "--item", "Sam#6", "--json");
+        Assert.Equal(0, rebindNum.ExitCode);
+        var rebindTodo = JsonNode.Parse(rebindNum.Stdout)!["todo"]!.AsObject();
+        var newBot = rebindTodo["bot"]!.AsObject();
+        Assert.Equal("Alice", (string)newBot["name"]!);
+        Assert.False(newBot.ContainsKey("id"));
+        Assert.False(newBot.ContainsKey("server"));
+        Assert.False(newBot.ContainsKey("extraBot"));
+        var newItem = rebindTodo["botItem"]!.AsObject();
+        Assert.Equal("Sam", (string)newItem["botName"]!);
+        Assert.Equal(6, (long)newItem["itemNumber"]!);
+        Assert.False(newItem.ContainsKey("uid"));
+        Assert.False(newItem.ContainsKey("status"));
+        Assert.False(newItem.ContainsKey("autoTicked"));
+        Assert.False(newItem.ContainsKey("extraItem"));
+
+        // Different botName with same itemNumber also replaces cleanly
+        await File.WriteAllTextAsync(paths.StoreFile, seededStore);
+        var rebindBotName = await Run("update", "TODO-1", "--item", "Bob#5", "--json");
+        Assert.Equal(0, rebindBotName.ExitCode);
+        var bobItem = JsonNode.Parse(rebindBotName.Stdout)!["todo"]!["botItem"]!.AsObject();
+        Assert.Equal("Bob", (string)bobItem["botName"]!);
+        Assert.Equal(5, (long)bobItem["itemNumber"]!);
+        Assert.False(bobItem.ContainsKey("uid"));
+        Assert.False(bobItem.ContainsKey("extraItem"));
+
+        // Explicit none/empty still clears
+        var cleared = await Run("update", "TODO-1", "--bot", "none", "--item", "none", "--json");
+        Assert.Equal(0, cleared.ExitCode);
+        var clearedTodo = JsonNode.Parse(cleared.Stdout)!["todo"]!.AsObject();
+        Assert.False(clearedTodo.ContainsKey("bot"));
+        Assert.False(clearedTodo.ContainsKey("botItem"));
+    }
+
+    [Fact]
     public async Task PreservesUnknownFieldsAtAllLevelsAndRefusesNewerSchemaOrCorruptJson()
     {
         await File.WriteAllTextAsync(paths.StoreFile, """
@@ -763,6 +953,63 @@ public class CliTests : IDisposable
         var corruptAdd = await Run("add", "blocked");
         Assert.Equal(1, corruptAdd.ExitCode);
         Assert.Equal(corruptRaw, await File.ReadAllTextAsync(paths.StoreFile));
+    }
+
+    [Fact]
+    public async Task DuplicateIdsInAnomalousStoreUpdateOnlyTargetedItemWithoutThrowing()
+    {
+        await File.WriteAllTextAsync(paths.StoreFile, """
+            {
+              "schemaVersion": 1,
+              "lists": [
+                { "id": "default", "title": "Focus Todo" },
+                { "id": "work", "title": "工作" }
+              ],
+              "todos": [
+                { "id": "dup", "ref": "TODO-1", "text": "重复ID第一条", "done": false, "createdAt": 100 },
+                { "id": "dup", "ref": "TODO-2", "text": "重复ID第二条", "done": false, "createdAt": 200 }
+              ],
+              "refs": { "prefixes": {}, "next": { "TODO": 3 } }
+            }
+            """);
+
+        var doneRes = await Run("done", "TODO-1", "--json");
+        Assert.Equal(0, doneRes.ExitCode);
+        Assert.Empty(doneRes.Stderr);
+        var doneOut = JsonNode.Parse(doneRes.Stdout)!["todo"]!.AsObject();
+        Assert.Equal("TODO-1", (string)doneOut["ref"]!);
+        Assert.True((bool)doneOut["done"]!);
+        var diskAfterDone = JsonNode.Parse(await File.ReadAllTextAsync(paths.StoreFile))!["todos"]!.AsArray();
+        Assert.True((bool)diskAfterDone[0]!["done"]!);
+        Assert.False((bool)diskAfterDone[1]!["done"]!);
+
+        var moveRes = await Run("move", "TODO-2", "--category", "work", "--json");
+        Assert.Equal(0, moveRes.ExitCode);
+        Assert.Empty(moveRes.Stderr);
+        var moveOut = JsonNode.Parse(moveRes.Stdout)!["todo"]!.AsObject();
+        Assert.Equal("TODO-2", (string)moveOut["ref"]!);
+        Assert.Equal("work", (string)moveOut["list"]!);
+        var diskAfterMove = JsonNode.Parse(await File.ReadAllTextAsync(paths.StoreFile))!["todos"]!.AsArray();
+        Assert.False(diskAfterMove[0]!.AsObject().ContainsKey("list"));
+        Assert.Equal("work", (string)diskAfterMove[1]!["list"]!);
+
+        var updRes = await Run("update", "TODO-1", "--text", "更新第一条", "--priority", "high", "--json");
+        Assert.Equal(0, updRes.ExitCode);
+        Assert.Empty(updRes.Stderr);
+        var updOut = JsonNode.Parse(updRes.Stdout)!["todo"]!.AsObject();
+        Assert.Equal("TODO-1", (string)updOut["ref"]!);
+        Assert.Equal("更新第一条", (string)updOut["text"]!);
+        Assert.Equal("high", (string)updOut["priority"]!);
+        var diskAfterUpd = JsonNode.Parse(await File.ReadAllTextAsync(paths.StoreFile))!["todos"]!.AsArray();
+        Assert.Equal("更新第一条", (string)diskAfterUpd[0]!["text"]!);
+        Assert.Equal("重复ID第二条", (string)diskAfterUpd[1]!["text"]!);
+
+        var undoById = await Run("done", "dup", "--undo", "--json");
+        Assert.Equal(0, undoById.ExitCode);
+        Assert.Empty(undoById.Stderr);
+        var undoOut = JsonNode.Parse(undoById.Stdout)!["todo"]!.AsObject();
+        Assert.Equal("TODO-1", (string)undoOut["ref"]!);
+        Assert.False((bool)undoOut["done"]!);
     }
 
     [Fact]

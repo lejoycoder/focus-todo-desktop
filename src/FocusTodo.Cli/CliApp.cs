@@ -95,15 +95,15 @@ public static class CliApp
                 var token = args[cmdIndex];
                 if (token == "--data-dir")
                 {
-                    if (cmdIndex + 1 >= args.Count)
+                    if (cmdIndex + 1 >= args.Count || args[cmdIndex + 1] == "--")
                         throw new InvalidOperationException("Missing value for --data-dir.");
-                    leadingDataDir = ValidateDataDir(args[cmdIndex + 1]);
+                    leadingDataDir = NormalizeDataDir(args[cmdIndex + 1]);
                     cmdIndex += 2;
                     continue;
                 }
                 if (token.StartsWith("--data-dir=", StringComparison.Ordinal))
                 {
-                    leadingDataDir = ValidateDataDir(token["--data-dir=".Length..]);
+                    leadingDataDir = NormalizeDataDir(token["--data-dir=".Length..]);
                     cmdIndex += 1;
                     continue;
                 }
@@ -249,6 +249,7 @@ public static class CliApp
         var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
         TodoList chosenCat = new(TodoDomain.DefaultList, "Focus Todo");
         bool fallbackToDefault = false;
+        Todo? created = null;
 
         var saved = await repo.UpdateAsync(current =>
         {
@@ -266,17 +267,18 @@ public static class CliApp
                 List = chosenCat.Id != TodoDomain.DefaultList ? chosenCat.Id : null,
                 BotItem = botItem
             };
-            return StoreJson.Normalize(current with { Todos = [.. current.Todos, todo] });
+            var normalized = StoreJson.Normalize(current with { Todos = [.. current.Todos, todo] });
+            created = normalized.Todos[^1];
+            return normalized;
         }, cancellationToken);
 
-        var created = saved.Todos.Single(t => t.Id == id);
         var note = fallbackToDefault
             ? $" (category \"{catArg}\" not found; placed in \"{chosenCat.Title}\")"
             : "";
         return Ok(
             parsed.Booleans.Contains("json"),
-            new { todo = TodoDomain.WithExplicitList(created), category = CategoryForOutput(chosenCat), fallbackToDefault },
-            $"Added {FormatTodoLine(created, saved.Lists)}{note}");
+            new { todo = TodoDomain.WithExplicitList(created!), category = CategoryForOutput(chosenCat), fallbackToDefault },
+            $"Added {FormatTodoLine(created!, saved.Lists)}{note}");
     }
 
     private static async Task<CliResult> RunDoneAsync(
@@ -291,23 +293,22 @@ public static class CliApp
         var targetRef = parsed.Positionals[0];
         var done = !parsed.Booleans.Contains("undo");
         var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
-        var targetId = "";
+        Todo? updated = null;
 
         var saved = await repo.UpdateAsync(current =>
         {
-            var found = RequireTodo(current, targetRef);
-            targetId = found.Id;
-            return StoreJson.Normalize(current with
-            {
-                Todos = current.Todos.Select(todo => todo.Id == found.Id ? todo.WithDone(done, now) : todo).ToList()
-            });
+            var targetIndex = RequireTodoIndex(current, targetRef);
+            var todos = current.Todos.ToList();
+            todos[targetIndex] = todos[targetIndex].WithDone(done, now);
+            var normalized = StoreJson.Normalize(current with { Todos = todos });
+            updated = normalized.Todos[targetIndex];
+            return normalized;
         }, cancellationToken);
 
-        var updated = saved.Todos.Single(t => t.Id == targetId);
         return Ok(
             parsed.Booleans.Contains("json"),
-            new { todo = TodoDomain.WithExplicitList(updated) },
-            $"{(done ? "Done" : "Reopened")} {FormatTodoLine(updated, saved.Lists)}");
+            new { todo = TodoDomain.WithExplicitList(updated!) },
+            $"{(done ? "Done" : "Reopened")} {FormatTodoLine(updated!, saved.Lists)}");
     }
 
     private static async Task<CliResult> RunMoveAsync(
@@ -323,26 +324,25 @@ public static class CliApp
             throw new InvalidOperationException("Missing required --category <id|title>.");
 
         var targetRef = parsed.Positionals[0];
-        var targetId = "";
+        Todo? updated = null;
         TodoList chosenCat = new(TodoDomain.DefaultList, "Focus Todo");
 
         var saved = await repo.UpdateAsync(current =>
         {
-            var found = RequireTodo(current, targetRef);
+            var targetIndex = RequireTodoIndex(current, targetRef);
             chosenCat = RequireCategory(current.Lists, catArg);
-            targetId = found.Id;
             var nextList = chosenCat.Id == TodoDomain.DefaultList ? null : chosenCat.Id;
-            return StoreJson.Normalize(current with
-            {
-                Todos = current.Todos.Select(todo => todo.Id == found.Id ? todo with { List = nextList } : todo).ToList()
-            });
+            var todos = current.Todos.ToList();
+            todos[targetIndex] = todos[targetIndex] with { List = nextList };
+            var normalized = StoreJson.Normalize(current with { Todos = todos });
+            updated = normalized.Todos[targetIndex];
+            return normalized;
         }, cancellationToken);
 
-        var updated = saved.Todos.Single(t => t.Id == targetId);
         return Ok(
             parsed.Booleans.Contains("json"),
-            new { todo = TodoDomain.WithExplicitList(updated), category = CategoryForOutput(chosenCat) },
-            $"Moved {FormatTodoLine(updated, saved.Lists)}");
+            new { todo = TodoDomain.WithExplicitList(updated!), category = CategoryForOutput(chosenCat) },
+            $"Moved {FormatTodoLine(updated!, saved.Lists)}");
     }
 
     private static async Task<CliResult> RunUpdateAsync(
@@ -401,37 +401,55 @@ public static class CliApp
                 ? []
                 : null;
 
-        var targetId = "";
+        Todo? updated = null;
         var saved = await repo.UpdateAsync(current =>
         {
-            var found = RequireTodo(current, targetRef);
+            var targetIndex = RequireTodoIndex(current, targetRef);
             var nextCat = catArg != null ? RequireCategory(current.Lists, catArg) : null;
-            targetId = found.Id;
-            return StoreJson.Normalize(current with
+            var todos = current.Todos.ToList();
+            var todo = todos[targetIndex];
+            todos[targetIndex] = todo with
             {
-                Todos = current.Todos.Select(todo =>
-                {
-                    if (todo.Id != found.Id) return todo;
-                    return todo with
-                    {
-                        Text = nextText ?? todo.Text,
-                        List = nextCat != null ? (nextCat.Id == TodoDomain.DefaultList ? null : nextCat.Id) : todo.List,
-                        Priority = nextPriority != null ? (nextPriority == "none" ? null : nextPriority) : todo.Priority,
-                        Due = dueArg != null ? nextDue : todo.Due,
-                        Tags = nextTags != null ? (nextTags.Length > 0 ? nextTags : null) : todo.Tags,
-                        Bot = botArg != null ? nextBot : todo.Bot,
-                        Project = projectArg != null ? nextProject : todo.Project,
-                        BotItem = itemArg != null ? nextItem : todo.BotItem
-                    };
-                }).ToList()
-            });
+                Text = nextText ?? todo.Text,
+                List = nextCat != null ? (nextCat.Id == TodoDomain.DefaultList ? null : nextCat.Id) : todo.List,
+                Priority = nextPriority != null ? (nextPriority == "none" ? null : nextPriority) : todo.Priority,
+                Due = dueArg != null ? nextDue : todo.Due,
+                Tags = nextTags != null ? (nextTags.Length > 0 ? nextTags : null) : todo.Tags,
+                Bot = botArg != null ? MergeBot(todo.Bot, nextBot) : todo.Bot,
+                Project = projectArg != null ? nextProject : todo.Project,
+                BotItem = itemArg != null ? MergeBotItem(todo.BotItem, nextItem) : todo.BotItem
+            };
+            var normalized = StoreJson.Normalize(current with { Todos = todos });
+            updated = normalized.Todos[targetIndex];
+            return normalized;
         }, cancellationToken);
 
-        var updated = saved.Todos.Single(t => t.Id == targetId);
         return Ok(
             parsed.Booleans.Contains("json"),
-            new { todo = TodoDomain.WithExplicitList(updated) },
-            $"Updated {FormatTodoLine(updated, saved.Lists)}");
+            new { todo = TodoDomain.WithExplicitList(updated!) },
+            $"Updated {FormatTodoLine(updated!, saved.Lists)}");
+    }
+
+    private static BotRef? MergeBot(BotRef? existing, BotRef? parsed)
+    {
+        if (parsed == null) return null;
+        if (existing != null && existing.Name.Equals(parsed.Name, StringComparison.OrdinalIgnoreCase))
+            return existing.Name.Equals(parsed.Name, StringComparison.Ordinal) ? existing : existing with { Name = parsed.Name };
+        return parsed;
+    }
+
+    private static BotItemLink? MergeBotItem(BotItemLink? existing, BotItemLink? parsed)
+    {
+        if (parsed == null) return null;
+        if (existing != null &&
+            existing.ItemNumber == parsed.ItemNumber &&
+            existing.BotName.Equals(parsed.BotName, StringComparison.OrdinalIgnoreCase))
+        {
+            return existing.BotName.Equals(parsed.BotName, StringComparison.Ordinal)
+                ? existing
+                : existing with { BotName = parsed.BotName };
+        }
+        return parsed;
     }
 
     private static (HashSet<string> ValueFlags, HashSet<string> BoolFlags) CommandFlags(string cmd) => cmd switch
@@ -455,12 +473,10 @@ public static class CliApp
         return false;
     }
 
-    private static string ValidateDataDir(string value)
+    private static string? NormalizeDataDir(string value)
     {
         var trimmed = value.Trim();
-        if (trimmed.Length == 0)
-            throw new InvalidOperationException("Value for --data-dir cannot be empty.");
-        return trimmed;
+        return trimmed.Length == 0 ? null : trimmed;
     }
 
     private static StorePaths ResolvePaths(ParsedArgs parsed, string? leadingDataDir, string? storeDirOverride)
@@ -469,7 +485,7 @@ public static class CliApp
         if (parsed.Flags.TryGetValue("data-dir", out var values))
         {
             foreach (var raw in values)
-                explicitDir = ValidateDataDir(raw);
+                explicitDir = NormalizeDataDir(raw);
         }
         return StorePaths.Resolve(explicitDir ?? storeDirOverride);
     }
@@ -515,9 +531,9 @@ public static class CliApp
                 string val;
                 if (eq == -1)
                 {
-                    if (++i >= argv.Count)
+                    if (i + 1 >= argv.Count || argv[i + 1] == "--")
                         throw new InvalidOperationException($"Missing value for --{name}.");
-                    val = argv[i];
+                    val = argv[++i];
                 }
                 else
                 {
@@ -548,9 +564,25 @@ public static class CliApp
         throw new InvalidOperationException($"Category \"{query}\" not found. Existing categories: {names}.");
     }
 
-    private static Todo RequireTodo(FocusTodoStore store, string refOrId) =>
-        TodoDomain.FindTodo(store.Todos, refOrId)
-        ?? throw new InvalidOperationException($"To-do \"{refOrId}\" not found.");
+    private static int RequireTodoIndex(FocusTodoStore store, string refOrId)
+    {
+        var trimmed = refOrId.Trim();
+        if (trimmed.Length > 0)
+        {
+            var upper = trimmed.ToUpperInvariant();
+            for (int i = 0; i < store.Todos.Count; i++)
+            {
+                if (string.Equals(store.Todos[i].Ref, upper, StringComparison.Ordinal))
+                    return i;
+            }
+            for (int i = 0; i < store.Todos.Count; i++)
+            {
+                if (string.Equals(store.Todos[i].Id, trimmed, StringComparison.Ordinal))
+                    return i;
+            }
+        }
+        throw new InvalidOperationException($"To-do \"{refOrId}\" not found.");
+    }
 
     private static object CategoryForOutput(TodoList category) =>
         new { id = category.Id, title = category.Title, isDefault = category.Id == TodoDomain.DefaultList };
