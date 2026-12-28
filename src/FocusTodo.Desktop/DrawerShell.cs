@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
@@ -8,7 +9,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Threading;
-using FocusTodo.Core;
 using FocusTodo.Desktop.Views;
 
 namespace FocusTodo.Desktop;
@@ -17,19 +17,20 @@ public sealed class DrawerShell : IDisposable
 {
     private readonly MainViewModel vm;
     private readonly DrawerStateMachine drawer;
-    private readonly Ellipse dot = new() { Width = 6, Height = 6, Fill = Brush.Parse("#FFB875") };
+    private readonly Ellipse dot = new() { Width = 6, Height = 6, Fill = Brush.Parse("#FFC067") };
     private readonly Border grip = new()
     {
-        Width = 5, Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left,
+        Width = 6, Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left,
         Cursor = new Cursor(StandardCursorType.SizeWestEast)
     };
     private readonly DispatcherTimer save = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private DrawerState previous;
     private bool applying;
+    private bool disposed;
 
     public Window Edge { get; } = new()
     {
-        Width = 8, Height = 90, ShowInTaskbar = false, Topmost = true, ShowActivated = false,
+        Width = 8, Height = 96, ShowInTaskbar = false, Topmost = true, ShowActivated = false,
         SystemDecorations = SystemDecorations.None, CanResize = false,
         Background = Brushes.Transparent, TransparencyLevelHint = [WindowTransparencyLevel.Transparent]
     };
@@ -41,13 +42,18 @@ public sealed class DrawerShell : IDisposable
     {
         this.vm = vm;
         this.drawer = drawer;
-        Edge.Content = new Border { Background = Brush.Parse("#AA7767BE"), CornerRadius = new(5, 0, 0, 5), Child = dot };
-        dot.IsVisible = vm.NeedsCount != 0;
-        vm.PropertyChanged += (_, e) =>
+        Edge.Content = new Border
         {
-            if (e.PropertyName == nameof(vm.NeedsCount)) dot.IsVisible = vm.NeedsCount != 0;
+            Background = Brush.Parse("#CC5769F5"), CornerRadius = new(6, 0, 0, 6),
+            BorderBrush = Brush.Parse("#55FFFFFF"), BorderThickness = new(1, 1, 0, 1),
+            Child = dot
         };
+        dot.IsVisible = vm.NeedsCount != 0;
+        vm.PropertyChanged += OnModelChanged;
         Edge.PointerEntered += (_, _) => drawer.Enter();
+        Edge.PointerPressed += (_, _) => drawer.Enter();
+        try { Main.Icon = Platform.DesktopIntegration.CreateAppIcon(); }
+        catch { /* Headless or platform without bitmap icon support. */ }
         View = new MainView(vm, drawer);
         Main.Content = new Grid { Children = { View, grip } };
         Main.PointerEntered += (_, _) => drawer.Enter();
@@ -69,21 +75,89 @@ public sealed class DrawerShell : IDisposable
         grip.PointerReleased += (_, e) => e.Pointer.Capture(null);
         Main.SizeChanged += (_, _) => ScheduleSave();
         Main.PositionChanged += (_, _) => ScheduleSave();
+        Main.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Window.WindowStateProperty || e.Property == Window.OffScreenMarginProperty)
+                View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
+        };
         save.Tick += async (_, _) => await RememberAsync();
     }
 
-    public void Start(string mode)
+    private void OnModelChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (vm.Settings.Pinned) drawer.TogglePin();
-        if (mode == "wide") drawer.ToggleWide();
-        else if (mode == "expanded") drawer.Show();
+        if (e.PropertyName == nameof(vm.NeedsCount)) dot.IsVisible = vm.NeedsCount != 0;
+        else if (e.PropertyName == nameof(vm.Settings)) drawer.CollapseDelayMs = vm.Settings.DrawerCollapseDelayMs;
+    }
+
+    public void Start(string? mode = null)
+    {
+        drawer.CollapseDelayMs = vm.Settings.DrawerCollapseDelayMs;
+        drawer.InitializePin(vm.Settings.Pinned);
+        var effective = mode ?? vm.Settings.DefaultWindowMode;
+        if (effective is "desktop" or "wide") drawer.ShowDesktop();
+        else if (effective == "expanded") drawer.ShowDrawer();
+        else if (vm.Settings.Pinned) drawer.ShowDrawer();
         drawer.Changed += Apply;
         Apply();
     }
 
+    public void ShowDesktopAndActivate()
+    {
+        drawer.ShowDesktop();
+        RestoreAndActivate();
+    }
+
+    public void ToggleDesktopAndDrawer()
+    {
+        if (drawer.State == DrawerState.Collapsed)
+        {
+            if (drawer.IsDesktopMode) drawer.ShowDrawer();
+            else drawer.ShowDesktop();
+        }
+        else
+        {
+            drawer.ToggleWide();
+        }
+        RestoreAndActivate();
+    }
+
+    public void RestoreAndActivate()
+    {
+        if (drawer.State == DrawerState.Collapsed) drawer.Show();
+        if (Main.WindowState == WindowState.Minimized) Main.WindowState = WindowState.Normal;
+        if (!Main.IsVisible) Main.Show();
+        Main.Activate();
+    }
+
+    public void HandleTrayClick()
+    {
+        if (drawer.State == DrawerState.Collapsed || !Main.IsVisible || Main.WindowState == WindowState.Minimized)
+        {
+            RestoreAndActivate();
+            return;
+        }
+        if (drawer.IsDesktopMode)
+        {
+            if (Main.IsActive) drawer.HideToTray();
+            else RestoreAndActivate();
+        }
+        else
+        {
+            drawer.ToggleVisibility();
+        }
+    }
+
+    public void ToggleFromHotkey()
+    {
+        if (drawer.State == DrawerState.Collapsed || !Main.IsVisible || Main.WindowState == WindowState.Minimized)
+            RestoreAndActivate();
+        else
+            drawer.ToggleVisibility();
+    }
+
     private void ScheduleSave()
     {
-        if (applying || !Main.IsVisible) return;
+        if (applying || !Main.IsVisible || disposed) return;
         save.Stop();
         save.Start();
     }
@@ -123,6 +197,7 @@ public sealed class DrawerShell : IDisposable
 
     private void Apply()
     {
+        if (disposed) return;
         applying = true;
         _ = RememberAsync();
         var old = previous;
@@ -131,24 +206,34 @@ public sealed class DrawerShell : IDisposable
         if (previous == DrawerState.Collapsed)
         {
             Main.Hide();
-            Edge.Position = new(area.Right - (int)Math.Round(Edge.Width * Screen.Scaling),
-                area.Y + (int)((area.Height - Edge.Height * Screen.Scaling) / 2));
-            Edge.Show();
+            if (drawer.IsDesktopMode)
+            {
+                Edge.Hide();
+            }
+            else
+            {
+                Edge.Position = new(area.Right - (int)Math.Round(Edge.Width * Screen.Scaling),
+                    area.Y + (int)((area.Height - Edge.Height * Screen.Scaling) / 2));
+                Edge.Show();
+            }
         }
         else
         {
             Edge.Hide();
-            var wide = previous == DrawerState.WideWindow;
+            var desktop = previous == DrawerState.WideWindow;
             Main.WindowState = WindowState.Normal;
-            Main.SystemDecorations = wide ? SystemDecorations.Full : SystemDecorations.None;
-            Main.CanResize = wide;
-            Main.Topmost = !wide;
-            Main.ShowInTaskbar = wide;
-            Main.MinWidth = wide ? 540 : 380;
-            Main.MinHeight = wide ? 400 : 0;
-            grip.IsVisible = !wide;
+            Main.ExtendClientAreaToDecorationsHint = desktop;
+            Main.ExtendClientAreaChromeHints = desktop ? ExtendClientAreaChromeHints.NoChrome : ExtendClientAreaChromeHints.Default;
+            Main.ExtendClientAreaTitleBarHeightHint = desktop ? -1 : 0;
+            Main.SystemDecorations = desktop ? SystemDecorations.Full : SystemDecorations.None;
+            Main.CanResize = desktop;
+            Main.Topmost = !desktop;
+            Main.ShowInTaskbar = desktop;
+            Main.MinWidth = desktop ? 860 : 380;
+            Main.MinHeight = desktop ? 580 : 0;
+            grip.IsVisible = !desktop;
             var settings = vm.Settings;
-            if (wide)
+            if (desktop)
             {
                 Main.Width = settings.WideWidth;
                 Main.Height = settings.WideHeight;
@@ -158,8 +243,9 @@ public sealed class DrawerShell : IDisposable
                         area.Y + Math.Max(0, (area.Height - (int)(Main.Height * Screen.Scaling)) / 2));
             }
             else Dock(settings.DrawerWidth);
+            View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
             Main.Show();
-            if (old == DrawerState.Collapsed && !wide) SlideIn();
+            if (old == DrawerState.Collapsed && !desktop) SlideIn();
         }
         applying = false;
     }
@@ -177,14 +263,17 @@ public sealed class DrawerShell : IDisposable
 
     public void QuickAdd()
     {
-        drawer.Show();
-        Main.Activate();
-        View.QuickAdd();
+        RestoreAndActivate();
+        View.FocusQuickAdd();
     }
 
     public void Dispose()
     {
+        if (disposed) return;
+        disposed = true;
+        vm.PropertyChanged -= OnModelChanged;
         drawer.Changed -= Apply;
+        View.Detach();
         save.Stop();
         Edge.Close();
         Main.Close();

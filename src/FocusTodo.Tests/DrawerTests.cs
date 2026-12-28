@@ -88,5 +88,60 @@ public class DrawerTests
         Assert.Equal("light", options.Theme);
         var normal = LaunchOptions.Parse(["--no-tray", "--no-hotkey", "--data-dir", "isolated"]);
         Assert.False(normal.Tray || normal.Hotkey);
+        Assert.Null(normal.Mode);
+        var desktop = LaunchOptions.Parse(["--window-mode", "desktop", "--data-dir", "isolated"]);
+        Assert.Equal("desktop", desktop.Mode);
+    }
+
+    [Fact]
+    public void CustomCollapseDelayAndDesktopWindowModeControlVisibility()
+    {
+        var clock = new FakeTimeProvider();
+        using var drawer = new DrawerStateMachine(clock) { CollapseDelayMs = 600 };
+        drawer.Enter();
+        drawer.Leave();
+        clock.Advance(TimeSpan.FromMilliseconds(599));
+        Assert.Equal(DrawerState.Expanded, drawer.State);
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        Assert.Equal(DrawerState.Collapsed, drawer.State);
+
+        drawer.ShowDesktop();
+        Assert.Equal(DrawerState.WideWindow, drawer.State);
+        Assert.True(drawer.IsDesktopMode);
+        drawer.HideToTray();
+        Assert.Equal(DrawerState.Collapsed, drawer.State);
+        Assert.True(drawer.IsDesktopMode);
+        drawer.Show();
+        Assert.Equal(DrawerState.WideWindow, drawer.State);
+
+        drawer.ShowDrawer();
+        Assert.False(drawer.IsDesktopMode);
+        Assert.Equal(DrawerState.Expanded, drawer.State);
+    }
+
+    [Fact]
+    public async Task SingleInstanceGuardWakesPrimaryAndIsolatesDifferentDataDirectories()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var dirA = Directory.CreateTempSubdirectory("focus-inst-a-");
+        var dirB = Directory.CreateTempSubdirectory("focus-inst-b-");
+        try
+        {
+            var woken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var primaryA = FocusTodo.Desktop.Platform.SingleInstanceGuard.TryAcquire(dirA.FullName, () => woken.TrySetResult());
+            Assert.NotNull(primaryA);
+
+            using var primaryB = FocusTodo.Desktop.Platform.SingleInstanceGuard.TryAcquire(dirB.FullName, () => { });
+            Assert.NotNull(primaryB);
+
+            using var secondaryA = FocusTodo.Desktop.Platform.SingleInstanceGuard.TryAcquire(dirA.FullName, () => { });
+            Assert.Null(secondaryA);
+            await woken.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        }
+        finally
+        {
+            dirA.Delete(true);
+            dirB.Delete(true);
+        }
     }
 }

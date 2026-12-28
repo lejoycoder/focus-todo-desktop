@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using FocusTodo.Desktop.Platform;
 
 namespace FocusTodo.Desktop;
 
@@ -23,10 +24,21 @@ public static class Program
                 Capture.Render(vm, output, dialogs: true);
                 return 0;
             }
+
+            Action? onWake = null;
+            using var instance = SingleInstanceGuard.TryAcquire(options.Paths.Directory, () => onWake?.Invoke());
+            if (OperatingSystem.IsWindows() && instance == null) return 0;
+
             if (options.Theme != null) vm.Settings = vm.Settings with { Theme = options.Theme };
-            if (!options.DisableOrca) vm.Connect(new(new Orca.ProcessRunner()), Platform.WindowsIntegration.FocusOrcaAsync);
-            return AppBuilder.Configure(() => new App { Options = options, Model = vm, NativeDesktop = true }).UsePlatformDetect()
-                .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
+            if (!options.DisableOrca) vm.Connect(new(new Orca.ProcessRunner()), WindowsIntegration.FocusOrcaAsync);
+            return AppBuilder.Configure(() => new App
+            {
+                Options = options,
+                Model = vm,
+                NativeDesktop = true,
+                RegisterWakeHandler = handler => onWake = handler
+            }).UsePlatformDetect()
+              .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
         }
         catch (Exception e)
         {

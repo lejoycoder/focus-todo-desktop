@@ -2,12 +2,11 @@ using FocusTodo.Core;
 
 namespace FocusTodo.Desktop;
 
-public record LaunchOptions(StorePaths Paths, string Mode, string? Theme, bool Tray, bool Hotkey, string? CaptureDir, bool DisableOrca = false)
+public record LaunchOptions(StorePaths Paths, string? Mode, string? Theme, bool Tray, bool Hotkey, string? CaptureDir, bool DisableOrca = false)
 {
     public static LaunchOptions Parse(string[] args)
     {
-        string? directory = null, theme = null, capture = null;
-        var mode = "drawer";
+        string? directory = null, theme = null, capture = null, mode = null;
         bool tray = true, hotkey = true, offline = false;
         for (int i = 0; i < args.Length; i++)
         {
@@ -25,7 +24,7 @@ public record LaunchOptions(StorePaths Paths, string Mode, string? Theme, bool T
                 default: throw new ArgumentException($"未知参数 {args[i]}");
             }
         }
-        if (theme is not (null or "dark" or "light") || mode is not ("wide" or "drawer" or "expanded"))
+        if (theme is not (null or "dark" or "light") || mode is not (null or "desktop" or "wide" or "drawer" or "expanded"))
             throw new ArgumentException("无效的主题或窗口模式");
         if (capture != null)
         {

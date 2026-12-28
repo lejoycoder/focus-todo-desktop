@@ -167,4 +167,57 @@ public class MainViewModelTests : IDisposable
         await vm.UndoAsync();
         Assert.Equal("紧急", vm.Open.First().Text);
     }
+
+    [Fact]
+    public async Task SmartViewsFilterAllNeedsBoundAndArchivedAndKeepQuickAddDraft()
+    {
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("研发");
+        var dev = vm.CurrentList;
+        await vm.AddAsync(new Todo("need", "需确认")
+        {
+            List = dev, Bot = new("Desk"), BotItem = new("Desk", 408) { Status = "needs_you" }
+        });
+        await vm.AddAsync(new Todo("bot", "发版回归")
+        {
+            List = dev, BotChat = new("Rel", 1) { ChatId = "c1", Title = "发布" }
+        });
+        await vm.AddAsync(new Todo("plain", "本地待办") { List = "default" });
+        await vm.AddAsync(new Todo("arch", "已归档旧项") { Done = true, DoneAt = 1, ArchivedAt = 2 });
+
+        vm.SelectSmartView(SmartView.All);
+        Assert.Equal("全部待办", vm.CurrentViewTitle);
+        Assert.Equal(3, vm.AllOpenCount);
+        Assert.Equal(1, vm.NeedsCount);
+        Assert.Equal(2, vm.BoundBotCount);
+        Assert.Equal(1, vm.ArchivedCount);
+        Assert.Equal(2, vm.ListOpenCount(dev));
+        Assert.Equal(1, vm.ListOpenCount("default"));
+
+        vm.QuickAddDraft = "不丢失的草稿";
+        vm.SelectSmartView(SmartView.NeedsYou);
+        Assert.Equal("需我决策", vm.CurrentViewTitle);
+        Assert.Equal("need", Assert.Single(vm.Open).Id);
+        Assert.Equal("不丢失的草稿", vm.QuickAddDraft);
+
+        vm.SelectSmartView(SmartView.BoundBot);
+        Assert.Equal("已绑 Bot", vm.CurrentViewTitle);
+        Assert.Equal(["need", "bot"], vm.Open.Select(t => t.Id));
+
+        vm.SelectSmartView(SmartView.Archived);
+        Assert.Equal("已归档", vm.CurrentViewTitle);
+        Assert.True(vm.ArchivedOnly);
+        Assert.Equal("arch", Assert.Single(vm.Completed).Id);
+
+        vm.SelectList(dev);
+        Assert.Equal("研发", vm.CurrentViewTitle);
+        Assert.False(vm.ArchivedOnly);
+        Assert.Equal(SmartView.All, vm.ActiveSmartView);
+        Assert.Equal(["need", "bot"], vm.Open.Select(t => t.Id));
+        Assert.Equal("不丢失的草稿", vm.QuickAddDraft);
+
+        await vm.SubmitQuickAddAsync();
+        Assert.Equal("", vm.QuickAddDraft);
+        Assert.Contains(vm.Open, t => t.Text == "不丢失的草稿" && t.List == dev);
+    }
 }

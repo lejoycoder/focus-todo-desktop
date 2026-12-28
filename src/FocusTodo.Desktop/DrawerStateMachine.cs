@@ -7,17 +7,22 @@ public sealed class DrawerStateMachine(TimeProvider clock, Action<Action>? dispa
     private ITimer? timer;
     private bool outside, blocked;
 
+    public int CollapseDelayMs { get; set; } = 350;
+
     public void SetInteraction(bool editing, bool popup)
     {
         blocked = editing || popup;
         if (blocked) Cancel();
         else if (outside && State == DrawerState.Expanded) Leave();
     }
-    public DrawerState State { get; private set; }
 
+    public DrawerState State { get; private set; }
     public bool Pinned { get; private set; }
     private bool wide;
+    public bool IsDesktopMode => wide;
     public event Action? Changed;
+
+    public void InitializePin(bool pinned) => Pinned = pinned;
 
     private void Transition(DrawerState next)
     {
@@ -29,6 +34,20 @@ public sealed class DrawerStateMachine(TimeProvider clock, Action<Action>? dispa
 
     public void Show() => Transition(wide ? DrawerState.WideWindow :
         Pinned ? DrawerState.Pinned : DrawerState.Expanded);
+
+    public void ShowDesktop()
+    {
+        wide = true;
+        Show();
+    }
+
+    public void ShowDrawer()
+    {
+        wide = false;
+        Show();
+    }
+
+    public void HideToTray() => Transition(DrawerState.Collapsed);
 
     public void ToggleVisibility()
     {
@@ -71,7 +90,7 @@ public sealed class DrawerStateMachine(TimeProvider clock, Action<Action>? dispa
             }
             if (dispatch == null) Collapse();
             else dispatch(Collapse);
-        }, null, TimeSpan.FromMilliseconds(350), Timeout.InfiniteTimeSpan);
+        }, null, TimeSpan.FromMilliseconds(Math.Clamp(CollapseDelayMs, 0, 10000)), Timeout.InfiniteTimeSpan);
         timer = pending;
     }
 

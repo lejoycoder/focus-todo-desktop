@@ -1,6 +1,6 @@
 # Focus Todo Desktop
 
-面向 Orca 用户的独立桌面待办抽屉。桌面端、Orca 插件与 Node CLI 共用本地待办库。M3 使用 .NET 10、Avalonia 11 和 CommunityToolkit.Mvvm，核心库保持无 UI 依赖。
+面向 Orca 用户的独立桌面待办应用。桌面端、Orca 插件与 Node CLI 共用本地待办库。基于 .NET 10、Avalonia 11、`Semi.Avalonia`、`Irihi.Ursa`、`Lucide.Avalonia` 和 `CommunityToolkit.Mvvm` 构建，核心库保持无 UI 依赖。
 
 ## 构建与测试
 
@@ -13,13 +13,13 @@ pwsh -NoProfile -File .\scripts\check.ps1
 
 一键检查隔离数据目录、还原依赖、构建并运行全部测试。CLI 缺失时检查失败。定向验证可用 `dotnet test --filter NodeInteropTests`。每个文件测试都创建并清理自己的临时目录。
 
-检查还会用真实桌面程序和 Avalonia Headless 渲染七张临时 PNG，并在退出时清理。Windows 上构建解决方案后，可单独运行下列命令保留截图。
+检查还会用真实桌面程序和 Avalonia Headless 渲染八张临时 PNG，并在退出时清理。Windows 上构建解决方案后，可单独运行下列命令保留截图。
 
 ```powershell
 pwsh -NoProfile -File .\scripts\capture.ps1
 ```
 
-脚本新建独占临时目录，写入多分类模拟库，运行 `--capture-dir`，退出后删除模拟库。截图留在 `$env:LOCALAPPDATA\Temp\focus-todo-m3-shots`，请勿提交到仓库。只使用已有隔离数据时，可直接运行以下命令。
+脚本新建独占临时目录，写入多分类模拟库，运行 `--capture-dir`，退出后删除模拟库。截图留在 `$env:LOCALAPPDATA\Temp\focus-todo-desktop-phase2-shots`，请勿提交到仓库。只使用已有隔离数据时，可直接运行以下命令。
 
 ```powershell
 dotnet run --no-build --project src/FocusTodo.Desktop -- --data-dir $isolatedDir --no-tray --no-hotkey --disable-orca --capture-dir $outputDir
@@ -32,22 +32,21 @@ dotnet run --no-build --project src/FocusTodo.Desktop -- --data-dir $isolatedDir
 | 参数 | 行为 |
 | --- | --- |
 | `--data-dir <目录>` | 优先于环境变量，决定共享库和桌面设置的位置。 |
-| `--window-mode drawer\|expanded\|wide` | 默认靠右侧边缘待命，已锁定时保持展开。另可指定直接展开或打开宽窗。 |
-| `--theme dark\|light` | 设置启动主题。顶栏太阳或月亮按钮可切换并保存。 |
+| `--window-mode desktop\|wide\|drawer\|expanded` | 省略时遵循 `desktop-settings.json` 中的默认启动形态（新装与旧版迁移后均为标准桌面窗口 `desktop`）。另可指定直接进入右侧抽屉或展开态。 |
+| `--theme dark\|light` | 设置启动主题。侧栏底部或抽屉顶栏的太阳/月亮按钮可切换并保存。 |
 | `--disable-orca` | 不启动 Orca CLI，不同步、发送或聚焦。离屏模式始终禁用联动。 |
-| `--no-tray` | 禁用提醒和托盘，关闭主窗口时退出进程。 |
+| `--no-tray` | 禁用提醒和托盘，关闭主窗口时直接退出进程。 |
 | `--no-hotkey` | 跳过 Windows 全局热键注册。 |
-| `--capture-dir <目录>` | 必须同时提供独立的 `--data-dir`。使用 Skia 离屏输出深色抽屉、深色宽窗、浅色抽屉、展开态、发送、绑定和设置弹窗，完成后退出。固定对照图覆盖启动形态与主题，禁用原生桌面集成。 |
+| `--capture-dir <目录>` | 必须同时提供独立的 `--data-dir`。使用 Skia 离屏输出深/浅色标准窗口、深/浅色右侧抽屉、展开长卡片与已完成区、发送到 Orca、应用设置及绑定 Item 选择器共 8 张对照图，完成后退出。 |
 
 ### 常用操作
 
-- 触碰右侧把手或按 `Ctrl+Alt+.` 展开。拖动抽屉左边缘调宽度。图钉保持展开，宽窗按钮切换为可自由移动的窗口。
-- `Ctrl+Alt+Shift+.` 快速新建。编辑时用 `Ctrl+Enter` 保存，`Esc` 取消。开启托盘后，关闭主窗仍可从托盘唤回，右键菜单可退出。
-- 点计数胶囊回到全部待办顶部。搜索栏可输入完整短编号。分类栏可用滚轮横向滚动，拖到分类移类，拖到另一张卡片切换手动排序。
-- 分类栏右侧菜单管理当前分类和导入导出。选中“全部”时，分类级操作指向默认分类。JSON 备份覆盖所有分类，Markdown 仅导出当前分类。
-- 在卡片三点菜单绑定、换绑或解绑本机 Bot 事项和对话。可以搜索 Bot、#编号、标题或摘要。选择新对话时会清除不匹配的事项。点击事项条或对话回链打开 Orca。
-- 纸飞机打开确认框，已绑定的本机对话默认续发，取消勾选可另开对话。远程 Bot 仅可新建。在补充说明框按 Enter 即发送，默认尝试打开本机对话。Orca 不在线时仍可管理本地清单。
-- 分类栏右侧菜单进入“应用设置”，可设置主题、归档天数、提醒、事项完成自动勾选和 Windows 开机自启，查看热键注册结果。自动归档默认 14 天，填 0 可关闭。无托盘时不推送提醒。
+- **默认标准桌面窗口**：任务栏常驻、支持一体式标题栏拖拽与双击最大化、左侧智能视图（全部待办 / 需我决策 / 已绑 Bot / 已归档）与分类导航可一键收折；点击顶栏「切换右侧抽屉」按钮可随时切入右边缘置顶抽屉，抽屉内一键切回标准窗口。
+- **快速添加与快捷键**：顶栏下方常驻行内快速添加栏（回车提交，切换视图/形态或失焦保留草稿）；`Ctrl+K` 聚焦搜索；`Ctrl+Alt+.` 切换显隐；`Ctrl+Alt+Shift+.` 快速聚焦添加栏（若编辑弹窗已打开则保留草稿并重聚焦正文）；编辑弹窗支持 `Ctrl+Enter` 保存、`Esc` 取消。
+- **系统托盘与关闭行为**：标准窗口点击关闭按钮默认最小化到托盘，可在「应用设置」中改为直接退出；托盘单击/双击或单实例二次启动均可可靠恢复主窗口，右键菜单支持打开主窗口、切换右侧抽屉、快速新建、深浅主题与退出。
+- **拖拽与管理**：拖动待办到另一张卡片切换手动排序，拖到侧栏分类移类；移动、归档与删除均支持撤销 Toast。侧栏「我的分类」右侧 `...` 打开管理分类弹窗，支持重命名、删除及 JSON/Markdown 导入导出。
+- **Orca 联动**：卡片三点菜单可绑定、换绑或解绑本机 Bot 事项与对话；点击事项条或对话回链直接打开 Orca，悬停事项条可查看完整问题与选项详情。点击纸飞机图标打开「发送到 Orca」确认框，已绑本机对话默认续发，远程 Bot 仅可新建。
+- **应用设置**：侧栏左下角或抽屉顶栏进入「应用设置」，可配置默认启动形态、关闭窗口行为、默认主题、抽屉收起延迟、开机自启、提醒、事项完成自动勾选、自动归档天数（默认 14 天，0 关闭）及全局热键开关与注册状态。
 
 ## Windows 本地发布
 
