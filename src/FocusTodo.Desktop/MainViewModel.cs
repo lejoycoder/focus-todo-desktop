@@ -4,6 +4,8 @@ using FocusTodo.Core;
 
 namespace FocusTodo.Desktop;
 
+public enum SmartView { All, NeedsYou, BoundBot, Archived }
+
 public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) : ObservableObject
 {
     private readonly FocusTodoStoreRepository repository = new(paths);
@@ -13,15 +15,95 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     [ObservableProperty] private TodoQuery query = new();
     [ObservableProperty] private bool showCompleted;
+    [ObservableProperty] private SmartView activeSmartView = SmartView.All;
+    [ObservableProperty] private string quickAddDraft = "";
     public FocusTodoStore Store { get; private set; } = new();
-    private IEnumerable<Todo> Results => (Query with
+
+    private IEnumerable<Todo> Results
     {
-        IncludeArchived = ArchivedOnly || (Query.Completed != DoneRange.Any && Settings.IncludeArchived)
-    }).Apply(ArchivedOnly ? Store.Todos.Where(t => t.ArchivedAt != null) : Store.Todos, Today);
+        get
+        {
+            IEnumerable<Todo> source = ActiveSmartView switch
+            {
+                SmartView.Archived => Store.Todos.Where(t => t.ArchivedAt != null),
+                SmartView.NeedsYou => Store.Todos.Where(t => !t.Done && t.ArchivedAt == null && t.BotItem?.Status == "needs_you"),
+                SmartView.BoundBot => Store.Todos.Where(t => t.Bot != null || t.BotChat != null || t.BotItem != null),
+                _ => ArchivedOnly ? Store.Todos.Where(t => t.ArchivedAt != null) : Store.Todos
+            };
+            return (Query with
+            {
+                IncludeArchived = ArchivedOnly || ActiveSmartView == SmartView.Archived ||
+                    (Query.Completed != DoneRange.Any && Settings.IncludeArchived)
+            }).Apply(source, Today);
+        }
+    }
+
     public IEnumerable<Todo> Open => Results.Where(t => !t.Done);
     public IEnumerable<Todo> Completed => Results.Where(t => t.Done);
-    public bool CompletedVisible => ShowCompleted || Query.Completed != DoneRange.Any ||
-        (!string.IsNullOrWhiteSpace(Query.Search) && Completed.Any());
+    public bool CompletedVisible => ShowCompleted || ArchivedOnly || ActiveSmartView == SmartView.Archived ||
+        Query.Completed != DoneRange.Any || (!string.IsNullOrWhiteSpace(Query.Search) && Completed.Any());
+
+    partial void OnArchivedOnlyChanged(bool value)
+    {
+        if (value) ActiveSmartView = SmartView.Archived;
+        else if (ActiveSmartView == SmartView.Archived) ActiveSmartView = SmartView.All;
+    }
+
+    partial void OnActiveSmartViewChanged(SmartView value)
+    {
+        ArchivedOnly = value == SmartView.Archived;
+    }
+
+    public void SelectSmartView(SmartView view)
+    {
+        ActiveSmartView = view;
+        ArchivedOnly = view == SmartView.Archived;
+        Query = Query with { List = null, Completed = DoneRange.Any };
+    }
+
+    public void SelectList(string? listId)
+    {
+        ActiveSmartView = SmartView.All;
+        ArchivedOnly = false;
+        Query = Query with { List = listId };
+    }
+
+    public string CurrentViewTitle => Query.List != null
+        ? Store.Lists.FirstOrDefault(l => l.Id == Query.List)?.Title ?? "全部待办"
+        : ActiveSmartView switch
+        {
+            SmartView.NeedsYou => "需我决策",
+            SmartView.BoundBot => "已绑 Bot",
+            SmartView.Archived => "已归档",
+            _ => "全部待办"
+        };
+
+    public int AllOpenCount => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null);
+    public int BoundBotCount => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
+        (t.Bot != null || t.BotChat != null || t.BotItem != null));
+    public int ArchivedCount => Store.Todos.Count(t => t.ArchivedAt != null);
+    public int ListOpenCount(string listId) => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
+        (t.List ?? "default") == listId);
+
+    private int submittingQuickAdd;
+
+    public async Task<bool> SubmitQuickAddAsync()
+    {
+        var raw = QuickAddDraft;
+        var text = raw.Trim();
+        if (string.IsNullOrEmpty(text)) return false;
+        if (Interlocked.CompareExchange(ref submittingQuickAdd, 1, 0) != 0) return false;
+        try
+        {
+            var list = Query.List;
+            await AddAsync(new Todo(NewId(), text, Now) { List = list });
+            if (string.Equals(QuickAddDraft, raw, StringComparison.Ordinal))
+                QuickAddDraft = "";
+            if (ActiveSmartView != SmartView.All) SelectSmartView(SmartView.All);
+            return true;
+        }
+        finally { Volatile.Write(ref submittingQuickAdd, 0); }
+    }
 
     private void Display(FocusTodoStore store)
     {
@@ -67,8 +149,10 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         try
         {
             var result = await repository.SaveAsync(before, after);
+            var hadUndo = undo != null;
             undo = label == null ? null : (undoBefore ?? before, after, previousSort);
             UndoLabel = label;
+            if (label != null || hadUndo) UndoRevision++;
             Display(result);
         }
         finally { writes.Release(); }
@@ -107,6 +191,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     private (FocusTodoStore Before, FocusTodoStore After, TodoSort? Sort)? undo;
     [ObservableProperty] private string? undoLabel;
+    [ObservableProperty] private long undoRevision;
 
     public async Task UndoAsync()
     {
@@ -125,6 +210,8 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
             Todos = Store.Todos.Select(t => ids.Contains(t.Id) ? t with { ArchivedAt = Now } : t).ToList()
         }, "已归档");
     }
+
+    public Task UnarchiveAsync(Todo item) => SaveAsync(Replace(item), Replace(item with { ArchivedAt = null }), "已移出归档");
 
     public Task DeleteAsync(IEnumerable<Todo> items)
     {
@@ -176,7 +263,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     {
         var list = new TodoList(NewId(), title);
         await SaveAsync(Store, Store with { Lists = [.. Store.Lists, list] });
-        Query = Query with { List = list.Id };
+        SelectList(list.Id);
     }
 
     public Task RenameAsync(string id, string title) => SaveAsync(Store, Store with

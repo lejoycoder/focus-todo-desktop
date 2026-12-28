@@ -5,7 +5,9 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using FocusTodo.Core;
+using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -17,115 +19,266 @@ public partial class MainView
 
     private void SetupToolbar()
     {
-        drawer.Changed += RenderMode;
+        drawer.Changed += OnDrawerStateChanged;
+
+        // Smart views
+        NavAll.Click += (_, _) => SelectSmartViewAndScroll(SmartView.All);
+        NavNeeds.Click += (_, _) => SelectSmartViewAndScroll(SmartView.NeedsYou);
+        NavBound.Click += (_, _) => SelectSmartViewAndScroll(SmartView.BoundBot);
+        NavArchived.Click += (_, _) => SelectSmartViewAndScroll(SmartView.Archived);
+
+        // Categories
         AddList.Click += (_, _) => ListEditor(null);
-        Manage.Click += (_, _) => Menu(Manage, ListOptions());
-        SizeChanged += (_, e) =>
-        {
-            Brand.IsVisible = e.NewSize.Width >= 418;
-            Brand.Text = e.NewSize.Width > 500 ? "Focus Todo" : "Focus";
-        };
+        Manage.Click += (_, _) => ShowManageCategories();
+
+        // Mode & drawer buttons
         Pin.Click += (_, _) => drawer.TogglePin();
-        Wide.Click += (_, _) => drawer.ToggleWide();
-        Refresh.Click += async (_, _) => await Run(async () => { await vm.RefreshAsync(); await vm.SyncAsync(); });
-        Sort.Click += (_, _) => Menu(Sort, Enum.GetValues<TodoSort>().Select(sort =>
-            Option((vm.Query.Sort == sort ? "✓  " : "") + SortNames[(int)sort],
-                () => vm.Query = vm.Query with { Sort = sort })));
-        NeedsButton.Click += (_, _) =>
+        Wide.Click += (_, _) => drawer.ShowDesktop();
+        SwitchToDrawerButton.Click += (_, _) => drawer.ShowDrawer();
+
+        // Refresh
+        Refresh.Click += async (_, _) => await Run(async () =>
         {
-            ClearFilters();
-            vm.Query = new() { Sort = vm.Query.Sort };
-            Scroller.ScrollToHome();
-            TabScroll.ScrollToHome();
+            await vm.RefreshAsync();
+            await vm.SyncAsync();
+            Notify("清单已刷新");
+        });
+
+        // Sort
+        Sort.Click += (_, _) => ShowSortMenu(Sort);
+        DrawerSort.Click += (_, _) => ShowSortMenu(DrawerSort);
+
+        // Filter
+        Filter.Click += (_, _) => Filters();
+        DrawerFilter.Click += (_, _) => Filters();
+
+        // Add Todo modal
+        AddButton.Click += (_, _) => Edit(null);
+        DrawerAddButton.Click += (_, _) => Edit(null);
+
+        // Drawer view selector flyout
+        DrawerViewSelector.Click += (_, _) => ShowDrawerNavigationMenu(DrawerViewSelector);
+
+        // Search (Desktop inline & Drawer collapsible)
+        Search.TextChanged += (_, _) => ApplySearchText(Search.Text ?? "", fromDesktop: true);
+        DrawerSearch.TextChanged += (_, _) => ApplySearchText(DrawerSearch.Text ?? "", fromDesktop: false);
+        ClearSearchButton.Click += (_, _) => ApplySearchText("", fromDesktop: true);
+        DrawerClearSearch.Click += (_, _) =>
+        {
+            ApplySearchText("", fromDesktop: false);
+            DrawerSearchBorder.IsVisible = false;
         };
         SearchButton.Click += (_, _) =>
         {
-            Search.IsVisible = !Search.IsVisible;
-            if (Search.IsVisible) Search.Focus();
-            else Search.Text = "";
+            DrawerSearchBorder.IsVisible = !DrawerSearchBorder.IsVisible;
+            if (DrawerSearchBorder.IsVisible) DrawerSearch.Focus();
+            else ApplySearchText("", fromDesktop: false);
         };
-        Search.TextChanged += (_, _) => vm.Query = vm.Query with { Search = Search.Text ?? "" };
         Search.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape) { Search.Text = ""; Search.IsVisible = false; }
+            if (e.Key == Key.Escape)
+            {
+                ApplySearchText("", fromDesktop: true);
+                e.Handled = true;
+            }
         };
+        DrawerSearch.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                ApplySearchText("", fromDesktop: false);
+                DrawerSearchBorder.IsVisible = false;
+                e.Handled = true;
+            }
+        };
+
         Reset.Click += (_, _) => ClearFilters();
-        Filter.Click += (_, _) => Filters();
-        History.Click += (_, _) =>
-        {
-            vm.ArchivedOnly = false;
-            vm.Query = vm.Query with { Completed = vm.Query.Completed == DoneRange.Any ? DoneRange.Today : DoneRange.Any };
-        };
         Undo.Click += async (_, _) => await Run(vm.UndoAsync);
-        TabScroll.PointerWheelChanged += (_, e) =>
+        ToastBar.PointerPressed += (_, e) =>
         {
-            TabScroll.Offset = new Vector(TabScroll.Offset.X - e.Delta.Y * 70, 0);
-            e.Handled = true;
+            if ((e.Source as Visual)?.FindAncestorOfType<Button>(true) == null) ToastBar.IsVisible = false;
         };
+    }
+
+    private void OnDrawerStateChanged()
+    {
+        Render();
+    }
+
+    private void SelectSmartViewAndScroll(SmartView view)
+    {
+        vm.SelectSmartView(view);
+        Scroller.ScrollToHome();
+    }
+
+    private void ApplySearchText(string text, bool fromDesktop)
+    {
+        if (syncingSearch) return;
+        syncingSearch = true;
+        if (fromDesktop && DrawerSearch.Text != text) DrawerSearch.Text = text;
+        if (!fromDesktop && Search.Text != text) Search.Text = text;
+        syncingSearch = false;
+        bool hasText = !string.IsNullOrEmpty(text);
+        SearchKeyBadge.IsVisible = !hasText;
+        ClearSearchButton.IsVisible = hasText;
+        vm.Query = vm.Query with { Search = text };
     }
 
     private void ClearFilters()
     {
-        vm.ArchivedOnly = false;
-        Search.Text = "";
+        ApplySearchText("", fromDesktop: true);
         vm.Query = new() { List = vm.Query.List, Sort = vm.Query.Sort };
     }
 
-    private void RenderMode()
+    private void ShowSortMenu(Control owner)
     {
-        Pin.Classes.Set("selected", drawer.State == DrawerState.Pinned);
-        Wide.Classes.Set("selected", drawer.State == DrawerState.WideWindow);
-        Wide.Content = drawer.State == DrawerState.WideWindow ? "\uE89F" : "\uE8A7";
-        ToolTip.SetTip(Wide, drawer.State == DrawerState.WideWindow ? "返回抽屉" : "独立宽窗");
+        Menu(owner, Enum.GetValues<TodoSort>().Select(sort =>
+            MenuOption(SortNames[(int)sort], () => vm.Query = vm.Query with { Sort = sort },
+                vm.Query.Sort == sort ? LucideIconKind.Check : LucideIconKind.ArrowUpDown,
+                vm.Query.Sort == sort ? Paint("AccentInk") : null)));
+    }
+
+    private void ShowDrawerNavigationMenu(Control owner)
+    {
+        List<object> items =
+        [
+            MenuOption($"全部待办  ({vm.AllOpenCount})", () => SelectSmartViewAndScroll(SmartView.All), LucideIconKind.ListTodo),
+            MenuOption($"需我决策  ({vm.NeedsCount})", () => SelectSmartViewAndScroll(SmartView.NeedsYou), LucideIconKind.MessageCircleQuestionMark, Paint("AmberInk")),
+            MenuOption($"已绑 Bot  ({vm.BoundBotCount})", () => SelectSmartViewAndScroll(SmartView.BoundBot), LucideIconKind.Bot, Paint("BlueInk")),
+            MenuOption($"已归档  ({vm.ArchivedCount})", () => SelectSmartViewAndScroll(SmartView.Archived), LucideIconKind.Archive),
+            new Separator()
+        ];
+        foreach (var list in vm.Store.Lists)
+        {
+            var id = list.Id;
+            items.Add(MenuOption($"{list.Title}  ({vm.ListOpenCount(id)})", () =>
+            {
+                vm.SelectList(id);
+                Scroller.ScrollToHome();
+            }, id == "default" ? LucideIconKind.Inbox : LucideIconKind.Folder, Paint(CategoryColorKey(id))));
+        }
+        items.Add(new Separator());
+        items.Add(MenuOption("管理分类与导入导出", ShowManageCategories, LucideIconKind.Folders));
+        Menu(owner, items);
+    }
+
+    private void RenderNavigationCounts()
+    {
+        AllCountText.Text = vm.AllOpenCount.ToString();
+        NeedsNumber.Text = vm.NeedsCount.ToString();
+        NeedsBadge.IsVisible = vm.NeedsCount > 0;
+        BoundCountText.Text = vm.BoundBotCount.ToString();
+        ArchivedCountText.Text = vm.ArchivedCount.ToString();
     }
 
     private void RenderToolbar()
     {
-        RenderMode();
+        Pin.Classes.Set("selected", drawer.State == DrawerState.Pinned);
+        PinIcon.Kind = drawer.State == DrawerState.Pinned ? LucideIconKind.PinOff : LucideIconKind.Pin;
+        ToolTip.SetTip(Pin, drawer.State == DrawerState.Pinned ? "取消锁定" : "锁定抽屉");
+
         ToolTip.SetTip(Sort, "排序 · " + SortNames[(int)vm.Query.Sort]);
-        Tabs.Children.Clear();
-        void Tab(string? id, string label)
+        ToolTip.SetTip(DrawerSort, "排序 · " + SortNames[(int)vm.Query.Sort]);
+
+        ViewTitle.Text = vm.CurrentViewTitle;
+        DrawerViewTitle.Text = vm.CurrentViewTitle;
+
+        // Smart view active highlight
+        bool inList = vm.Query.List != null;
+        NavAll.Classes.Set("active", !inList && vm.ActiveSmartView == SmartView.All);
+        NavNeeds.Classes.Set("active", !inList && vm.ActiveSmartView == SmartView.NeedsYou);
+        NavBound.Classes.Set("active", !inList && vm.ActiveSmartView == SmartView.BoundBot);
+        NavArchived.Classes.Set("active", !inList && vm.ActiveSmartView == SmartView.Archived);
+
+        RenderNavigationCounts();
+
+        // Sidebar Category list
+        CategoryListPanel.Children.Clear();
+        foreach (var list in vm.Store.Lists)
         {
-            var count = vm.Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
-                (id == null || (t.List ?? "default") == id));
-            var button = ActionButton($"{label}  {count}", () =>
+            var id = list.Id;
+            bool active = vm.Query.List == id;
+            var count = vm.ListOpenCount(id);
+            var grid = new Grid { ColumnDefinitions = new("Auto,*,Auto") };
+            var icon = Icons.Create(id == "default" ? LucideIconKind.Inbox : LucideIconKind.Folder, 16,
+                active ? Paint("AccentInk") : Paint(CategoryColorKey(id)));
+            icon.Margin = new Thickness(0, 0, 11, 0);
+            grid.Children.Add(icon);
+
+            var title = new TextBlock
             {
-                vm.Query = vm.Query with { List = id };
+                Text = list.Title,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(title, 1);
+            grid.Children.Add(title);
+
+            var countText = new TextBlock
+            {
+                Text = count.ToString(),
+                FontSize = 12,
+                Foreground = active ? Paint("AccentInk") : Paint("InkMuted"),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            };
+            Grid.SetColumn(countText, 2);
+            grid.Children.Add(countText);
+
+            var btn = new Button
+            {
+                Content = grid,
+                Classes = { "nav" },
+                Tag = id
+            };
+            if (active) btn.Classes.Add("active");
+            ToolTip.SetTip(btn, list.Title);
+            btn.Click += (_, _) =>
+            {
+                vm.SelectList(id);
                 Scroller.ScrollToHome();
-            }, vm.Query.List == id ? "selected" : null, label);
-            button.MaxWidth = 160;
-            button.Tag = id;
-            Tabs.Children.Add(button);
+            };
+            CategoryListPanel.Children.Add(btn);
         }
-        Tab(null, "全部");
-        foreach (var list in vm.Store.Lists) Tab(list.Id, list.Title);
-        Undo.IsVisible = vm.UndoLabel != null;
-        Cards.Margin = new Thickness(12, 12, 12, Undo.IsVisible ? 64 : 20);
-        Undo.Content = vm.UndoLabel + "     撤销  ↶";
+
+        // Filter & Completion banner state
         bool filtered = vm.Query.Priority != null || vm.Query.Bot != null || vm.Query.Unbound ||
             vm.Query.Tags.Length > 0 || vm.Query.Due != DueFilter.Any;
-        Filter.Classes.Set("selected", filtered);
-        Reset.IsVisible = filtered || vm.ArchivedOnly;
-        Reset.Content = vm.ArchivedOnly ? "归档清单   × 返回" : "筛选中   × 清除";
-        History.Classes.Set("selected", vm.Query.Completed != DoneRange.Any);
+        bool hasRange = vm.Query.Completed != DoneRange.Any;
+        Filter.Classes.Set("selected", filtered || hasRange);
+        DrawerFilter.Classes.Set("selected", filtered || hasRange);
+
+        ActiveFilterRow.IsVisible = filtered;
+        if (filtered)
+        {
+            var resetContent = Row(5);
+            resetContent.Children.Add(Icons.Create(LucideIconKind.X, 13, Paint("AccentInk")));
+            resetContent.Children.Add(Label("清除筛选", "AccentInk", 12.5));
+            Reset.Content = resetContent;
+        }
+
         Banner.Children.Clear();
-        Banner.IsVisible = vm.Query.Completed != DoneRange.Any;
-        if (Banner.IsVisible) CompletionBanner();
+        BannerCard.IsVisible = hasRange;
+        if (hasRange) CompletionBanner();
+        FilterBannerArea.IsVisible = ActiveFilterRow.IsVisible || BannerCard.IsVisible;
+
+        bool hasSearch = !string.IsNullOrEmpty(vm.Query.Search);
+        SearchKeyBadge.IsVisible = !hasSearch;
+        ClearSearchButton.IsVisible = hasSearch;
     }
 
-    private static MenuItem Option(string label, Action action)
+    private static MenuItem MenuOption(string label, Action action, LucideIconKind? icon = null, IBrush? iconBrush = null)
     {
         var item = new MenuItem { Header = label };
+        if (icon is { } kind) item.Icon = Icons.Create(kind, 14, iconBrush);
         item.Click += (_, _) => action();
         return item;
     }
 
-    private void Menu(Control owner, IEnumerable<MenuItem> options)
-    {
+    private void Menu(Control owner, IEnumerable<object> options) =>
         BuildMenu(options).ShowAt(owner);
-    }
 
-    private MenuFlyout BuildMenu(IEnumerable<MenuItem> options)
+    private MenuFlyout BuildMenu(IEnumerable<object> options)
     {
         var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
         menu.Opening += (_, _) =>
@@ -140,9 +293,23 @@ public partial class MainView
 
     private void Confirm(string title, string description, Func<Task> confirm)
     {
-        var message = Label(description, "Muted");
+        var message = Label(description, "InkSecondary", 13.5);
         message.TextWrapping = TextWrapping.Wrap;
-        ShowDialog(title, message, "确认", confirm);
+        message.LineHeight = 22;
+        ShowDialog(title, LucideIconKind.Trash, message, "确认", confirm);
+    }
+
+    private void RenderEmptyState()
+    {
+        var empty = new StackPanel
+        {
+            Spacing = 10,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 48)
+        };
+        empty.Children.Add(Icons.Create(LucideIconKind.Inbox, 34, Paint("InkMuted"), 1.5));
+        empty.Children.Add(Label("没有匹配的待办", "InkMuted", 14));
+        Cards.Children.Add(empty);
     }
 
     private void RenderCompleted()
@@ -150,30 +317,48 @@ public partial class MainView
         var items = vm.Completed.ToList();
         if (items.Count == 0 && Cards.Children.Count == 0)
         {
-            var empty = Label("没有匹配的待办", "Muted", 15);
-            empty.HorizontalAlignment = HorizontalAlignment.Center;
-            empty.Margin = new Thickness(0, 50);
-            Cards.Children.Add(empty);
+            RenderEmptyState();
+            return;
         }
-        var header = ActionButton((vm.CompletedVisible ? "⌄" : "›") + $"   已完成   {items.Count}",
-            () => vm.ShowCompleted = !vm.ShowCompleted);
-        header.Name = "CompletedHeader";
-        var actions = Row(0);
-        if (items.Count > 0)
+        if (items.Count == 0) return;
+
+        var headerRow = Row(7);
+        headerRow.Children.Add(Icons.Create(
+            vm.CompletedVisible ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight,
+            15, Paint("InkMuted")));
+        headerRow.Children.Add(Label("已完成", "InkSecondary", 13));
+        headerRow.Children.Add(Label(items.Count.ToString(), "InkMuted", 12));
+
+        var header = new Button
+        {
+            Name = "CompletedHeader",
+            Content = headerRow,
+            Classes = { "ghost" },
+            Padding = new Thickness(4, 5),
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+        header.Click += (_, _) => vm.ShowCompleted = !vm.ShowCompleted;
+
+        var actions = Row(4);
+        if (vm.CompletedVisible)
         {
             var active = items.Where(t => t.ArchivedAt == null).ToList();
             if (active.Count > 0)
-                actions.Children.Add(ActionButton("归档", () => _ = Run(() => vm.ArchiveAsync(active))));
-            actions.Children.Add(ActionButton("清除", () => Confirm("清除已完成", $"删除当前结果中的 {items.Count} 条已完成待办？",
-                () => vm.DeleteAsync(items))));
+                actions.Children.Add(ActionButton("归档", () => _ = Run(() => vm.ArchiveAsync(active)), "ghost"));
+            actions.Children.Add(ActionButton("清除", () => Confirm("清除已完成",
+                $"确认删除当前结果中的 {items.Count} 条已完成待办？", () => vm.DeleteAsync(items)), "ghost"));
         }
-        Cards.Children.Add(Between(header, actions));
+
+        var bar = Between(header, actions);
+        bar.Margin = new Thickness(0, 4, 0, 2);
+        Cards.Children.Add(bar);
+
         if (vm.CompletedVisible)
             foreach (var item in items) Cards.Children.Add(Card(item));
     }
 
     private static ComboBox Choice(string[] values, int selected) =>
-        new() { ItemsSource = values, SelectedIndex = selected, HorizontalAlignment = HorizontalAlignment.Stretch };
+        new() { ItemsSource = values, SelectedIndex = Math.Clamp(selected, 0, Math.Max(0, values.Length - 1)), HorizontalAlignment = HorizontalAlignment.Stretch };
 
     private void Filters()
     {
@@ -182,19 +367,80 @@ public partial class MainView
         var bots = Choice(["全部 Bot", "未绑定", .. names], q.Unbound ? 1 : q.Bot == null ? 0 : Array.IndexOf(names, q.Bot) + 2);
         var priority = Choice(["全部优先级", .. PriorityLabels], Array.IndexOf(Priorities, q.Priority) + 1);
         var due = Choice(["全部到期日", "已过期", "今天到期", "七天内到期", "无到期日"], (int)q.Due);
-        var tags = new TextBox { Watermark = "标签，多个以逗号分隔", Text = string.Join(", ", q.Tags) };
-        var form = new StackPanel { Spacing = 9, Children = { bots, priority, due, tags } };
-        ShowDialog("筛选待办", form, "应用", () =>
+        var tags = new TextBox { Watermark = "多个标签以逗号分隔", Text = string.Join(", ", q.Tags) };
+
+        string[] rangeLabels = ["不限", "今天", "昨天", "近 7 天", "自定义"];
+        var completed = Choice(rangeLabels, (int)q.Completed);
+        var fromBox = new TextBox { Watermark = "起 YYYY-MM-DD", Text = q.From?.ToString("yyyy-MM-dd") };
+        var toBox = new TextBox { Watermark = "止 YYYY-MM-DD", Text = q.To?.ToString("yyyy-MM-dd") };
+        var customDates = new Grid { ColumnDefinitions = new("*,Auto,*"), IsVisible = q.Completed == DoneRange.Custom };
+        customDates.Children.Add(fromBox);
+        var toSep = Label("至", "InkMuted", 12);
+        toSep.Margin = new Thickness(8, 0);
+        Grid.SetColumn(toSep, 1);
+        customDates.Children.Add(toSep);
+        Grid.SetColumn(toBox, 2);
+        customDates.Children.Add(toBox);
+
+        var includeArchived = new CheckBox
         {
+            Content = "包含归档待办",
+            IsChecked = vm.Settings.IncludeArchived,
+            IsEnabled = q.Completed != DoneRange.Any
+        };
+        completed.SelectionChanged += (_, _) =>
+        {
+            var r = (DoneRange)completed.SelectedIndex;
+            customDates.IsVisible = r == DoneRange.Custom;
+            includeArchived.IsEnabled = r != DoneRange.Any;
+        };
+
+        var twoCol = new Grid { ColumnDefinitions = new("*,10,*") };
+        twoCol.Children.Add(LabeledField("优先级", priority));
+        var dueField = LabeledField("到期日", due);
+        Grid.SetColumn(dueField, 2);
+        twoCol.Children.Add(dueField);
+
+        var form = new StackPanel
+        {
+            Spacing = 12,
+            Children =
+            {
+                LabeledField("Bot", bots),
+                twoCol,
+                LabeledField("标签", tags),
+                new Border { Height = 1, Background = Paint("BorderLine"), Margin = new Thickness(0, 2) },
+                LabeledField("完成时间", completed),
+                customDates,
+                includeArchived
+            }
+        };
+
+        var resetBtn = ActionButton("重置", () =>
+        {
+            ClearFilters();
+            CloseDialog();
+        }, "ghost");
+
+        ShowDialog("筛选待办", LucideIconKind.ListFilter, form, "应用", async () =>
+        {
+            var range = (DoneRange)completed.SelectedIndex;
+            DateOnly? from = range == DoneRange.Custom ? ParseDate(fromBox.Text) : null;
+            DateOnly? to = range == DoneRange.Custom ? ParseDate(toBox.Text) : null;
+            if (includeArchived.IsChecked == true != vm.Settings.IncludeArchived)
+                await vm.SaveSettingsAsync(vm.Settings with { IncludeArchived = includeArchived.IsChecked == true });
             vm.Query = q with
             {
                 Bot = bots.SelectedIndex >= 2 ? names[bots.SelectedIndex - 2] : null,
                 Unbound = bots.SelectedIndex == 1,
                 Priority = priority.SelectedIndex == 0 ? null : Priorities[priority.SelectedIndex - 1],
-                Due = (DueFilter)due.SelectedIndex, Tags = SplitTags(tags.Text)
+                Due = (DueFilter)due.SelectedIndex,
+                Tags = SplitTags(tags.Text),
+                Completed = range,
+                From = from,
+                To = to
             };
-            return Task.CompletedTask;
-        });
+        }, footerLeft: resetBtn);
     }
 
     private static string[] SplitTags(string? value) =>
@@ -212,24 +458,31 @@ public partial class MainView
     {
         var archived = new CheckBox { Content = "含归档", IsChecked = vm.Settings.IncludeArchived, FontSize = 12 };
         archived.Click += async (_, _) => await Run(() => vm.SaveSettingsAsync(vm.Settings with { IncludeArchived = archived.IsChecked == true }));
-        Banner.Children.Add(Between(Label("完成时间", "Lilac"), archived));
+        var clearRange = IconActionButton(LucideIconKind.X, () => vm.Query = vm.Query with { Completed = DoneRange.Any }, 13, tip: "关闭完成时间筛选");
+        clearRange.Width = 24;
+        clearRange.Height = 24;
+        var right = Row(6);
+        right.Children.Add(archived);
+        right.Children.Add(clearRange);
+        Banner.Children.Add(Between(Label("完成时间", "AccentInk", 12.5), right));
+
         var row = Row(4);
         string[] labels = ["今天", "昨天", "近 7 天", "自定义"];
         foreach (var range in Enum.GetValues<DoneRange>().Skip(1))
             row.Children.Add(ActionButton(labels[(int)range - 1], () => vm.Query = vm.Query with { Completed = range },
-                range == vm.Query.Completed ? "selected" : null));
+                range == vm.Query.Completed ? "ghost selected" : "ghost"));
         Banner.Children.Add(row);
         if (vm.Query.Completed != DoneRange.Custom) return;
         var from = new TextBox { Width = 124, Watermark = "起 YYYY-MM-DD", Text = vm.Query.From?.ToString("yyyy-MM-dd") };
         var to = new TextBox { Width = 124, Watermark = "止 YYYY-MM-DD", Text = vm.Query.To?.ToString("yyyy-MM-dd") };
-        var dates = Row();
+        var dates = Row(6);
         dates.Children.Add(from);
         dates.Children.Add(to);
         dates.Children.Add(ActionButton("应用", () => _ = Run(() =>
         {
             vm.Query = vm.Query with { From = ParseDate(from.Text), To = ParseDate(to.Text) };
             return Task.CompletedTask;
-        }), "selected"));
+        }), "toolbar"));
         Banner.Children.Add(dates);
     }
 }

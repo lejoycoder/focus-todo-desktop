@@ -1,3 +1,4 @@
+using CommunityToolkit.Mvvm.ComponentModel;
 using FocusTodo.Core;
 using FocusTodo.Orca;
 
@@ -6,13 +7,29 @@ namespace FocusTodo.Desktop;
 public sealed partial class MainViewModel
 {
     public OrcaBridge? Bridge { get; private set; }
+    [ObservableProperty] private bool orcaOnline;
+    public string OrcaStatusText => Bridge == null ? "Orca 未启用" : OrcaOnline ? "Orca 已连接" : "Orca 同步中";
     internal CancellationTokenSource Shutdown { get; } = new();
-    public void Connect(OrcaCliClient cli, Func<Task> focus) =>
+    public void Connect(OrcaCliClient cli, Func<Task> focus)
+    {
         Bridge = new(repository, cli.WithCancellation(Shutdown.Token), clock, focus);
+        OrcaOnline = true;
+    }
 
     public async Task SyncAsync()
     {
-        if (Bridge != null && await Bridge.SyncAsync(Settings.AutoTickOnItemDone)) await RefreshAsync();
+        if (Bridge == null) return;
+        try
+        {
+            var changed = await Bridge.SyncAsync(Settings.AutoTickOnItemDone);
+            OrcaOnline = true;
+            if (changed) await RefreshAsync();
+        }
+        catch
+        {
+            OrcaOnline = false;
+            throw;
+        }
     }
 
     public event Action<string>? Reminder;

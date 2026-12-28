@@ -1,63 +1,141 @@
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FocusTodo.Core;
 using FocusTodo.Orca;
+using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
 public partial class MainView
 {
+    private sealed record BotChoice(AvailableBot Entry)
+    {
+        public override string ToString()
+        {
+            var suffix = Entry.Bot.Server == null ? " · 本机" : $" · {Entry.Bot.Server}";
+            var paused = Entry.Paused ? "（暂停）" : "";
+            return $"{Entry.Bot.Name}{suffix}{paused}";
+        }
+    }
+
     internal void Send(Todo item)
     {
         var target = item.BotChat is { } chat ? new BotRef(chat.BotName, chat.BotId, chat.Server)
             : item.Bot ?? (item.BotItem is { } link ? new BotRef(link.BotName, link.BotId) : null);
-        var bots = new ComboBox { PlaceholderText = "选择 Bot", HorizontalAlignment = HorizontalAlignment.Stretch };
-        var resume = new CheckBox { Name = "ContinueChat", Content = "续发到已绑定聊天", IsEnabled = false };
+
+        // Todo Summary Preview Card (matching prototype 10-scheme-a-send-dialog-dark.png)
+        var previewHeaderLeft = Row(6);
+        previewHeaderLeft.Children.Add(Icons.Create(LucideIconKind.ListTodo, 14, Paint("InkMuted")));
+        previewHeaderLeft.Children.Add(Label("待办内容", "InkMuted", 12));
+
+        Control previewHeader = previewHeaderLeft;
+        if (item.BotItem?.Status == "needs_you")
+        {
+            var pill = new Border
+            {
+                Background = Paint("AmberBg"),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(8, 2),
+                Child = Label("Needs you", "AmberInk", 11.5)
+            };
+            ((TextBlock)pill.Child!).FontWeight = FontWeight.SemiBold;
+            previewHeader = Between(previewHeaderLeft, pill);
+        }
+
+        var previewTitle = Label(SendPayload.Build(item.Text, "", false).Title, "InkPrimary", 14.5);
+        previewTitle.FontWeight = FontWeight.SemiBold;
+        previewTitle.TextWrapping = TextWrapping.Wrap;
+        previewTitle.MaxLines = 3;
+
+        var previewCard = new Border
+        {
+            Background = Paint("BgInput"),
+            BorderBrush = Paint("BorderLine"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 12),
+            Child = new StackPanel { Spacing = 6, Children = { previewHeader, previewTitle } }
+        };
+
+        var bots = new ComboBox { PlaceholderText = "选择接收 Bot", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var resume = new CheckBox { Name = "ContinueChat", Content = "续发到已绑定对话", IsEnabled = false };
+        var hint = Label("", "InkMuted", 12);
+        hint.Margin = new Thickness(26, 2, 0, 0);
         var open = new CheckBox { Content = "发送后打开对话", IsChecked = true };
-        var note = new TextBox { Name = "SendNote", Watermark = "补充说明（可选）" };
-        var hint = Label("", "Muted", 12);
+        var note = new TextBox
+        {
+            Name = "SendNote",
+            Watermark = "添加背景、要求或下一步安排…",
+            AcceptsReturn = false,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = 82,
+            VerticalContentAlignment = VerticalAlignment.Top,
+            Padding = new Thickness(10, 9)
+        };
+
         void Update()
         {
-            var bot = (bots.SelectedItem as AvailableBot)?.Bot;
+            var bot = (bots.SelectedItem as BotChoice)?.Entry.Bot;
             bool can = bot != null && OrcaBridge.CanResume(item, bot);
-            resume.Content = can && item.BotChat?.Title is string title ? $"续发到「{title[..Math.Min(15, title.Length)]}」" : "续发到已绑定聊天";
+            resume.Content = can && item.BotChat?.Title is string title
+                ? $"续发到『{title[..Math.Min(18, title.Length)]}』"
+                : "续发到已绑定对话";
             resume.IsEnabled = can;
             resume.IsChecked = can;
             open.IsEnabled = bot?.Server == null;
-            hint.Text = bot?.Server != null ? $"远程 · {bot.Server}，仅可新建对话" :
-                can ? "取消续发可另开新对话" : "将在所选 Bot 中新建对话";
+            if (bot?.Server != null) open.IsChecked = false;
+            else if (!open.IsEnabled) open.IsChecked = true;
+            hint.Text = bot?.Server != null ? $"远程 · {bot.Server}，仅支持新建对话"
+                : can ? "取消勾选将新建对话" : "将在所选 Bot 中新建对话";
         }
+
         bots.SelectionChanged += (_, _) => Update();
+
         void Populate(AvailableBot[] choices)
         {
-            // Replacing ItemsSource fires SelectionChanged even for the same target.
             bool declined = resume.IsEnabled && resume.IsChecked == false;
-            bots.ItemsSource = choices;
+            var wrapped = choices.Select(c => new BotChoice(c)).ToArray();
+            bots.ItemsSource = wrapped;
             bots.SelectedIndex = Array.FindIndex(choices, b => b.Bot.Server == target?.Server &&
                 (target?.Id != null ? b.Bot.Id == target.Id : b.Bot.Name == target?.Name));
+            if (bots.SelectedIndex < 0 && wrapped.Length > 0) bots.SelectedIndex = 0;
             Update();
             if (declined) resume.IsChecked = false;
         }
+
         if (target != null) Populate([new(target, null, false)]);
-        var title = Label(SendPayload.Build(item.Text, "", false).Title, "Ink", 15);
-        title.TextWrapping = TextWrapping.Wrap;
-        title.MaxLines = 3;
+
+        var resumeGroup = new StackPanel { Spacing = 0, Children = { resume, hint } };
         var form = new StackPanel
         {
-            Spacing = 9,
+            Spacing = 13,
             Children =
-        {
-            title, Label("接收 Bot", "Muted", 12), bots, resume, hint, note, open
-        }
+            {
+                previewCard,
+                LabeledField("接收 Bot", bots),
+                resumeGroup,
+                LabeledField("补充说明", note, "（可选）"),
+                open
+            }
         };
-        ShowDialog("发送到 Orca", form, "确认发送", async () =>
-        {
-            if (!bots.IsEnabled) throw new ArgumentException("尚未载入 Bot 列表");
-            if (bots.SelectedItem is not AvailableBot bot) throw new ArgumentException("请选择 Bot");
-            Notify(await Bridge.SendAsync(item, bot.Bot, note.Text ?? "", resume.IsChecked == true, open.IsChecked == true));
-            await vm.RefreshAsync();
-        }, note);
+
+        ShowDialog(
+            "发送到 Orca",
+            LucideIconKind.Send,
+            form,
+            "确认发送",
+            async () =>
+            {
+                if (!bots.IsEnabled) throw new ArgumentException("尚未载入 Bot 列表");
+                if (bots.SelectedItem is not BotChoice chosen) throw new ArgumentException("请选择 Bot");
+                Notify(await Bridge.SendAsync(item, chosen.Entry.Bot, note.Text ?? "", resume.IsChecked == true, open.IsChecked == true));
+                await vm.RefreshAsync();
+            },
+            focus: note,
+            acceptIcon: LucideIconKind.Send);
+
         sendDialog = true;
         if (vm.Bridge == null) return;
         var version = dialogVersion;
@@ -86,8 +164,9 @@ public partial class MainView
     {
         ShowPicker(todo, chat, []);
         var version = dialogVersion;
-        var choices = chat ? (await Bridge.Catalog.ChatsAsync()).Select(PickerEntry.ForChat) :
-            (await Bridge.Catalog.ItemsAsync(vm.Store.Todos)).Select(PickerEntry.ForItem);
+        var choices = chat
+            ? (await Bridge.Catalog.ChatsAsync()).Select(PickerEntry.ForChat)
+            : (await Bridge.Catalog.ItemsAsync(vm.Store.Todos)).Select(PickerEntry.ForItem);
         if (version == dialogVersion) populatePicker?.Invoke(choices.ToArray());
     }
 
@@ -95,33 +174,110 @@ public partial class MainView
 
     internal void ShowPicker(Todo todo, bool chat, PickerEntry[] choices)
     {
-        var search = new TextBox { Watermark = "输入关键词…" };
-        var closed = new CheckBox { Content = "显示已完成和已取消的事项", IsVisible = !chat };
-        var results = new ListBox { MaxHeight = 330, MinHeight = 90 };
-        var status = Label("正在读取…", "Muted", 12);
-        var panel = new StackPanel { Spacing = 8, Children = { Label(chat ? "搜索 Bot、对话标题或内容" : "搜索 Bot、#编号、标题或摘要", "Muted", 12), search, closed, status, results } };
+        var search = new TextBox
+        {
+            Watermark = chat ? "搜索 Bot、对话标题或内容" : "搜索 Bot、#编号、标题或摘要"
+        };
+        var closed = new CheckBox
+        {
+            Content = "显示已完成和已取消的事项",
+            IsVisible = !chat
+        };
+        var status = Label("正在读取…", "InkMuted", 12);
+        var results = new ListBox
+        {
+            MaxHeight = 320,
+            MinHeight = 110,
+            Background = Brushes.Transparent
+        };
+
         void Filter()
         {
             results.Items.Clear();
             foreach (var entry in choices.Where(c => c.Matches(search.Text ?? "", closed.IsChecked == true)))
             {
-                var row = new StackPanel { Spacing = 3 };
-                row.Children.Add(Label(entry.Label, entry.Item?.Status == "needs_you" ? "Amber" : "Lilac", 12));
-                row.Children.Add(Label(entry.Title));
-                if (!string.IsNullOrEmpty(entry.Summary)) row.Children.Add(Label(entry.Summary.ReplaceLineEndings(" "), "Muted", 12));
-                foreach (var text in row.Children.OfType<TextBlock>()) text.TextTrimming = TextTrimming.CharacterEllipsis;
-                results.Items.Add(new ListBoxItem { Content = row, Tag = entry });
+                bool needs = entry.Item?.Status == "needs_you";
+                bool inProgress = entry.Item?.Status == "in_progress";
+                var toneInk = needs ? "AmberInk" : inProgress ? "BlueInk" : "InkSecondary";
+                var toneBg = needs ? "AmberBg" : inProgress ? "BlueBg" : "BgControl";
+
+                var topRow = Row(7);
+                if (entry.Item != null)
+                {
+                    var stateText = ItemStatusLabel(entry.Item.Status, entry.Item.Status);
+                    var badge = new Border
+                    {
+                        Background = Paint(toneBg),
+                        CornerRadius = new CornerRadius(5),
+                        Padding = new Thickness(7, 1),
+                        Child = Label(stateText, toneInk, 11.5)
+                    };
+                    ((TextBlock)badge.Child!).FontWeight = FontWeight.SemiBold;
+                    topRow.Children.Add(badge);
+                    topRow.Children.Add(Label($"{entry.Item.BotName} · #{entry.Item.ItemNumber}", "InkMuted", 12));
+                }
+                else
+                {
+                    topRow.Children.Add(Icons.Create(LucideIconKind.MessageSquare, 13, Paint("AccentInk")));
+                    topRow.Children.Add(Label(entry.Label, "AccentInk", 12));
+                }
+
+                var title = Label(entry.Title, "InkPrimary", 13.5);
+                title.FontWeight = FontWeight.SemiBold;
+                title.TextTrimming = TextTrimming.CharacterEllipsis;
+
+                var cardBody = new StackPanel { Spacing = 4, Children = { topRow, title } };
+                if (!string.IsNullOrEmpty(entry.Summary))
+                {
+                    var brief = Label(entry.Summary.ReplaceLineEndings(" "), "InkMuted", 12);
+                    brief.TextTrimming = TextTrimming.CharacterEllipsis;
+                    cardBody.Children.Add(brief);
+                }
+
+                var itemBorder = new Border
+                {
+                    Background = Paint("BgInput"),
+                    BorderBrush = Paint("BorderLine"),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 9),
+                    Margin = new Thickness(0, 2),
+                    Child = cardBody
+                };
+                results.Items.Add(new ListBoxItem
+                {
+                    Content = itemBorder,
+                    Tag = entry,
+                    Padding = new Thickness(0),
+                    HorizontalContentAlignment = HorizontalAlignment.Stretch
+                });
             }
             status.Text = results.Items.Count == 0 ? "暂无匹配结果" : $"本机 · {results.Items.Count} 条结果";
         }
+
         populatePicker = rows => { choices = rows; Filter(); };
         search.TextChanged += (_, _) => Filter();
         closed.IsCheckedChanged += (_, _) => Filter();
         if (choices.Length > 0) Filter();
-        ShowDialog(chat ? "绑定 Bot 对话" : "绑定 Bot 事项", panel, "确认绑定", () =>
+
+        var panel = new StackPanel
         {
-            if (results.SelectedItem is not ListBoxItem { Tag: PickerEntry entry }) throw new ArgumentException("请选择一条结果");
-            return BindAsync(todo, chat, entry);
-        }, search);
+            Spacing = 10,
+            Children = { search, closed, status, results }
+        };
+
+        ShowDialog(
+            chat ? "绑定 Bot 对话" : "绑定 Orca Item",
+            chat ? LucideIconKind.MessageSquare : LucideIconKind.LinkHorizontal,
+            panel,
+            "确认绑定",
+            () =>
+            {
+                if (results.SelectedItem is not ListBoxItem { Tag: PickerEntry entry })
+                    throw new ArgumentException("请先选择一条结果");
+                return BindAsync(todo, chat, entry);
+            },
+            focus: search,
+            wide: true);
     }
 }

@@ -13,17 +13,18 @@ namespace FocusTodo.Tests;
 public class DesktopLifetimeTests
 {
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    public async Task WindowCloseOrTrayExitFlushesSettingsAndCleansPendingSend(bool tray, bool sending)
+    [InlineData(false, false, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, true)]
+    public async Task WindowCloseOrTrayExitFlushesSettingsAndCleansPendingSend(bool tray, bool sending, bool closeToTray)
     {
         var temp = Directory.CreateTempSubdirectory("focus-lifetime-");
         try
         {
             using var process = Process.Start(new ProcessStartInfo("dotnet")
             {
-                ArgumentList = { typeof(DesktopLifetimeTests).Assembly.Location, temp.FullName, tray.ToString(), sending.ToString() },
+                ArgumentList = { typeof(DesktopLifetimeTests).Assembly.Location, temp.FullName, tray.ToString(), sending.ToString(), closeToTray.ToString() },
                 Environment = { ["ORCA_FOCUS_TODO_DIR"] = temp.FullName, ["TEMP"] = temp.FullName,
                     ["TMP"] = temp.FullName, ["TMPDIR"] = temp.FullName },
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
@@ -90,9 +91,11 @@ public class DesktopLifetimeTests
             Console.WriteLine("""{"ok":true,"result":{"messageId":"sent"}}""");
             return 0;
         }
-        var options = new LaunchOptions(new StorePaths(args[0]), "wide", null, bool.Parse(args[1]), false, null);
+        var options = new LaunchOptions(new StorePaths(args[0]), "desktop", null, bool.Parse(args[1]), false, null);
+        var closeToTray = args.Length > 3 ? bool.Parse(args[3]) : true;
         var vm = new MainViewModel(options.Paths, TimeProvider.System);
         vm.LoadAsync().GetAwaiter().GetResult();
+        if (!closeToTray) vm.SaveSettingsAsync(vm.Settings with { CloseToTray = false }).GetAwaiter().GetResult();
         var runner = bool.Parse(args[2]) ? new SlowSend(args[0]) : null;
         if (runner != null)
         {
@@ -125,7 +128,7 @@ public class DesktopLifetimeTests
                     while (!File.Exists(Path.Combine(args[0], "started"))) await Task.Delay(20);
                 }
                 window.Close();
-                if (!options.Tray) return;
+                if (!options.Tray || !closeToTray) return;
 
                 Assert.False(window.IsVisible);
                 var exit = menu!.Items.OfType<NativeMenuItem>().Single(item => item.Header == "退出");

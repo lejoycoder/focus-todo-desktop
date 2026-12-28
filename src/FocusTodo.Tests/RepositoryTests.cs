@@ -285,6 +285,75 @@ public class RepositoryTests : IDisposable
     }
 
     [Fact]
+    public async Task SettingsV2DefaultsAndMigratesLegacyV1WithoutLosingUserPreferences()
+    {
+        var store = new DesktopSettingsStore(paths);
+        var fresh = await store.ReadAsync();
+        Assert.Equal(2, fresh.SettingsVersion);
+        Assert.Equal("desktop", fresh.DefaultWindowMode);
+        Assert.True(fresh.CloseToTray);
+        Assert.Equal(350, fresh.DrawerCollapseDelayMs);
+        Assert.True(fresh.GlobalHotkeysEnabled);
+        Assert.Equal(1140, fresh.WideWidth);
+        Assert.Equal(740, fresh.WideHeight);
+
+        // Legacy v0/v1 file (no settingsVersion or settingsVersion=1) with user preferences
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {
+              "theme": "light",
+              "drawerWidth": 400,
+              "wideWidth": 920,
+              "wideHeight": 780,
+              "pinned": true,
+              "globalHotkey": "Ctrl+Alt+.",
+              "startAtLogin": true,
+              "autoTickOnItemDone": true,
+              "archiveAfterDays": 7,
+              "dueReminders": false,
+              "defaultWindowMode": "drawer",
+              "customExtra": "keep"
+            }
+            """);
+        var migrated = await store.ReadAsync();
+        Assert.Equal(2, migrated.SettingsVersion);
+        Assert.Equal("desktop", migrated.DefaultWindowMode);
+        Assert.True(migrated.CloseToTray);
+        Assert.Equal(350, migrated.DrawerCollapseDelayMs);
+        Assert.True(migrated.GlobalHotkeysEnabled);
+        Assert.Equal("light", migrated.Theme);
+        Assert.Equal(400, migrated.DrawerWidth);
+        Assert.Equal(1140, migrated.WideWidth);
+        Assert.Equal(740, migrated.WideHeight);
+        Assert.True(migrated.Pinned);
+        Assert.Equal("Ctrl+Alt+.", migrated.GlobalHotkey);
+        Assert.True(migrated.StartAtLogin);
+        Assert.True(migrated.AutoTickOnItemDone);
+        Assert.Equal(7, migrated.ArchiveAfterDays);
+        Assert.False(migrated.DueReminders);
+        Assert.Equal("keep", migrated.Extra!["customExtra"].GetString());
+
+        // Explicit v2 user preferences (drawer + direct exit + custom delay + hotkeys off) are preserved
+        var v2 = migrated with
+        {
+            DefaultWindowMode = "drawer",
+            CloseToTray = false,
+            DrawerCollapseDelayMs = 600,
+            GlobalHotkeysEnabled = false,
+            WideWidth = 1000,
+            WideHeight = 680
+        };
+        await store.SaveAsync(v2);
+        var loaded = await store.ReadAsync();
+        Assert.Equal(2, loaded.SettingsVersion);
+        Assert.Equal("drawer", loaded.DefaultWindowMode);
+        Assert.False(loaded.CloseToTray);
+        Assert.Equal(600, loaded.DrawerCollapseDelayMs);
+        Assert.False(loaded.GlobalHotkeysEnabled);
+        Assert.Equal(1000, loaded.WideWidth);
+        Assert.Equal(680, loaded.WideHeight);
+    }
+
+    [Fact]
     public async Task FirstSaveAndLaterEditsKeepExtensionDataAndHistoricalCounters()
     {
         var repo = new FocusTodoStoreRepository(paths);
@@ -319,5 +388,33 @@ public class RepositoryTests : IDisposable
         var before = await repo.ReadAsync();
         var after = await repo.SaveAsync(before, before with { Todos = [before.Todos[0], new("early", "", 1)] });
         Assert.Equal(["TODO-9", "TODO-8"], after.Todos.Select(t => t.Ref));
+    }
+
+    [Fact]
+    public async Task FutureSettingsVersionPreservesVersionUnknownFieldsModeAndThemeOnReadAndSave()
+    {
+        var store = new DesktopSettingsStore(paths);
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {
+              "settingsVersion": 3,
+              "defaultWindowMode": "floating",
+              "theme": "solarized",
+              "pinned": false,
+              "futureOption": { "enabled": true, "level": 7 }
+            }
+            """);
+        var loaded = await store.ReadAsync();
+        Assert.Equal(3, loaded.SettingsVersion);
+        Assert.Equal("floating", loaded.DefaultWindowMode);
+        Assert.Equal("solarized", loaded.Theme);
+        Assert.Equal(7, loaded.Extra!["futureOption"].GetProperty("level").GetInt32());
+
+        await store.SaveAsync(loaded with { Pinned = true });
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(paths.SettingsFile));
+        Assert.Equal(3, doc.RootElement.GetProperty("settingsVersion").GetInt32());
+        Assert.Equal("floating", doc.RootElement.GetProperty("defaultWindowMode").GetString());
+        Assert.Equal("solarized", doc.RootElement.GetProperty("theme").GetString());
+        Assert.True(doc.RootElement.GetProperty("pinned").GetBoolean());
+        Assert.Equal(7, doc.RootElement.GetProperty("futureOption").GetProperty("level").GetInt32());
     }
 }

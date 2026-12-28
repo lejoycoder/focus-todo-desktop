@@ -9,8 +9,11 @@
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24" />
     <PackageReference Include="Avalonia.Headless" Version="11.3.24" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24" />
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageReference Include="Irihi.Ursa" Version="1.15.1" />
+    <PackageReference Include="Irihi.Ursa.Themes.Semi" Version="1.15.1" />
+    <PackageReference Include="Lucide.Avalonia" Version="0.2.37" />
+    <PackageReference Include="Semi.Avalonia" Version="11.3.22" />
     <ProjectReference Include="../FocusTodo.Core/FocusTodo.Core.csproj" />
   </ItemGroup>
   <ItemGroup>

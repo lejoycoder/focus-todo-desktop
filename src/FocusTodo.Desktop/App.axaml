@@ -1,79 +1,364 @@
-<Application xmlns="https://github.com/avaloniaui" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="FocusTodo.Desktop.App" RequestedThemeVariant="Dark">
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:semi="https://irihi.tech/semi"
+             xmlns:u-semi="https://irihi.tech/ursa/themes/semi"
+             xmlns:u="https://irihi.tech/ursa"
+             x:Class="FocusTodo.Desktop.App"
+             RequestedThemeVariant="Dark">
   <Application.Resources>
     <ResourceDictionary>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
-          <SolidColorBrush x:Key="Canvas" Color="#15161C"/>
-          <SolidColorBrush x:Key="Panel" Color="#1D1F28"/>
-          <SolidColorBrush x:Key="Line" Color="#30323F"/>
-          <SolidColorBrush x:Key="Ink" Color="#F0F1FA"/>
-          <SolidColorBrush x:Key="Muted" Color="#A5ABC1"/>
-          <SolidColorBrush x:Key="Soft" Color="#292C39"/>
-          <SolidColorBrush x:Key="Lilac" Color="#B2A3FF"/>
-          <SolidColorBrush x:Key="Tint" Color="#342F50"/>
-          <SolidColorBrush x:Key="Amber" Color="#FFC38A"/>
-          <SolidColorBrush x:Key="Attention" Color="#403020"/>
-          <SolidColorBrush x:Key="Green" Color="#76D7BD"/>
-          <SolidColorBrush x:Key="Red" Color="#FF929E"/>
+          <!-- Scheme A Dark Surfaces -->
+          <SolidColorBrush x:Key="BgCanvas" Color="#17191F"/>
+          <SolidColorBrush x:Key="BgSidebar" Color="#202229"/>
+          <SolidColorBrush x:Key="BgTitleBar" Color="#202229"/>
+          <SolidColorBrush x:Key="BgCard" Color="#22252D"/>
+          <SolidColorBrush x:Key="BgControl" Color="#2B2E37"/>
+          <SolidColorBrush x:Key="BgModal" Color="#252830"/>
+          <SolidColorBrush x:Key="BgInput" Color="#1B1E25"/>
+          <SolidColorBrush x:Key="BgHover" Color="#14FFFFFF"/>
+          <SolidColorBrush x:Key="BgSelected" Color="#323656"/>
+          <SolidColorBrush x:Key="BgOverlay" Color="#8C050812"/>
+          <SolidColorBrush x:Key="BgToast" Color="#F4F5F9"/>
+          <SolidColorBrush x:Key="InkToast" Color="#17191F"/>
+
+          <!-- Scheme A Dark Inks & Borders -->
+          <SolidColorBrush x:Key="InkPrimary" Color="#F4F5F9"/>
+          <SolidColorBrush x:Key="InkSecondary" Color="#BCC0CC"/>
+          <SolidColorBrush x:Key="InkMuted" Color="#969DAC"/>
+          <SolidColorBrush x:Key="BorderLine" Color="#373B46"/>
+          <SolidColorBrush x:Key="BorderHover" Color="#52586A"/>
+
+          <!-- Scheme A Dark Accents & Semantic Pills -->
+          <SolidColorBrush x:Key="AccentInk" Color="#97A6FF"/>
+          <SolidColorBrush x:Key="BrandPrimary" Color="#5769F5"/>
+          <SolidColorBrush x:Key="BrandPrimaryHover" Color="#6879F8"/>
+          <SolidColorBrush x:Key="BrandPrimaryPressed" Color="#4859E0"/>
+          <SolidColorBrush x:Key="AmberInk" Color="#FFC067"/>
+          <SolidColorBrush x:Key="AmberBg" Color="#26FFC067"/>
+          <SolidColorBrush x:Key="BlueInk" Color="#76B3FF"/>
+          <SolidColorBrush x:Key="BlueBg" Color="#2276B3FF"/>
+          <SolidColorBrush x:Key="GreenInk" Color="#5AD8B0"/>
+          <SolidColorBrush x:Key="RedInk" Color="#FF878B"/>
+          <SolidColorBrush x:Key="PurpleInk" Color="#BF9AFF"/>
+
+          <!-- Semi.Avalonia Indigo Overrides (Dark) -->
+          <SolidColorBrush x:Key="CheckBoxCheckedDefaultBackground" Color="#5769F5"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedDefaultBorderBrush" Color="#5769F5"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPointeroverBackground" Color="#6879F8"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPointeroverBorderBrush" Color="#6879F8"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPressedBackground" Color="#4859E0"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPressedBorderBrush" Color="#4859E0"/>
+          <SolidColorBrush x:Key="ToggleSwitchContainerCheckedDefaultBackground" Color="#5769F5"/>
+          <SolidColorBrush x:Key="ToggleSwitchContainerCheckedPointeroverBackground" Color="#6879F8"/>
+          <SolidColorBrush x:Key="ToggleSwitchContainerCheckedPressedBackground" Color="#4859E0"/>
+          <SolidColorBrush x:Key="TextBoxFocusBorderBrush" Color="#97A6FF"/>
+          <SolidColorBrush x:Key="TextBoxDefaultBackground" Color="#1B1E25"/>
+          <SolidColorBrush x:Key="TextBoxDefaultBorderBrush" Color="#373B46"/>
+          <SolidColorBrush x:Key="TextBoxPointeroverBackground" Color="#20232B"/>
+          <SolidColorBrush x:Key="TextBoxPointeroverBorderBrush" Color="#52586A"/>
+          <SolidColorBrush x:Key="ComboBoxSelectorBackground" Color="#1B1E25"/>
+          <SolidColorBrush x:Key="ComboBoxSelectorPointeroverBackground" Color="#242731"/>
+          <SolidColorBrush x:Key="ComboBoxPopupBackground" Color="#252830"/>
+          <SolidColorBrush x:Key="MenuFlyoutBackground" Color="#252830"/>
+          <SolidColorBrush x:Key="FlyoutBackground" Color="#252830"/>
+          <SolidColorBrush x:Key="ToolTipBackground" Color="#252830"/>
         </ResourceDictionary>
+
         <ResourceDictionary x:Key="Light">
-          <SolidColorBrush x:Key="Canvas" Color="#F3F5FA"/>
-          <SolidColorBrush x:Key="Panel" Color="#FFFFFF"/>
-          <SolidColorBrush x:Key="Line" Color="#DFE3EF"/>
-          <SolidColorBrush x:Key="Ink" Color="#1A2135"/>
-          <SolidColorBrush x:Key="Muted" Color="#55607B"/>
-          <SolidColorBrush x:Key="Soft" Color="#EDF0F8"/>
-          <SolidColorBrush x:Key="Lilac" Color="#6043CB"/>
-          <SolidColorBrush x:Key="Tint" Color="#EEE9FF"/>
-          <SolidColorBrush x:Key="Amber" Color="#984400"/>
-          <SolidColorBrush x:Key="Attention" Color="#FFF1DF"/>
-          <SolidColorBrush x:Key="Green" Color="#0F715D"/>
-          <SolidColorBrush x:Key="Red" Color="#B42840"/>
+          <!-- Scheme A Light Surfaces -->
+          <SolidColorBrush x:Key="BgCanvas" Color="#F5F6FA"/>
+          <SolidColorBrush x:Key="BgSidebar" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="BgTitleBar" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="BgCard" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="BgControl" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="BgModal" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="BgInput" Color="#F5F6FA"/>
+          <SolidColorBrush x:Key="BgHover" Color="#0F18265C"/>
+          <SolidColorBrush x:Key="BgSelected" Color="#EBEFFF"/>
+          <SolidColorBrush x:Key="BgOverlay" Color="#4D152039"/>
+          <SolidColorBrush x:Key="BgToast" Color="#202330"/>
+          <SolidColorBrush x:Key="InkToast" Color="#FFFFFF"/>
+
+          <!-- Scheme A Light Inks & Borders -->
+          <SolidColorBrush x:Key="InkPrimary" Color="#202330"/>
+          <SolidColorBrush x:Key="InkSecondary" Color="#51596E"/>
+          <SolidColorBrush x:Key="InkMuted" Color="#727B90"/>
+          <SolidColorBrush x:Key="BorderLine" Color="#E2E5ED"/>
+          <SolidColorBrush x:Key="BorderHover" Color="#C2C8D8"/>
+
+          <!-- Scheme A Light Accents & Semantic Pills -->
+          <SolidColorBrush x:Key="AccentInk" Color="#4254D8"/>
+          <SolidColorBrush x:Key="BrandPrimary" Color="#4C60EA"/>
+          <SolidColorBrush x:Key="BrandPrimaryHover" Color="#3F52E0"/>
+          <SolidColorBrush x:Key="BrandPrimaryPressed" Color="#3445CA"/>
+          <SolidColorBrush x:Key="AmberInk" Color="#A35700"/>
+          <SolidColorBrush x:Key="AmberBg" Color="#24F59E0B"/>
+          <SolidColorBrush x:Key="BlueInk" Color="#1669CE"/>
+          <SolidColorBrush x:Key="BlueBg" Color="#1A1669CE"/>
+          <SolidColorBrush x:Key="GreenInk" Color="#008467"/>
+          <SolidColorBrush x:Key="RedInk" Color="#CE394B"/>
+          <SolidColorBrush x:Key="PurpleInk" Color="#8348C8"/>
+
+          <!-- Semi.Avalonia Indigo Overrides (Light) -->
+          <SolidColorBrush x:Key="CheckBoxCheckedDefaultBackground" Color="#4C60EA"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedDefaultBorderBrush" Color="#4C60EA"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPointeroverBackground" Color="#3F52E0"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPointeroverBorderBrush" Color="#3F52E0"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPressedBackground" Color="#3445CA"/>
+          <SolidColorBrush x:Key="CheckBoxCheckedPressedBorderBrush" Color="#3445CA"/>
+          <SolidColorBrush x:Key="ToggleSwitchContainerCheckedDefaultBackground" Color="#4C60EA"/>
+          <SolidColorBrush x:Key="ToggleSwitchContainerCheckedPointeroverBackground" Color="#3F52E0"/>
+          <SolidColorBrush x:Key="ToggleSwitchContainerCheckedPressedBackground" Color="#3445CA"/>
+          <SolidColorBrush x:Key="TextBoxFocusBorderBrush" Color="#4254D8"/>
+          <SolidColorBrush x:Key="TextBoxDefaultBackground" Color="#F5F6FA"/>
+          <SolidColorBrush x:Key="TextBoxDefaultBorderBrush" Color="#E2E5ED"/>
+          <SolidColorBrush x:Key="TextBoxPointeroverBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="TextBoxPointeroverBorderBrush" Color="#C2C8D8"/>
+          <SolidColorBrush x:Key="ComboBoxSelectorBackground" Color="#F5F6FA"/>
+          <SolidColorBrush x:Key="ComboBoxSelectorPointeroverBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="ComboBoxPopupBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="MenuFlyoutBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="FlyoutBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="ToolTipBackground" Color="#FFFFFF"/>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
   </Application.Resources>
+
   <Application.Styles>
-    <FluentTheme DensityStyle="Compact"/>
-    <Style Selector="Button">
-      <Setter Property="Padding" Value="8,4"/>
-      <Setter Property="CornerRadius" Value="7"/>
-      <Setter Property="HorizontalContentAlignment" Value="Center"/>
-      <Setter Property="VerticalContentAlignment" Value="Center"/>
-      <Setter Property="MinHeight" Value="28"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Foreground" Value="{DynamicResource Muted}"/>
-      <Setter Property="FontSize" Value="13"/>
-      <Setter Property="Cursor" Value="Hand"/>
-    </Style>
+    <semi:SemiTheme Locale="zh-CN" />
+    <u-semi:SemiTheme Locale="zh-CN" />
+
+    <!-- Borderless Icon Button -->
     <Style Selector="Button.icon">
-      <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
-      <Setter Property="FontSize" Value="15"/>
       <Setter Property="Width" Value="30"/>
       <Setter Property="Height" Value="30"/>
+      <Setter Property="MinWidth" Value="28"/>
+      <Setter Property="MinHeight" Value="28"/>
       <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkMuted}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
     </Style>
-    <Style Selector="Button.selected">
-      <Setter Property="Background" Value="{DynamicResource Tint}"/>
-      <Setter Property="Foreground" Value="{DynamicResource Lilac}"/>
+    <Style Selector="Button.icon:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
     </Style>
-    <Style Selector="Button.primary">
-      <Setter Property="Background" Value="#7456E8"/>
+    <Style Selector="Button.icon.selected">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+    <Style Selector="Button.icon.selected:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+
+    <!-- Titlebar Window Caption Buttons -->
+    <Style Selector="Button.wbtn">
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Height" Value="48"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.wbtn:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+    </Style>
+    <Style Selector="Button.wclose">
+      <Setter Property="Width" Value="46"/>
+      <Setter Property="Height" Value="48"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="CornerRadius" Value="0"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
+      <Setter Property="HorizontalContentAlignment" Value="Center"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.wclose:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="#C42B1C"/>
       <Setter Property="Foreground" Value="White"/>
     </Style>
-    <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
-      <Setter Property="Background" Value="#866AFA"/>
+
+    <!-- Sidebar Navigation Button -->
+    <Style Selector="Button.nav">
+      <Setter Property="Height" Value="38"/>
+      <Setter Property="MinHeight" Value="36"/>
+      <Setter Property="Padding" Value="12,0"/>
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
+      <Setter Property="FontSize" Value="13.5"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
     </Style>
+    <Style Selector="Button.nav:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+    </Style>
+    <Style Selector="Button.nav.active">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+    </Style>
+    <Style Selector="Button.nav.active:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+
+    <!-- Outlined Toolbar / Secondary Dialog Button -->
+    <Style Selector="Button.toolbar">
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Padding" Value="11,0"/>
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="Background" Value="{DynamicResource BgControl}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.toolbar:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderHover}"/>
+    </Style>
+    <Style Selector="Button.toolbar.selected">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentInk}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+
+    <!-- Primary Indigo Button (Standard Button & Ursa IconButton) -->
+    <Style Selector="Button.primary, u|IconButton.primary">
+      <Setter Property="Height" Value="34"/>
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Padding" Value="14,0"/>
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="Background" Value="{DynamicResource BrandPrimary}"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="White"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter, u|IconButton.primary:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BrandPrimaryHover}"/>
+      <Setter Property="Foreground" Value="White"/>
+    </Style>
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter, u|IconButton.primary:pressed /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BrandPrimaryPressed}"/>
+      <Setter Property="Foreground" Value="White"/>
+    </Style>
+
+    <!-- Inline Ghost Action Button -->
+    <Style Selector="Button.ghost">
+      <Setter Property="Padding" Value="6,4"/>
+      <Setter Property="MinHeight" Value="24"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.ghost:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+    </Style>
+    <Style Selector="Button.ghost.selected">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+
+    <!-- Seamless Borderless Inline TextBox (Search & Quick Add) -->
+    <Style Selector="TextBox.inline">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Padding" Value="0"/>
+      <Setter Property="MinHeight" Value="24"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+      <Setter Property="FontSize" Value="13"/>
+    </Style>
+    <Style Selector="TextBox.inline:pointerover /template/ Border#PART_ContentPresenterBorder">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style Selector="TextBox.inline:focus /template/ Border#PART_ContentPresenterBorder">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+    </Style>
+
+    <!-- Card & Modal Borders -->
     <Style Selector="Border.card">
-      <Setter Property="CornerRadius" Value="12"/>
-      <Setter Property="Background" Value="{DynamicResource Panel}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
+      <Setter Property="CornerRadius" Value="11"/>
+      <Setter Property="Background" Value="{DynamicResource BgCard}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
       <Setter Property="BorderThickness" Value="1"/>
     </Style>
     <Style Selector="Border.card:pointerover">
-      <Setter Property="BorderBrush" Value="#8876CE"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderHover}"/>
+    </Style>
+    <Style Selector="Border.modal">
+      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="Background" Value="{DynamicResource BgModal}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderHover}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Border.searchbox">
+      <Setter Property="CornerRadius" Value="7"/>
+      <Setter Property="Background" Value="{DynamicResource BgControl}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Border.searchbox:focus-within">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentInk}"/>
+    </Style>
+    <Style Selector="Border.quickbox">
+      <Setter Property="CornerRadius" Value="11"/>
+      <Setter Property="Background" Value="{DynamicResource BgCard}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Border.quickbox:focus-within">
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentInk}"/>
+    </Style>
+    <Style Selector="Border.kbd">
+      <Setter Property="CornerRadius" Value="4"/>
+      <Setter Property="Background" Value="{DynamicResource BgControl}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Padding" Value="6,2"/>
+    </Style>
+
+    <!-- Semi Tooltip Refinement -->
+    <Style Selector="ToolTip">
+      <Setter Property="Background" Value="{DynamicResource BgModal}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="Padding" Value="12,10"/>
+      <Setter Property="MaxWidth" Value="380"/>
     </Style>
   </Application.Styles>
 </Application>

@@ -4,14 +4,22 @@ namespace FocusTodo.Core;
 
 public sealed record DesktopSettings : Extensible
 {
+    public const int CurrentVersion = 2;
+
+    public int SettingsVersion { get; init; } = CurrentVersion;
+    public string DefaultWindowMode { get; init; } = "desktop";
+    public bool CloseToTray { get; init; } = true;
     public string Theme { get; init; } = "dark";
     public int DrawerWidth { get; init; } = 420;
-    public int WideWidth { get; init; } = 920;
-    public int WideHeight { get; init; } = 780;
+    public int DrawerCollapseDelayMs { get; init => field = Math.Clamp(value, 0, 10000); } = 350;
+    public int WideWidth { get; init; } = 1140;
+    public int WideHeight { get; init; } = 740;
     public int? WideX { get; init; }
     public int? WideY { get; init; }
+    public bool SidebarCollapsed { get; init; }
     public bool IncludeArchived { get; init; }
     public bool Pinned { get; init; }
+    public bool GlobalHotkeysEnabled { get; init; } = true;
     public string GlobalHotkey { get; init; } = "";
     public bool StartAtLogin { get; init; }
     public bool AutoTickOnItemDone { get; init; }
@@ -26,12 +34,38 @@ public sealed class DesktopSettingsStore(StorePaths paths)
         try
         {
             var json = await File.ReadAllTextAsync(paths.SettingsFile);
-            return JsonSerializer.Deserialize<DesktopSettings>(json, StoreJson.Options) ?? new();
+            using var doc = JsonDocument.Parse(json);
+            var version = doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("settingsVersion", out var v) && v.TryGetInt32(out var parsed)
+                ? parsed : 0;
+            var loaded = JsonSerializer.Deserialize<DesktopSettings>(json, StoreJson.Options) ?? new();
+            if (version > DesktopSettings.CurrentVersion)
+                return loaded with { SettingsVersion = version };
+            if (version < DesktopSettings.CurrentVersion)
+            {
+                bool legacyDefaultSize = loaded.WideWidth == 920 && loaded.WideHeight == 780 &&
+                    loaded.WideX == null && loaded.WideY == null;
+                loaded = loaded with
+                {
+                    SettingsVersion = DesktopSettings.CurrentVersion,
+                    DefaultWindowMode = "desktop",
+                    CloseToTray = true,
+                    WideWidth = legacyDefaultSize ? 1140 : loaded.WideWidth,
+                    WideHeight = legacyDefaultSize ? 740 : loaded.WideHeight
+                };
+            }
+            return loaded with
+            {
+                DefaultWindowMode = loaded.DefaultWindowMode == "drawer" ? "drawer" : "desktop",
+                Theme = loaded.Theme == "light" ? "light" : "dark"
+            };
         }
         catch (FileNotFoundException) { return new(); }
         catch (DirectoryNotFoundException) { return new(); }
     }
 
     public Task SaveAsync(DesktopSettings settings) => AtomicFile.WriteAsync(paths.SettingsFile,
-        JsonSerializer.Serialize(settings, StoreJson.Options) + "\n");
+        JsonSerializer.Serialize(
+            settings with { SettingsVersion = Math.Max(settings.SettingsVersion, DesktopSettings.CurrentVersion) },
+            StoreJson.Options) + "\n");
 }
