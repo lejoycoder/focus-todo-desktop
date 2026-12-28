@@ -140,12 +140,7 @@ public sealed class DrawerSlideController(TimeProvider clock, Action? onCollapse
     {
         if (!IsAnimating) return false;
 
-        double elapsedMs = Math.Max(0.0, clock.GetElapsedTime(startTimestamp).TotalMilliseconds);
-        double u = durationMs <= 0.0 ? 1.0 : Math.Clamp(elapsedMs / durationMs, 0.0, 1.0);
-        double eased = phase == DrawerSlidePhase.Expanding ? EaseOutCubic(u) : EaseInOutCubic(u);
-        Progress = Math.Clamp(startProgress + (targetProgress - startProgress) * eased, 0.0, 1.0);
-
-        if (u >= 1.0)
+        if (SampleCurrentProgress() >= 1.0)
         {
             bool finishedCollapse = phase == DrawerSlidePhase.Collapsing;
             phase = finishedCollapse ? DrawerSlidePhase.Hidden : DrawerSlidePhase.Expanded;
@@ -169,12 +164,13 @@ public sealed class DrawerSlideController(TimeProvider clock, Action? onCollapse
             IsWindowVisible);
     }
 
-    private void SampleCurrentProgress()
+    private double SampleCurrentProgress()
     {
-        if (!IsAnimating) return;
+        if (!IsAnimating) return 0.0;
         double elapsedMs = Math.Max(0.0, clock.GetElapsedTime(startTimestamp).TotalMilliseconds);
         double u = durationMs <= 0.0 ? 1.0 : Math.Clamp(elapsedMs / durationMs, 0.0, 1.0);
         double eased = phase == DrawerSlidePhase.Expanding ? EaseOutCubic(u) : EaseInOutCubic(u);
         Progress = Math.Clamp(startProgress + (targetProgress - startProgress) * eased, 0.0, 1.0);
+        return u;
     }
 }

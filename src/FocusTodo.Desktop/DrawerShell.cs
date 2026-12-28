@@ -46,8 +46,13 @@ public sealed class DrawerShell : IDisposable
     private readonly DrawerSlideController slideController;
     private readonly DispatcherTimer slideTimer = new() { Interval = TimeSpan.FromMilliseconds(8) };
     private readonly TranslateTransform drawerTranslate = new();
+    private readonly Grid contentGrid;
+    private readonly Grid drawerHost;
     private readonly Border drawerHotZone;
     private readonly Border drawerSurface;
+    private Point? lastDrawerPointerPos;
+    private Point? collapsePointerAnchor;
+    private bool suppressSurfaceReentryUntilExit;
     private long? lastTrayRestoreStamp;
     private readonly Ellipse dot = new()
     {
@@ -185,6 +190,7 @@ public sealed class DrawerShell : IDisposable
         try { Main.Icon = Platform.DesktopIntegration.CreateAppIcon(); }
         catch { /* Headless or platform without bitmap icon support. */ }
         View = new MainView(vm, drawer);
+        contentGrid = new Grid { Children = { View, grip } };
         drawerHotZone = new Border
         {
             Name = "DrawerEdgeHotZone",
@@ -199,25 +205,28 @@ public sealed class DrawerShell : IDisposable
             Name = "DrawerSurface",
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Stretch,
-            RenderTransform = drawerTranslate,
-            Child = new Grid { Children = { View, grip } }
+            RenderTransform = drawerTranslate
         };
         drawerSurface.Bind(Border.BackgroundProperty, drawerSurface.GetResourceObservable("BgCanvas"));
         drawerSurface.Bind(Border.BorderBrushProperty, drawerSurface.GetResourceObservable("PopoverBorder"));
-        Main.Content = new Grid
+        drawerHost = new Grid
         {
             Name = "DrawerHost",
             ClipToBounds = true,
             Background = null,
             Children = { drawerHotZone, drawerSurface }
         };
-        drawerSurface.PointerEntered += (_, _) => OnDrawerPointerEntered();
-        drawerSurface.PointerExited += (_, _) => OnDrawerPointerExited();
+        Main.Content = contentGrid;
+        drawerSurface.PointerEntered += (_, e) => OnDrawerPointerEntered(e);
+        drawerSurface.PointerExited += (_, _) => OnDrawerSurfacePointerExited();
         drawerSurface.AddHandler(InputElement.PointerPressedEvent, OnDrawerSurfacePointerPressed,
             RoutingStrategies.Tunnel, handledEventsToo: true);
-        drawerHotZone.PointerEntered += (_, _) => OnDrawerPointerEntered();
-        drawerHotZone.PointerExited += (_, _) => OnDrawerPointerExited();
+        drawerHotZone.PointerEntered += (_, e) => OnDrawerPointerEntered(e);
+        drawerHotZone.PointerExited += (_, _) => OnDrawerHotZonePointerExited();
         drawerHotZone.PointerPressed += (_, _) => OnDrawerHotZonePressed();
+        Main.AddHandler(InputElement.PointerMovedEvent, OnMainPointerMoved,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        Main.PointerExited += (_, _) => OnMainPointerExited();
 
         bool useWin32Cursor = false;
         double grabOffsetPx = 0;
@@ -477,17 +486,82 @@ public sealed class DrawerShell : IDisposable
             Edge, edgeGeo.Position, edgeGeo.PhysicalWidth, edgeGeo.PhysicalHeight);
     }
 
-    private void OnDrawerPointerEntered()
+    private static bool IsSamePointerPosition(Point a, Point b) =>
+        Math.Abs(a.X - b.X) < 0.5 && Math.Abs(a.Y - b.Y) < 0.5;
+
+    private static bool IsVisualHit(Visual? source, Visual target) =>
+        source != null && (ReferenceEquals(source, target) || source.GetVisualAncestors().Contains(target));
+
+    private void ClearCollapsePointerSuppression()
+    {
+        collapsePointerAnchor = null;
+        suppressSurfaceReentryUntilExit = false;
+    }
+
+    private void OnDrawerPointerEntered(PointerEventArgs e)
     {
         if (disposed || drawer.IsDesktopMode) return;
+        // Sliding DrawerSurface away from a stationary cursor synthesizes PointerEntered on DrawerEdgeHotZone;
+        // during collapse, only a real PointerMoved or PointerPressed should reverse back to Expanding.
+        if (slideController.Phase == DrawerSlidePhase.Collapsing) return;
+        lastDrawerPointerPos = e.GetPosition(Main);
         drawer.Enter();
+    }
+
+    private void OnDrawerSurfacePointerExited()
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        if (slideController.Phase == DrawerSlidePhase.Collapsing)
+        {
+            suppressSurfaceReentryUntilExit = false;
+            return;
+        }
+        OnDrawerPointerExited();
+    }
+
+    private void OnDrawerHotZonePointerExited()
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        if (slideController.Phase == DrawerSlidePhase.Collapsing) return;
+        OnDrawerPointerExited();
     }
 
     private void OnDrawerPointerExited()
     {
-        if (disposed || drawer.IsDesktopMode) return;
         if (drawerSurface.IsPointerOver || drawerHotZone.IsPointerOver) return;
+        lastDrawerPointerPos = null;
         drawer.Leave();
+    }
+
+    private void OnMainPointerExited()
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        lastDrawerPointerPos = null;
+        if (slideController.Phase == DrawerSlidePhase.Collapsing)
+            ClearCollapsePointerSuppression();
+    }
+
+    private void OnMainPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        var pos = e.GetPosition(Main);
+        var source = e.Source as Visual;
+        bool hitHotZone = IsVisualHit(source, drawerHotZone);
+        bool hitSurface = !hitHotZone && IsVisualHit(source, drawerSurface);
+        lastDrawerPointerPos = hitHotZone || hitSurface ? pos : null;
+
+        if (slideController.Phase != DrawerSlidePhase.Collapsing) return;
+        if (collapsePointerAnchor is { } anchor && IsSamePointerPosition(pos, anchor)) return;
+
+        if (hitSurface && suppressSurfaceReentryUntilExit)
+        {
+            collapsePointerAnchor = pos;
+            return;
+        }
+
+        collapsePointerAnchor = null;
+        if (hitHotZone || hitSurface)
+            drawer.Enter();
     }
 
     private void OnDrawerSurfacePointerPressed(object? sender, PointerPressedEventArgs e)
@@ -536,6 +610,8 @@ public sealed class DrawerShell : IDisposable
     private void OnSlideCollapseCompleted()
     {
         StopSlideTimer();
+        ClearCollapsePointerSuppression();
+        lastDrawerPointerPos = null;
         if (disposed || drawer.State != DrawerState.Collapsed || drawer.IsDesktopMode)
             return;
         Main.Hide();
@@ -707,11 +783,30 @@ public sealed class DrawerShell : IDisposable
         Main.Position = geo.Position;
     }
 
+    private void AttachDesktopContent()
+    {
+        if (ReferenceEquals(Main.Content, contentGrid)) return;
+        Main.Content = null;
+        if (ReferenceEquals(drawerSurface.Child, contentGrid))
+            drawerSurface.Child = null;
+        Main.Content = contentGrid;
+    }
+
+    private void AttachDrawerContent()
+    {
+        if (ReferenceEquals(Main.Content, drawerHost)) return;
+        Main.Content = null;
+        if (!ReferenceEquals(drawerSurface.Child, contentGrid))
+            drawerSurface.Child = contentGrid;
+        Main.Content = drawerHost;
+    }
+
     private void ConfigureDesktopWindow()
     {
         Main.WindowState = WindowState.Normal;
         if (configuredForDrawer != false)
         {
+            AttachDesktopContent();
             Main.TransparencyLevelHint = [WindowTransparencyLevel.None];
             Main.ClearValue(Window.BackgroundProperty);
             Main.MaxWidth = double.PositiveInfinity;
@@ -736,6 +831,7 @@ public sealed class DrawerShell : IDisposable
         Main.WindowState = WindowState.Normal;
         if (configuredForDrawer != true)
         {
+            AttachDrawerContent();
             // Relax desktop constraints before changing WindowState / decorations so WM_GETMINMAXINFO never clamps to 860.
             Main.MinWidth = 0;
             Main.MinHeight = 0;
@@ -782,6 +878,8 @@ public sealed class DrawerShell : IDisposable
                 slideController.BeginCollapse(MotionPreference.PrefersReducedMotion);
                 if (slideController.IsAnimating)
                 {
+                    collapsePointerAnchor = lastDrawerPointerPos;
+                    suppressSurfaceReentryUntilExit = drawerSurface.IsPointerOver;
                     ApplySlideFrame();
                     EnsureSlideTimerRunning();
                 }
@@ -789,6 +887,8 @@ public sealed class DrawerShell : IDisposable
             else
             {
                 StopSlideTimer();
+                ClearCollapsePointerSuppression();
+                lastDrawerPointerPos = null;
                 slideController.SnapTo(visible: false);
                 drawerTranslate.X = 0;
                 drawerSurface.Opacity = 1.0;
@@ -802,6 +902,8 @@ public sealed class DrawerShell : IDisposable
         else if (previous == DrawerState.WideWindow)
         {
             StopSlideTimer();
+            ClearCollapsePointerSuppression();
+            lastDrawerPointerPos = null;
             slideController.SnapTo(visible: true);
             drawerTranslate.X = 0;
             drawerSurface.Opacity = 1.0;
@@ -820,6 +922,7 @@ public sealed class DrawerShell : IDisposable
         }
         else
         {
+            ClearCollapsePointerSuppression();
             HideEdge();
             bool alreadyVisibleDrawer = !isInitial && Main.IsVisible && configuredForDrawer == true &&
                 (old is DrawerState.Expanded or DrawerState.Pinned || slideController.Phase == DrawerSlidePhase.Collapsing);

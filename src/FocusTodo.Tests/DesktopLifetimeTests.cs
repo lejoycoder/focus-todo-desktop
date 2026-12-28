@@ -144,18 +144,49 @@ public class DesktopLifetimeTests
                     Dispatcher.UIThread.PushFrame(frame);
                 }
 
-                // 1. Start in Standard Desktop mode -> opaque window surface, zero drawer border.
+                void AssertDesktopUnwrapped(string stage)
+                {
+                    if (shell.Main.Content is not Grid root || root.Name == "DrawerHost" || root.ClipToBounds)
+                        throw new InvalidOperationException(
+                            $"{stage}: expected unwrapped Desktop Grid with ClipToBounds=false, got Content={shell.Main.Content?.GetType().Name}(Name={((shell.Main.Content as Control)?.Name ?? "<null>")}, ClipToBounds={(shell.Main.Content as Visual)?.ClipToBounds}).");
+                    if (!root.Children.Contains(shell.View))
+                        throw new InvalidOperationException($"{stage}: expected MainView directly inside Desktop root Grid.");
+                    var residual = shell.Main.GetVisualDescendants().OfType<Control>()
+                        .FirstOrDefault(c => c.Name is "DrawerHost" or "DrawerEdgeHotZone" or "DrawerSurface");
+                    if (residual != null)
+                        throw new InvalidOperationException(
+                            $"{stage}: found residual drawer wrapper '{residual.Name}' in Desktop visual tree.");
+                }
+
+                void AssertDrawerWrapped(string stage)
+                {
+                    if (shell.Main.Content is not Grid root || root.Name != "DrawerHost" || !root.ClipToBounds)
+                        throw new InvalidOperationException(
+                            $"{stage}: expected DrawerHost Grid with ClipToBounds=true, got Content={shell.Main.Content?.GetType().Name}(Name={((shell.Main.Content as Control)?.Name ?? "<null>")}, ClipToBounds={(shell.Main.Content as Visual)?.ClipToBounds}).");
+                    var controls = shell.Main.GetVisualDescendants().OfType<Control>().ToList();
+                    if (!controls.Any(c => c.Name == "DrawerEdgeHotZone") ||
+                        !controls.Any(c => c.Name == "DrawerSurface") ||
+                        !controls.Contains(shell.View))
+                        throw new InvalidOperationException(
+                            $"{stage}: Drawer visual tree missing DrawerEdgeHotZone, DrawerSurface, or MainView.");
+                }
+
+                // 1. Start in Standard Desktop mode -> opaque window surface and unwrapped visual tree.
+                var initialView = shell.View;
                 shell.Start("desktop");
                 DrainUi();
+                AssertDesktopUnwrapped("Initial desktop");
                 if (Equals(shell.Main.Background, Avalonia.Media.Brushes.Transparent) ||
                     shell.DrawerSurface.BorderThickness != default)
                     throw new InvalidOperationException(
                         $"Expected opaque Desktop window without drawer border, got Bg={shell.Main.Background}, Border={shell.DrawerSurface.BorderThickness}");
 
-                // 2. Switch to Right Drawer mode -> real Win32 transparent host window + 1px left border.
+                // 2. Switch to Right Drawer mode -> real Win32 transparent host window + drawer wrapper + 1px left border.
                 drawer.ShowDrawer();
                 DrainUi();
-                if (shell.Main.ActualTransparencyLevel != WindowTransparencyLevel.Transparent ||
+                AssertDrawerWrapped("First drawer");
+                if (!ReferenceEquals(shell.View, initialView) ||
+                    shell.Main.ActualTransparencyLevel != WindowTransparencyLevel.Transparent ||
                     !Equals(shell.Main.Background, Avalonia.Media.Brushes.Transparent) ||
                     shell.DrawerSurface.BorderThickness != new Thickness(1, 0, 0, 0))
                     throw new InvalidOperationException(
@@ -172,21 +203,39 @@ public class DesktopLifetimeTests
                 if (shell.Main.IsVisible || !shell.Edge.IsVisible)
                     throw new InvalidOperationException("Drawer should hide and show Edge once collapse finishes.");
 
-                // 4. Re-expand from Collapsed -> transparent host window, slides cleanly.
+                // 4. Re-expand from Collapsed -> transparent host window, wrapped drawer visual tree, slides cleanly.
                 drawer.Enter();
                 DrainUi();
+                AssertDrawerWrapped("Re-expanded drawer");
                 if (!shell.Main.IsVisible || shell.Main.ActualTransparencyLevel != WindowTransparencyLevel.Transparent)
                     throw new InvalidOperationException(
                         $"Expected re-expanded Drawer visible & Transparent, got Visible={shell.Main.IsVisible}, Alpha={shell.Main.ActualTransparencyLevel}");
 
-                // 5. Switch back to Standard Desktop mode -> cleanly restores opaque Desktop surface.
+                // 5. Switch back to Standard Desktop mode -> cleanly unwraps visual tree and restores opaque surface.
                 drawer.ShowDesktop();
                 DrainUi();
-                if (!shell.Main.IsVisible ||
+                AssertDesktopUnwrapped("Returned desktop");
+                if (!ReferenceEquals(shell.View, initialView) ||
+                    !shell.Main.IsVisible ||
                     Equals(shell.Main.Background, Avalonia.Media.Brushes.Transparent) ||
                     shell.DrawerSurface.BorderThickness != default)
                     throw new InvalidOperationException(
                         $"Expected returned opaque Desktop window, got Visible={shell.Main.IsVisible}, Bg={shell.Main.Background}, Border={shell.DrawerSurface.BorderThickness}");
+
+                // 6. Second Desktop -> Drawer -> Desktop round-trip preserves MainView and wraps/unwraps cleanly.
+                drawer.ShowDrawer();
+                DrainUi();
+                AssertDrawerWrapped("Second drawer");
+                if (!ReferenceEquals(shell.View, initialView) ||
+                    shell.Main.ActualTransparencyLevel != WindowTransparencyLevel.Transparent)
+                    throw new InvalidOperationException(
+                        $"Expected second Drawer round-trip Transparent, got Alpha={shell.Main.ActualTransparencyLevel}");
+
+                drawer.ShowDesktop();
+                DrainUi();
+                AssertDesktopUnwrapped("Second returned desktop");
+                if (!ReferenceEquals(shell.View, initialView) || !shell.Main.IsVisible)
+                    throw new InvalidOperationException("Expected second returned Desktop window visible with preserved MainView.");
 
                 shell.Dispose();
                 DrainUi();

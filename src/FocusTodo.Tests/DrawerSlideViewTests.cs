@@ -5,6 +5,7 @@ using Avalonia.Headless.XUnit;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FocusTodo.Desktop;
 using FocusTodo.Desktop.Platform;
 using Microsoft.Extensions.Time.Testing;
@@ -23,6 +24,29 @@ public class DrawerSlideViewTests : IDisposable
         AvaloniaHeadlessPlatform.ForceRenderTimerTick(16);
         Dispatcher.UIThread.RunJobs();
         window?.UpdateLayout();
+    }
+
+    private static void AssertDesktopVisualTreeUnwrapped(DrawerShell shell)
+    {
+        var root = Assert.IsType<Grid>(shell.Main.Content);
+        Assert.NotEqual("DrawerHost", root.Name);
+        Assert.False(root.ClipToBounds);
+        Assert.Contains(shell.View, root.Children);
+
+        var controls = shell.Main.GetVisualDescendants().OfType<Control>().ToList();
+        Assert.DoesNotContain(controls, c => c.Name is "DrawerHost" or "DrawerEdgeHotZone" or "DrawerSurface");
+    }
+
+    private static void AssertDrawerVisualTreeWrapped(DrawerShell shell)
+    {
+        var root = Assert.IsType<Grid>(shell.Main.Content);
+        Assert.Equal("DrawerHost", root.Name);
+        Assert.True(root.ClipToBounds);
+
+        var controls = shell.Main.GetVisualDescendants().OfType<Control>().ToList();
+        Assert.Contains(controls, c => c.Name == "DrawerEdgeHotZone");
+        Assert.Contains(controls, c => c.Name == "DrawerSurface");
+        Assert.Contains(shell.View, controls);
     }
 
     [AvaloniaFact]
@@ -206,6 +230,145 @@ public class DrawerSlideViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task StationaryPointerAtRightEdgeDoesNotReverseHotkeyCollapse()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.LoadAsync();
+        using var drawer = new DrawerStateMachine(clock);
+        using var shell = new DrawerShell(vm, drawer, clock, new FixedMotionPreference(false));
+
+        shell.Start("expanded");
+        Pump(shell.Main);
+
+        // Park the pointer inside the right edge hot-zone band without moving it again.
+        shell.Main.MouseMove(new Point(shell.Main.Width - 5, 150));
+        Pump(shell.Main);
+        Assert.True(shell.DrawerSurface.IsPointerOver);
+
+        shell.ToggleFromHotkey();
+        Pump(shell.Main);
+        Assert.Equal(DrawerState.Collapsed, drawer.State);
+        Assert.Equal(DrawerSlidePhase.Collapsing, shell.SlidePhase);
+
+        for (int elapsed = 8; elapsed < DrawerSlideController.CollapseDurationMs; elapsed += 8)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(8));
+            shell.StepSlideAnimation();
+            Pump(shell.Main);
+            Assert.True(
+                drawer.State == DrawerState.Collapsed && shell.SlidePhase == DrawerSlidePhase.Collapsing,
+                $"Unexpected reversal at {elapsed}ms: state={drawer.State}, phase={shell.SlidePhase}");
+            Assert.True(shell.Main.IsVisible);
+            Assert.False(shell.Edge.IsVisible);
+        }
+
+        clock.Advance(TimeSpan.FromMilliseconds(8));
+        shell.StepSlideAnimation();
+        Pump(shell.Edge);
+        Assert.Equal(DrawerState.Collapsed, drawer.State);
+        Assert.Equal(DrawerSlidePhase.Hidden, shell.SlidePhase);
+        Assert.False(shell.Main.IsVisible);
+        Assert.True(shell.Edge.IsVisible);
+    }
+
+    [AvaloniaFact]
+    public async Task MidCollapseRealPointerMoveIntoSurfaceOrHotZoneReversesSmoothlyWithoutHiding()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.LoadAsync();
+        using var drawer = new DrawerStateMachine(clock);
+        using var shell = new DrawerShell(vm, drawer, clock, new FixedMotionPreference(false));
+
+        shell.Start("expanded");
+        Pump(shell.Main);
+        var transform = Assert.IsType<TranslateTransform>(shell.DrawerSurface.RenderTransform);
+
+        // 1. Leave naturally -> mid-collapse real mouse move back onto DrawerSurface (no click).
+        shell.Main.MouseMove(new Point(200, 150));
+        Pump(shell.Main);
+        shell.Main.MouseMove(new Point(-10, 150));
+        Pump(shell.Main);
+        clock.Advance(TimeSpan.FromMilliseconds(350));
+        Pump(shell.Main);
+        Assert.Equal(DrawerState.Collapsed, drawer.State);
+        Assert.Equal(DrawerSlidePhase.Collapsing, shell.SlidePhase);
+
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        shell.StepSlideAnimation();
+        Pump(shell.Main);
+        double surfaceCatchX = transform.X;
+        double surfaceCatchOpacity = shell.DrawerSurface.Opacity;
+        Assert.Equal(shell.Main.Width * 0.5, surfaceCatchX, precision: 2);
+
+        shell.Main.MouseMove(new Point(shell.Main.Width - 40, 150));
+        Pump(shell.Main);
+        Assert.Equal(DrawerState.Expanded, drawer.State);
+        Assert.Equal(DrawerSlidePhase.Expanding, shell.SlidePhase);
+        Assert.Equal(surfaceCatchX, transform.X, precision: 4);
+        Assert.Equal(surfaceCatchOpacity, shell.DrawerSurface.Opacity, precision: 4);
+
+        // Passing the old collapse deadline (100ms) must not hide Main; completes at proportional 130ms.
+        clock.Advance(TimeSpan.FromMilliseconds(100));
+        shell.StepSlideAnimation();
+        Assert.True(shell.Main.IsVisible);
+        Assert.Equal(DrawerSlidePhase.Expanding, shell.SlidePhase);
+        clock.Advance(TimeSpan.FromMilliseconds(30));
+        shell.StepSlideAnimation();
+        Assert.Equal(DrawerSlidePhase.Expanded, shell.SlidePhase);
+
+        // 2. Stationary pointer at right edge during hotkey collapse passes 176ms passively, then user actively moves mouse on hot zone.
+        shell.Main.MouseMove(new Point(shell.Main.Width - 5, 150));
+        Pump(shell.Main);
+        shell.ToggleFromHotkey();
+        Pump(shell.Main);
+        for (int elapsed = 8; elapsed <= 184; elapsed += 8)
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(8));
+            shell.StepSlideAnimation();
+            Pump(shell.Main);
+        }
+        Assert.Equal(DrawerState.Collapsed, drawer.State);
+        Assert.Equal(DrawerSlidePhase.Collapsing, shell.SlidePhase);
+        double passiveHotZoneX = transform.X;
+        double passiveHotZoneOpacity = shell.DrawerSurface.Opacity;
+
+        shell.Main.MouseMove(new Point(shell.Main.Width - 3, 150));
+        Pump(shell.Main);
+        Assert.Equal(DrawerState.Expanded, drawer.State);
+        Assert.Equal(DrawerSlidePhase.Expanding, shell.SlidePhase);
+        Assert.Equal(passiveHotZoneX, transform.X, precision: 4);
+        Assert.Equal(passiveHotZoneOpacity, shell.DrawerSurface.Opacity, precision: 4);
+        clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.ExpandDurationMs));
+        shell.StepSlideAnimation();
+        Assert.Equal(DrawerSlidePhase.Expanded, shell.SlidePhase);
+
+        // 3. Pointer outside -> collapse to 184ms -> real mouse move directly into right-edge hot zone (no click).
+        shell.Main.MouseMove(new Point(-10, 150));
+        Pump(shell.Main);
+        clock.Advance(TimeSpan.FromMilliseconds(350));
+        clock.Advance(TimeSpan.FromMilliseconds(184));
+        shell.StepSlideAnimation();
+        Pump(shell.Main);
+        Assert.Equal(DrawerSlidePhase.Collapsing, shell.SlidePhase);
+        double directHotZoneX = transform.X;
+        double directHotZoneOpacity = shell.DrawerSurface.Opacity;
+
+        shell.Main.MouseMove(new Point(shell.Main.Width - 4, 150));
+        Pump(shell.Main);
+        Assert.Equal(DrawerState.Expanded, drawer.State);
+        Assert.Equal(DrawerSlidePhase.Expanding, shell.SlidePhase);
+        Assert.Equal(directHotZoneX, transform.X, precision: 4);
+        Assert.Equal(directHotZoneOpacity, shell.DrawerSurface.Opacity, precision: 4);
+        clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.ExpandDurationMs));
+        shell.StepSlideAnimation();
+        Assert.Equal(DrawerSlidePhase.Expanded, shell.SlidePhase);
+        Assert.True(shell.Main.IsVisible);
+        Assert.False(shell.Edge.IsVisible);
+    }
+
+    [AvaloniaFact]
     public async Task MidExpandReversalAndRapidHotkeySpamConvergeCleanly()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
@@ -379,6 +542,7 @@ public class DrawerSlideViewTests : IDisposable
             Assert.Equal(DrawerSlidePhase.Expanded, shell.SlidePhase);
             Assert.True(shell.Main.IsVisible);
             Assert.False(shell.Edge.IsVisible);
+            AssertDesktopVisualTreeUnwrapped(shell);
             Assert.Equal(0.0, transform.X, precision: 3);
             Assert.Equal(1.0, shell.DrawerSurface.Opacity, precision: 3);
             Assert.Equal(new Thickness(0), shell.DrawerSurface.BorderThickness);
@@ -393,6 +557,8 @@ public class DrawerSlideViewTests : IDisposable
 
             // Switch back to drawer, start collapsing again, and Dispose mid-flight -> must not throw or leak.
             drawer.ShowDrawer();
+            Pump(shell.Main);
+            AssertDrawerVisualTreeWrapped(shell);
             drawer.ToggleVisibility();
             clock.Advance(TimeSpan.FromMilliseconds(80));
             shell.StepSlideAnimation();
@@ -407,6 +573,80 @@ public class DrawerSlideViewTests : IDisposable
         {
             shell.Dispose();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task DesktopModeUnwrapsVisualTreeAndPreservesViewAcrossRepeatedModeRoundTrips()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.LoadAsync();
+        using var drawer = new DrawerStateMachine(clock);
+        using var shell = new DrawerShell(vm, drawer, clock, new FixedMotionPreference(false));
+
+        // 1. Initial Standard Desktop launch: pure unwrapped Grid without DrawerHost / ClipToBounds=true.
+        shell.Start("desktop");
+        Pump(shell.Main);
+        var initialView = shell.View;
+        AssertDesktopVisualTreeUnwrapped(shell);
+        Assert.NotEqual(Brushes.Transparent, shell.Main.Background);
+        Assert.Contains(WindowTransparencyLevel.None, shell.Main.TransparencyLevelHint);
+
+        const string draftText = "往返切换草稿保留测试";
+        vm.QuickAddDraft = draftText;
+        Pump(shell.Main);
+        Assert.Equal(draftText, shell.View.FindControl<TextBox>("QuickAddInput")!.Text);
+
+        // 2. Desktop -> Drawer: wraps DrawerHost + DrawerEdgeHotZone + DrawerSurface while keeping MainView & draft.
+        drawer.ShowDrawer();
+        Pump(shell.Main);
+        Assert.Same(initialView, shell.View);
+        AssertDrawerVisualTreeWrapped(shell);
+        Assert.Equal(Brushes.Transparent, shell.Main.Background);
+        Assert.Equal(new Thickness(1, 0, 0, 0), shell.DrawerSurface.BorderThickness);
+        Assert.Equal(draftText, shell.View.FindControl<TextBox>("QuickAddInput")!.Text);
+
+        // Drawer collapse + re-expand slide still works after first Desktop -> Drawer wrap.
+        shell.ToggleFromHotkey();
+        clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.CollapseDurationMs));
+        shell.StepSlideAnimation();
+        Pump(shell.Edge);
+        Assert.False(shell.Main.IsVisible);
+        Assert.True(shell.Edge.IsVisible);
+
+        drawer.Enter();
+        clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.ExpandDurationMs));
+        shell.StepSlideAnimation();
+        Pump(shell.Main);
+        Assert.True(shell.Main.IsVisible);
+        Assert.Equal(DrawerSlidePhase.Expanded, shell.SlidePhase);
+
+        // 3. Drawer -> Desktop: cleanly unwraps back to baseline Grid without ClipToBounds=true.
+        drawer.ShowDesktop();
+        Pump(shell.Main);
+        Assert.Same(initialView, shell.View);
+        AssertDesktopVisualTreeUnwrapped(shell);
+        Assert.NotEqual(Brushes.Transparent, shell.Main.Background);
+        Assert.Contains(WindowTransparencyLevel.None, shell.Main.TransparencyLevelHint);
+        Assert.Equal(draftText, shell.View.FindControl<TextBox>("QuickAddInput")!.Text);
+
+        // 4. Second Desktop -> Drawer round-trip: rewraps cleanly, dynamic theme resources & collapse still work.
+        drawer.ShowDrawer();
+        Pump(shell.Main);
+        Assert.Same(initialView, shell.View);
+        AssertDrawerVisualTreeWrapped(shell);
+        var darkBg = shell.DrawerSurface.Background;
+        vm.Settings = vm.Settings with { Theme = "light" };
+        Pump(shell.Main);
+        Assert.NotEqual(darkBg, shell.DrawerSurface.Background);
+        Assert.Equal(draftText, shell.View.FindControl<TextBox>("QuickAddInput")!.Text);
+
+        // 5. Final Drawer -> Desktop round-trip: cleanly unwrapped once more.
+        drawer.ShowDesktop();
+        Pump(shell.Main);
+        Assert.Same(initialView, shell.View);
+        AssertDesktopVisualTreeUnwrapped(shell);
+        Assert.Equal(draftText, shell.View.FindControl<TextBox>("QuickAddInput")!.Text);
     }
 
     [AvaloniaFact]

@@ -766,6 +766,20 @@ public static class Capture
         public void AdvanceMs(double ms) => ticks += (long)Math.Round(ms * TimeSpan.TicksPerMillisecond);
     }
 
+    private static void WaitForUiTask(Task task, string operationName)
+    {
+        var deadline = Environment.TickCount64 + 10_000;
+        while (!task.IsCompleted)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (task.IsCompleted) break;
+            if (Environment.TickCount64 > deadline)
+                throw new TimeoutException($"Timed out waiting for {operationName}.");
+            Thread.Sleep(2);
+        }
+        task.GetAwaiter().GetResult();
+    }
+
     public static void RenderSliceKeyframes(MainViewModel sourceVm, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -799,20 +813,6 @@ public static class Capture
                 };
             }
 
-            static void RunUntilCompleted(Task task)
-            {
-                var deadline = Environment.TickCount64 + 10_000;
-                while (!task.IsCompleted)
-                {
-                    Dispatcher.UIThread.RunJobs();
-                    if (task.IsCompleted) break;
-                    if (Environment.TickCount64 > deadline)
-                        throw new TimeoutException("Timed out waiting for headless capture task.");
-                    Thread.Sleep(2);
-                }
-                task.GetAwaiter().GetResult();
-            }
-
             void RenderThemeSequence(
                 string theme,
                 string slashFile,
@@ -826,7 +826,7 @@ public static class Capture
 
                 var clock = new DeterministicClock(DateTimeOffset.UtcNow);
                 var vm = new MainViewModel(storePath, clock);
-                RunUntilCompleted(vm.LoadAsync());
+                WaitForUiTask(vm.LoadAsync(), "headless capture task");
                 vm.Settings = vm.Settings with
                 {
                     Theme = theme,
@@ -863,7 +863,7 @@ public static class Capture
                 void DrainAndPump()
                 {
                     Pump();
-                    RunUntilCompleted(view.DrainAsync());
+                    WaitForUiTask(view.DrainAsync(), "headless capture task");
                     Pump();
                 }
 
@@ -973,7 +973,7 @@ public static class Capture
                 var storePath = new StorePaths(runDir.FullName);
                 File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(baseStore));
                 var vm = new MainViewModel(storePath, TimeProvider.System);
-                RunUntilCompleted(vm.LoadAsync());
+                WaitForUiTask(vm.LoadAsync(), "headless capture task");
                 vm.Settings = vm.Settings with
                 {
                     Theme = theme,
@@ -1062,20 +1062,6 @@ public static class Capture
                 };
             }
 
-            static void RunUntilCompleted(Task task)
-            {
-                var deadline = Environment.TickCount64 + 10_000;
-                while (!task.IsCompleted)
-                {
-                    Dispatcher.UIThread.RunJobs();
-                    if (task.IsCompleted) break;
-                    if (Environment.TickCount64 > deadline)
-                        throw new TimeoutException("Timed out waiting for headless drawer keyframe task.");
-                    Thread.Sleep(2);
-                }
-                task.GetAwaiter().GetResult();
-            }
-
             const double drawerWidth = 420.0;
             const double stageWidth = 660.0;
             const double stageHeight = 760.0;
@@ -1090,7 +1076,7 @@ public static class Capture
 
                 var clock = new DeterministicClock(DateTimeOffset.UtcNow);
                 var vm = new MainViewModel(storePath, clock);
-                RunUntilCompleted(vm.LoadAsync());
+                WaitForUiTask(vm.LoadAsync(), "headless drawer keyframe task");
                 vm.Settings = vm.Settings with { Theme = theme, DrawerWidth = (int)drawerWidth, SidebarCollapsed = false };
 
                 using var drawer = new DrawerStateMachine(clock);
