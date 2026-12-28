@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Logging;
 using Avalonia.LogicalTree;
 using Avalonia.Styling;
@@ -1567,5 +1568,141 @@ public class ViewTests : IDisposable
             Assert.Equal("卡片乙", view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor").Text);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task RerenderDuringActiveCardDragReleasesPointerCaptureBeforeMouseRelease()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("first", "卡片甲", 1));
+        await vm.AddAsync(new Todo("second", "卡片乙", 2));
+        await vm.AddAsync(new Todo("done1", "已完成项", 3) { Done = true, DoneAt = 10 });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        IPointer? pointer = null;
+        window.AddHandler(InputElement.PointerMovedEvent, (_, e) => pointer = e.Pointer,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var firstTitle = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "卡片甲");
+            var secondCard = view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "second");
+            var start = firstTitle.TranslatePoint(new Point(12, 10), window)!.Value;
+            var secondCenter = secondCard.TranslatePoint(new Point(secondCard.Bounds.Width / 2, secondCard.Bounds.Height / 2), window)!.Value;
+
+            // Press left button and move >= 8px onto the second card to enter active drag state.
+            window.MouseMove(start);
+            window.MouseDown(start, MouseButton.Left);
+            window.MouseMove(secondCenter, RawInputModifiers.LeftMouseButton);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+            Assert.NotNull(pointer);
+            Assert.Same(view, pointer!.Captured);
+            Assert.True(secondCard.Opacity < 1, $"Expected highlighted drag target opacity < 1, got {secondCard.Opacity}");
+
+            // Trigger Render() while left mouse button is still held down.
+            vm.ShowCompleted = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            // Capture and drag target highlight must be cleared BEFORE mouse release.
+            Assert.Null(pointer.Captured);
+            Assert.Equal(1, secondCard.Opacity);
+            Assert.All(view.GetVisualDescendants().OfType<Border>().Where(b => b.Tag is Todo),
+                card => Assert.Equal(1, card.Opacity));
+
+            // Subsequent mouse release must not reorder cards, and card "..." menu must still open normally.
+            window.MouseUp(secondCenter, MouseButton.Left);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.Null(pointer.Captured);
+            Assert.Equal(["first", "second"], vm.Open.Select(t => t.Id).ToArray());
+
+            var firstCard = view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "first");
+            var more = firstCard.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            AssertOpenMenuFlyoutPresenter(window, menu);
+            menu.Hide();
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task WindowDeactivateAndVisualTreeDetachCancelActiveCardDragAndReleaseCapture()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("first", "卡片甲", 1));
+        await vm.AddAsync(new Todo("second", "卡片乙", 2));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        IPointer? pointer = null;
+        window.AddHandler(InputElement.PointerMovedEvent, (_, e) => pointer = e.Pointer,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        bool deactivated = false;
+        window.Deactivated += (_, _) => deactivated = true;
+        bool detached = false;
+        view.DetachedFromVisualTree += (_, _) => detached = true;
+        window.Show();
+        window.Activate();
+        try
+        {
+            window.UpdateLayout();
+            (Border SecondCard, Point End) StartDrag(double offsetX)
+            {
+                window.UpdateLayout();
+                var firstTitle = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "卡片甲");
+                var secondCard = view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "second");
+                var start = firstTitle.TranslatePoint(new Point(offsetX, 10), window)!.Value;
+                var end = secondCard.TranslatePoint(new Point(secondCard.Bounds.Width / 2, secondCard.Bounds.Height / 2), window)!.Value;
+                window.MouseMove(start);
+                window.MouseDown(start, MouseButton.Left);
+                window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                Assert.NotNull(pointer);
+                Assert.Same(view, pointer!.Captured);
+                Assert.True(secondCard.Opacity < 1);
+                return (secondCard, end);
+            }
+
+            // 1. Hiding/deactivating the host window cancels active drag and releases capture before mouse release.
+            var (targetOnHide, endOnHide) = StartDrag(12);
+            window.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(deactivated, "Expected host window Deactivated event to fire");
+            Assert.False(detached, "Hiding window should exercise Deactivated rather than DetachedFromVisualTree");
+            Assert.Null(pointer!.Captured);
+            Assert.Equal(1, targetOnHide.Opacity);
+
+            window.Show();
+            window.Activate();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.MouseUp(endOnHide, MouseButton.Left);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Equal(["first", "second"], vm.Open.Select(t => t.Id).ToArray());
+
+            // 2. Detaching MainView from visual tree cancels active drag and releases capture before mouse release.
+            deactivated = false;
+            var (targetOnDetach, endOnDetach) = StartDrag(60);
+            window.Content = null;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(deactivated, "Detaching MainView should exercise DetachedFromVisualTree rather than Deactivated");
+            Assert.True(detached, "Expected MainView DetachedFromVisualTree event to fire");
+            Assert.Null(pointer.Captured);
+            Assert.Equal(1, targetOnDetach.Opacity);
+
+            window.MouseUp(endOnDetach, MouseButton.Left);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Equal(["first", "second"], vm.Open.Select(t => t.Id).ToArray());
+        }
+        finally
+        {
+            window.Close();
+        }
     }
 }

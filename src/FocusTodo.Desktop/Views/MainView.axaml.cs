@@ -111,6 +111,8 @@ public partial class MainView : UserControl
     {
         if (DataContext is MainViewModel model) model.PropertyChanged -= OnViewModelPropertyChanged;
         if (drawer != null) drawer.Changed -= OnDrawerStateChanged;
+        DetachCardDragWindow();
+        ClearCardDrag();
     }
 
     private void SetupChrome()

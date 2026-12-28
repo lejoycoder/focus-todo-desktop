@@ -12,8 +12,9 @@ namespace FocusTodo.Desktop.Views;
 public partial class MainView
 {
     private const double CardDragThreshold = 8;
-    private (Border Card, Todo Source, Point Start, bool Dragging)? cardDrag;
+    private (Border Card, Todo Source, Point Start, bool Dragging, IPointer? Pointer)? cardDrag;
     private Control? cardDragTarget;
+    private WindowBase? cardDragWindow;
 
     private IEnumerable<object> CardOptions(Todo item)
     {
@@ -84,6 +85,33 @@ public partial class MainView
         }, RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
+    private void OnCardDragWindowDeactivated(object? sender, EventArgs e) => ClearCardDrag();
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        DetachCardDragWindow();
+        if (TopLevel.GetTopLevel(this) is WindowBase win)
+        {
+            cardDragWindow = win;
+            win.Deactivated += OnCardDragWindowDeactivated;
+        }
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        DetachCardDragWindow();
+        ClearCardDrag();
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void DetachCardDragWindow()
+    {
+        if (cardDragWindow == null) return;
+        cardDragWindow.Deactivated -= OnCardDragWindowDeactivated;
+        cardDragWindow = null;
+    }
+
     private void HighlightCardDragTarget(Control? next)
     {
         if (cardDragTarget == next) return;
@@ -94,7 +122,10 @@ public partial class MainView
 
     private void ClearCardDrag()
     {
+        var pointer = cardDrag?.Pointer;
         cardDrag = null;
+        if (pointer != null && ReferenceEquals(pointer.Captured, this))
+            pointer.Capture(null);
         HighlightCardDragTarget(null);
     }
 
@@ -110,9 +141,10 @@ public partial class MainView
         if (!drag.Dragging)
         {
             if (((Vector)(pos - drag.Start)).Length < CardDragThreshold) return;
-            drag = drag with { Dragging = true };
+            drag = drag with { Dragging = true, Pointer = e.Pointer };
             cardDrag = drag;
             e.Pointer.Capture(this);
+            if (cardDrag is null) return;
         }
         var hit = this.InputHitTest(pos) as Visual;
         var nav = hit?.FindAncestorOfType<Button>(true);
@@ -128,7 +160,6 @@ public partial class MainView
         var wasDragging = drag.Dragging;
         ClearCardDrag();
         if (!wasDragging) return;
-        if (e.Pointer.Captured == this) e.Pointer.Capture(null);
         e.Handled = true;
         if (drop is string list) _ = Run(() => vm.MoveAsync(drag.Source, list));
         else if (drop is Todo todo && todo.Id != drag.Source.Id) _ = Run(() => vm.ReorderAsync(drag.Source, todo));
@@ -149,7 +180,7 @@ public partial class MainView
                 !e.GetCurrentPoint(card).Properties.IsLeftButtonPressed ||
                 IsCardInteractiveChild(e.Source as Visual, card)) return;
             ClearCardDrag();
-            cardDrag = (card, source, e.GetPosition(this), false);
+            cardDrag = (card, source, e.GetPosition(this), false, null);
         };
     }
 }
