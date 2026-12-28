@@ -6,7 +6,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.VisualTree;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -178,7 +177,7 @@ public partial class MainView : UserControl
     {
         bool maximized = state == WindowState.Maximized && !IsDrawerMode;
         ChromeRoot.Margin = maximized ? offScreenMargin : default;
-        MaximizeIcon.Kind = maximized ? LucideIconKind.Copy : LucideIconKind.Square;
+        MaximizeIcon.Kind = maximized ? AppIconKind.Copy : AppIconKind.Square;
         ToolTip.SetTip(MaximizeButton, maximized ? "还原" : "最大化");
     }
 
@@ -256,7 +255,7 @@ public partial class MainView : UserControl
     private void Render()
     {
         Application.Current!.RequestedThemeVariant = vm.Settings.Theme == "light" ? ThemeVariant.Light : ThemeVariant.Dark;
-        var themeKind = vm.Settings.Theme == "light" ? LucideIconKind.Moon : LucideIconKind.Sun;
+        var themeKind = vm.Settings.Theme == "light" ? AppIconKind.Moon : AppIconKind.Sun;
         var themeTip = vm.Settings.Theme == "light" ? "切换到深色主题" : "切换到浅色主题";
         ThemeButton.Content = Icons.Create(themeKind, 15);
         ToolTip.SetTip(ThemeButton, themeTip);
@@ -304,7 +303,7 @@ public partial class MainView : UserControl
 
         SidebarBorder.IsVisible = !drawerMode && !sidebarCollapsed;
         CollapsedSettingsButton.IsVisible = !drawerMode && sidebarCollapsed;
-        SidebarToggleIcon.Kind = sidebarCollapsed ? LucideIconKind.PanelLeftOpen : LucideIconKind.PanelLeftClose;
+        SidebarToggleIcon.Kind = sidebarCollapsed ? AppIconKind.PanelLeftOpen : AppIconKind.PanelLeftClose;
         ToolTip.SetTip(SidebarToggle, sidebarCollapsed ? "展开侧栏" : "收起侧栏");
 
         DesktopHeader.IsVisible = !drawerMode;
@@ -354,7 +353,7 @@ public partial class MainView : UserControl
         return button;
     }
 
-    private static Button IconActionButton(LucideIconKind kind, Action action, double iconSize = 15,
+    private static Button IconActionButton(AppIconKind kind, Action action, double iconSize = 15,
         string style = "icon", string? tip = null, IBrush? foreground = null)
     {
         var button = new Button { Content = Icons.Create(kind, iconSize, foreground) };

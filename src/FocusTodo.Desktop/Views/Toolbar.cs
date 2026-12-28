@@ -9,7 +9,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using FocusTodo.Core;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -285,13 +284,13 @@ public partial class MainView
     private IEnumerable<object> SortOptions() =>
         Enum.GetValues<TodoSort>().Select(sort =>
             MenuOption(SortNames[(int)sort], () => vm.Query = vm.Query with { Sort = sort },
-                vm.Query.Sort == sort ? LucideIconKind.Check : LucideIconKind.ArrowUpDown,
+                vm.Query.Sort == sort ? AppIconKind.Check : AppIconKind.ArrowUpDown,
                 vm.Query.Sort == sort ? Paint("AccentInk") : null));
 
     private IEnumerable<object> QuickAddBotOptions()
     {
         yield return MenuOption("不绑 Bot", () => vm.QuickAddBot = null,
-            vm.QuickAddBot == null ? LucideIconKind.Check : null,
+            vm.QuickAddBot == null ? AppIconKind.Check : null,
             vm.QuickAddBot == null ? Paint("AccentInk") : null);
 
         var knownBots = RefreshActiveBotsCache().Select(b => b.Name).ToList();
@@ -325,7 +324,7 @@ public partial class MainView
         {
             row.Children.Add(Label("不绑 Bot", "InkMuted", 11.5));
         }
-        row.Children.Add(Icons.Create(LucideIconKind.ChevronDown, 11, Paint("InkMuted")));
+        row.Children.Add(Icons.Create(AppIconKind.ChevronDown, 11, Paint("InkMuted")));
         QuickAddBotButton.Content = row;
     }
 
@@ -333,10 +332,10 @@ public partial class MainView
     {
         List<object> items =
         [
-            MenuOption($"全部待办  ({vm.AllOpenCount})", () => SelectSmartViewAndScroll(SmartView.All), LucideIconKind.Layers),
-            MenuOption($"需我决策  ({vm.NeedsCount})", () => SelectSmartViewAndScroll(SmartView.NeedsYou), LucideIconKind.MessageCircleQuestionMark, Paint("AmberInk")),
-            MenuOption($"今天完成  ({vm.TodayDoneCount})", () => SelectSmartViewAndScroll(SmartView.TodayDone), LucideIconKind.CircleCheck),
-            MenuOption($"已归档  ({vm.ArchivedCount})", () => SelectSmartViewAndScroll(SmartView.Archived), LucideIconKind.Archive),
+            MenuOption($"全部待办  ({vm.AllOpenCount})", () => SelectSmartViewAndScroll(SmartView.All), AppIconKind.Layers),
+            MenuOption($"需我决策  ({vm.NeedsCount})", () => SelectSmartViewAndScroll(SmartView.NeedsYou), AppIconKind.MessageCircleQuestionMark, Paint("AmberInk")),
+            MenuOption($"今天完成  ({vm.TodayDoneCount})", () => SelectSmartViewAndScroll(SmartView.TodayDone), AppIconKind.CircleCheck),
+            MenuOption($"已归档  ({vm.ArchivedCount})", () => SelectSmartViewAndScroll(SmartView.Archived), AppIconKind.Archive),
             new Separator()
         ];
         foreach (var list in vm.Store.Lists)
@@ -346,10 +345,10 @@ public partial class MainView
             {
                 vm.SelectList(id);
                 Scroller.ScrollToHome();
-            }, id == "default" ? LucideIconKind.Inbox : LucideIconKind.Folder, Paint(CategoryColorKey(id))));
+            }, id == "default" ? AppIconKind.Inbox : AppIconKind.Folder, Paint(CategoryColorKey(id))));
         }
         items.Add(new Separator());
-        items.Add(MenuOption("管理分类与导入导出", ShowManageCategories, LucideIconKind.Folders));
+        items.Add(MenuOption("管理分类与导入导出", ShowManageCategories, AppIconKind.Folders));
         return items;
     }
 
@@ -384,7 +383,7 @@ public partial class MainView
         {
             var catChip = Row(5);
             catChip.Children.Add(activeList.Id == "default"
-                ? Icons.Create(LucideIconKind.Inbox, 12, Paint("AccentInk"))
+                ? Icons.Create(AppIconKind.Inbox, 12, Paint("AccentInk"))
                 : new Ellipse
                 {
                     Width = 6.5, Height = 6.5, Fill = Paint(CategoryColorKey(activeList.Id)),
@@ -394,7 +393,7 @@ public partial class MainView
             catText.MaxWidth = 112;
             catText.TextTrimming = TextTrimming.CharacterEllipsis;
             catChip.Children.Add(catText);
-            catChip.Children.Add(Icons.Create(LucideIconKind.X, 11, Paint("InkMuted")));
+            catChip.Children.Add(Icons.Create(AppIconKind.X, 11, Paint("InkMuted")));
             var catBtn = Pill(catChip, active: true, () => SelectSmartViewAndScroll(SmartView.All), "DrawerPillActiveCategory");
             ToolTip.SetTip(catBtn, $"当前分类：{activeList.Title}（点击返回全部待办）");
             DrawerViewPills.Children.Add(catBtn);
@@ -403,9 +402,9 @@ public partial class MainView
         else if (vm.ActiveSmartView == SmartView.Archived)
         {
             var archChip = Row(5);
-            archChip.Children.Add(Icons.Create(LucideIconKind.Archive, 12, Paint("InkPrimary")));
+            archChip.Children.Add(Icons.Create(AppIconKind.Archive, 12, Paint("InkPrimary")));
             archChip.Children.Add(Label($"已归档 {vm.ArchivedCount}", "InkPrimary", 12));
-            archChip.Children.Add(Icons.Create(LucideIconKind.X, 11, Paint("InkMuted")));
+            archChip.Children.Add(Icons.Create(AppIconKind.X, 11, Paint("InkMuted")));
             var archBtn = Pill(archChip, active: true, () => SelectSmartViewAndScroll(SmartView.All), "DrawerPillArchived");
             ToolTip.SetTip(archBtn, "当前查看已归档（点击返回全部待办）");
             DrawerViewPills.Children.Add(archBtn);
@@ -455,7 +454,7 @@ public partial class MainView
     private void RenderToolbar()
     {
         Pin.Classes.Set("selected", drawer.State == DrawerState.Pinned);
-        PinIcon.Kind = drawer.State == DrawerState.Pinned ? LucideIconKind.PinOff : LucideIconKind.Pin;
+        PinIcon.Kind = drawer.State == DrawerState.Pinned ? AppIconKind.PinOff : AppIconKind.Pin;
         ToolTip.SetTip(Pin, drawer.State == DrawerState.Pinned ? "取消锁定" : "锁定抽屉");
 
         ToolTip.SetTip(Sort, "排序 · " + SortNames[(int)vm.Query.Sort]);
@@ -543,7 +542,7 @@ public partial class MainView
                 var count = vm.ListOpenCount(id);
                 var grid = new Grid { ColumnDefinitions = new("Auto,*,Auto") };
                 Control icon = id == "default"
-                    ? Icons.Create(LucideIconKind.Inbox, 14.5, active ? Paint("AccentInk") : Paint("InkSecondary"))
+                    ? Icons.Create(AppIconKind.Inbox, 14.5, active ? Paint("AccentInk") : Paint("InkSecondary"))
                     : new Ellipse { Width = 7, Height = 7, Fill = Paint(CategoryColorKey(id)), VerticalAlignment = VerticalAlignment.Center };
                 icon.Margin = id == "default" ? new Thickness(0, 0, 8, 0) : new Thickness(4, 0, 10, 0);
                 grid.Children.Add(icon);
@@ -599,7 +598,7 @@ public partial class MainView
         if (otherFilters)
         {
             var resetContent = Row(5);
-            resetContent.Children.Add(Icons.Create(LucideIconKind.X, 13, Paint("AccentInk")));
+            resetContent.Children.Add(Icons.Create(AppIconKind.X, 13, Paint("AccentInk")));
             resetContent.Children.Add(Label("清除筛选", "AccentInk", 12));
             Reset.Content = resetContent;
         }
@@ -616,7 +615,7 @@ public partial class MainView
 
     private sealed record BotFocusTag(string BotName);
 
-    private static MenuItem MenuOption(string label, Action action, LucideIconKind? icon = null, IBrush? iconBrush = null)
+    private static MenuItem MenuOption(string label, Action action, AppIconKind? icon = null, IBrush? iconBrush = null)
     {
         var item = new MenuItem { Header = label };
         if (icon is { } kind) item.Icon = Icons.Create(kind, 14, iconBrush);
@@ -647,7 +646,7 @@ public partial class MainView
         var message = Label(description, "InkSecondary", 13);
         message.TextWrapping = TextWrapping.Wrap;
         message.LineHeight = 21;
-        ShowDialog(title, LucideIconKind.Trash, message, "确认", confirm);
+        ShowDialog(title, AppIconKind.Trash, message, "确认", confirm);
     }
 
     private void RenderEmptyState()
@@ -658,7 +657,7 @@ public partial class MainView
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 48)
         };
-        empty.Children.Add(Icons.Create(LucideIconKind.Inbox, 30, Paint("InkMuted"), 1.5));
+        empty.Children.Add(Icons.Create(AppIconKind.Inbox, 30, Paint("InkMuted"), 1.5));
         empty.Children.Add(Label("当前视图暂无待办", "InkMuted", 13));
         Cards.Children.Add(empty);
     }
@@ -686,7 +685,7 @@ public partial class MainView
 
         var headerRow = Row(6);
         headerRow.Children.Add(Icons.Create(
-            vm.CompletedVisible ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight,
+            vm.CompletedVisible ? AppIconKind.ChevronDown : AppIconKind.ChevronRight,
             13, Paint("InkMuted")));
         headerRow.Children.Add(Label(completedHeading, "InkMuted", 12));
 
@@ -828,7 +827,7 @@ public partial class MainView
             CloseDialog();
         }, "ghost");
 
-        ShowDialog("筛选待办", LucideIconKind.ListFilter, form, "应用", async () =>
+        ShowDialog("筛选待办", AppIconKind.ListFilter, form, "应用", async () =>
         {
             var range = (DoneRange)completed.SelectedIndex;
             DateOnly? from = range == DoneRange.Custom ? fromField.ResolveDate() : null;
@@ -865,7 +864,7 @@ public partial class MainView
     {
         var archived = new CheckBox { Content = "含归档", IsChecked = vm.Settings.IncludeArchived, FontSize = 12 };
         archived.Click += async (_, _) => await Run(() => vm.SaveSettingsAsync(vm.Settings with { IncludeArchived = archived.IsChecked == true }));
-        var clearRange = IconActionButton(LucideIconKind.X, () => vm.Query = vm.Query with { Completed = DoneRange.Any }, 13, tip: "关闭完成时间筛选");
+        var clearRange = IconActionButton(AppIconKind.X, () => vm.Query = vm.Query with { Completed = DoneRange.Any }, 13, tip: "关闭完成时间筛选");
         clearRange.Width = 24;
         clearRange.Height = 24;
         var right = Row(6);

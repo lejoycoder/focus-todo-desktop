@@ -1,14 +1,13 @@
 using Avalonia.Layout;
 using Avalonia.Media;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
 internal static class Icons
 {
-    public static LucideIcon Create(LucideIconKind kind, double size = 16, IBrush? foreground = null, double stroke = 1.75)
+    public static AppIcon Create(AppIconKind kind, double size = 16, IBrush? foreground = null, double stroke = 1.75)
     {
-        var icon = new LucideIcon
+        var icon = new AppIcon
         {
             Kind = kind,
             Size = size,

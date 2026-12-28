@@ -5,7 +5,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using FocusTodo.Core;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -22,7 +21,7 @@ public partial class MainView
         };
         ShowDialog(
             list == null ? "新建分类" : "重命名分类",
-            LucideIconKind.FolderPlus,
+            AppIconKind.FolderPlus,
             LabeledField("分类名称", name),
             "保存",
             () =>
@@ -50,14 +49,14 @@ public partial class MainView
             left.Children.Add(title);
 
             var right = Row(4);
-            var rename = IconActionButton(LucideIconKind.Pencil, () => ListEditor(current), 14, tip: "重命名");
+            var rename = IconActionButton(AppIconKind.Pencil, () => ListEditor(current), 14, tip: "重命名");
             rename.Width = 28;
             rename.Height = 28;
             right.Children.Add(rename);
 
             if (current.Id != "default")
             {
-                var del = IconActionButton(LucideIconKind.Trash, () => Confirm("删除分类",
+                var del = IconActionButton(AppIconKind.Trash, () => Confirm("删除分类",
                     $"删除「{current.Title}」并将所属待办移回默认分类？",
                     () => vm.DeleteListAsync(current.Id)), 14, tip: "删除分类", foreground: Paint("RedInk"));
                 del.Width = 28;
@@ -83,7 +82,7 @@ public partial class MainView
         }
 
         var addBtnContent = Row(6);
-        addBtnContent.Children.Add(Icons.Create(LucideIconKind.Plus, 15));
+        addBtnContent.Children.Add(Icons.Create(AppIconKind.Plus, 15));
         addBtnContent.Children.Add(Label("新建分类", "InkPrimary", 13));
         var addCat = new Button
         {
@@ -95,7 +94,7 @@ public partial class MainView
 
         var currentList = vm.Store.Lists.Single(l => l.Id == vm.CurrentList);
         var transferRow = new WrapPanel { Orientation = Orientation.Horizontal };
-        Button TransferBtn(string text, LucideIconKind kind, string? ext)
+        Button TransferBtn(string text, AppIconKind kind, string? ext)
         {
             var c = Row(6);
             c.Children.Add(Icons.Create(kind, 14, Paint("InkSecondary")));
@@ -104,9 +103,9 @@ public partial class MainView
             b.Click += (_, _) => { CloseDialog(); _ = Run(() => TransferAsync(ext)); };
             return b;
         }
-        transferRow.Children.Add(TransferBtn("导入清单", LucideIconKind.Upload, null));
-        transferRow.Children.Add(TransferBtn("备份全部 JSON", LucideIconKind.Download, "json"));
-        transferRow.Children.Add(TransferBtn($"导出 {currentList.Title} Markdown", LucideIconKind.Download, "md"));
+        transferRow.Children.Add(TransferBtn("导入清单", AppIconKind.Upload, null));
+        transferRow.Children.Add(TransferBtn("备份全部 JSON", AppIconKind.Download, "json"));
+        transferRow.Children.Add(TransferBtn($"导出 {currentList.Title} Markdown", AppIconKind.Download, "md"));
 
         var content = new StackPanel
         {
@@ -122,7 +121,7 @@ public partial class MainView
 
         ShowDialog(
             "管理分类",
-            LucideIconKind.Folders,
+            AppIconKind.Folders,
             content,
             "完成",
             () => Task.CompletedTask,

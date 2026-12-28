@@ -34,6 +34,9 @@ try {
     $staleLinuxDir = Join-Path $publishDir 'runtimes\linux-x64\native'
     New-Item -ItemType Directory -Path $staleLinuxDir -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $staleLinuxDir 'stale.so') -Value 'stale'
+    foreach ($staleDll in 'Lucide.Avalonia.dll', 'Ursa.dll', 'Ursa.Themes.Semi.dll', 'Irihi.Avalonia.Shared.Contracts.dll') {
+        Set-Content -LiteralPath (Join-Path $publishDir $staleDll) -Value 'stale'
+    }
     & (Join-Path $PSScriptRoot 'publish.ps1') -OutputDir $publishDir
     if (Test-Path -LiteralPath (Join-Path $publishDir 'runtimes\linux-x64')) {
         throw 'Expected stale non-win-x64 runtime directory to be removed during publish.'
@@ -69,14 +72,26 @@ try {
             [IO.Directory]::Delete($runtimesJunction, $false)
         }
     }
-    foreach ($artifact in 'FocusTodo.Desktop.exe','focus-todo.exe','FocusTodo.Core.dll','FocusTodo.Desktop.runtimeconfig.json') {
+    foreach ($artifact in 'FocusTodo.Desktop.exe','focus-todo.exe','FocusTodo.Core.dll','FocusTodo.Desktop.runtimeconfig.json','THIRD-PARTY-NOTICES.txt') {
         $item = Get-Item -LiteralPath (Join-Path $publishDir $artifact)
         if ($item.Length -eq 0) { throw "Empty published artifact $artifact" }
+    }
+    $noticesText = Get-Content -LiteralPath (Join-Path $publishDir 'THIRD-PARTY-NOTICES.txt') -Raw
+    foreach ($requiredNotice in 'Lucide Icons and Contributors', 'Cole Bemis', 'Copyright (c) 2024 Compunet', 'ISC License', 'MIT License') {
+        if ($noticesText.IndexOf($requiredNotice, [StringComparison]::Ordinal) -lt 0) {
+            throw "Published THIRD-PARTY-NOTICES.txt missing expected notice text: $requiredNotice"
+        }
     }
     $coreCopies = @(Get-ChildItem -LiteralPath $publishDir -Recurse -Filter 'FocusTodo.Core.dll')
     if ($coreCopies.Count -ne 1) { throw "Expected single shared FocusTodo.Core.dll, found $($coreCopies.Count)." }
     $nonWinNative = @(Get-ChildItem -LiteralPath $publishDir -Recurse -File | Where-Object { $_.Extension -in '.so', '.dylib' })
     if ($nonWinNative.Count -ne 0) { throw "Unexpected non-Windows native libraries in publish output: $($nonWinNative.Name -join ', ')" }
+    $removedUiDeps = @(Get-ChildItem -LiteralPath $publishDir -Recurse -File | Where-Object {
+        $_.Name -like 'Lucide.Avalonia*.dll' -or
+        $_.Name -like '*Ursa*.dll' -or
+        $_.Name -eq 'Irihi.Avalonia.Shared.Contracts.dll'
+    })
+    if ($removedUiDeps.Count -ne 0) { throw "Unexpected removed UI dependencies in publish output: $($removedUiDeps.Name -join ', ')" }
     $publishRuntimes = Join-Path $publishDir 'runtimes'
     if (Test-Path -LiteralPath $publishRuntimes) {
         $otherRids = @(Get-ChildItem -LiteralPath $publishRuntimes -Directory | Where-Object { $_.Name -ne 'win-x64' })
