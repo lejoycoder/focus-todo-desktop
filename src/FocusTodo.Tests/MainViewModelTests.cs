@@ -298,4 +298,50 @@ public class MainViewModelTests : IDisposable
         Assert.Null(vm.Query.Bot);
         Assert.Equal("全部待办", vm.CurrentViewTitle);
     }
+
+    [Fact]
+    public async Task BotFocusAndSidebarCountUnifyBotBotItemAndBotChatLinks()
+    {
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("b1", "直接绑 Bot", 1) { Bot = new("Sam") });
+        await vm.AddAsync(new Todo("b2", "仅绑事项", 2) { BotItem = new("Sam", 42) { Status = "in_progress" } });
+        await vm.AddAsync(new Todo("b3", "仅绑对话", 3) { BotChat = new("Sam", 10) { ChatId = "c1", Title = "讨论" } });
+        await vm.AddAsync(new Todo("b4", "已完成仅绑对话", 4)
+        {
+            BotChat = new("Sam", 11) { ChatId = "c2", Title = "历史" },
+            Done = true,
+            DoneAt = clock.GetUtcNow().ToUnixTimeMilliseconds()
+        });
+        await vm.AddAsync(new Todo("plain", "普通待办", 5));
+
+        var sam = Assert.Single(vm.ActiveBots);
+        Assert.Equal(new BotFocusSummary("Sam", 3), sam);
+        Assert.Equal(3, vm.BoundBotCount);
+
+        vm.ToggleBotFocus("Sam");
+        Assert.Equal(["b1", "b2", "b3"], vm.Open.Select(t => t.Id).ToArray());
+        Assert.Equal(["b4"], vm.Completed.Select(t => t.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task QuickAddExplicitNoBotDoesNotFallBackToFocusedBot()
+    {
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("x1", "已有任务", 1) { Bot = new("小星") });
+
+        vm.ToggleBotFocus("小星");
+        Assert.Equal("小星", vm.Query.Bot);
+        Assert.Equal("小星", vm.QuickAddBot);
+
+        // Explicitly choose "不绑 Bot" while keeping Bot focus active
+        vm.QuickAddBot = null;
+        vm.Query = vm.Query with { Search = "过滤词" };
+        Assert.Null(vm.QuickAddBot);
+
+        vm.QuickAddDraft = "不绑任何 Bot 的待办";
+        Assert.True(await vm.SubmitQuickAddAsync());
+
+        var created = vm.Store.Todos.Single(t => t.Text == "不绑任何 Bot 的待办");
+        Assert.Null(created.Bot);
+    }
 }

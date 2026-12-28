@@ -21,14 +21,21 @@ public partial class MainView
     private static readonly string[] BotDotColors =
         ["#A78BFA", "#38BDF8", "#34D399", "#F59E0B", "#F472B6", "#60A5FA"];
 
+    private IReadOnlyList<BotFocusSummary> activeBotsCache = [];
+    private readonly Dictionary<string, IBrush> botBrushCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private IReadOnlyList<BotFocusSummary> RefreshActiveBotsCache()
+    {
+        activeBotsCache = vm.ActiveBots;
+        botBrushCache.Clear();
+        for (int i = 0; i < activeBotsCache.Count; i++)
+            botBrushCache[activeBotsCache[i].Name] = Brush.Parse(BotDotColors[i % BotDotColors.Length]);
+        return activeBotsCache;
+    }
+
     private IBrush BotDotBrush(string botName)
     {
-        var bots = vm.ActiveBots;
-        for (int i = 0; i < bots.Count; i++)
-        {
-            if (string.Equals(bots[i].Name, botName, StringComparison.OrdinalIgnoreCase))
-                return Brush.Parse(BotDotColors[i % BotDotColors.Length]);
-        }
+        if (botBrushCache.TryGetValue(botName, out var cached)) return cached;
         int hash = Math.Abs(StringComparer.OrdinalIgnoreCase.GetHashCode(botName));
         return Brush.Parse(BotDotColors[hash % BotDotColors.Length]);
     }
@@ -168,7 +175,7 @@ public partial class MainView
             vm.QuickAddBot == null ? LucideIconKind.Check : null,
             vm.QuickAddBot == null ? Paint("AccentInk") : null);
 
-        var knownBots = vm.ActiveBots.Select(b => b.Name).ToList();
+        var knownBots = RefreshActiveBotsCache().Select(b => b.Name).ToList();
         if (vm.QuickAddBot is { Length: > 0 } current &&
             !knownBots.Contains(current, StringComparer.OrdinalIgnoreCase))
             knownBots.Add(current);
@@ -253,6 +260,43 @@ public partial class MainView
             return btn;
         }
 
+        if (vm.Query.List is { } activeListId &&
+            vm.Store.Lists.FirstOrDefault(l => l.Id == activeListId) is { } activeList)
+        {
+            var catChip = Row(5);
+            catChip.Children.Add(activeList.Id == "default"
+                ? Icons.Create(LucideIconKind.Inbox, 12, Paint("AccentInk"))
+                : new Ellipse
+                {
+                    Width = 6.5, Height = 6.5, Fill = Paint(CategoryColorKey(activeList.Id)),
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+            var catText = Label($"{activeList.Title} {vm.ListOpenCount(activeList.Id)}", "InkPrimary", 12);
+            catText.MaxWidth = 112;
+            catText.TextTrimming = TextTrimming.CharacterEllipsis;
+            catChip.Children.Add(catText);
+            catChip.Children.Add(Icons.Create(LucideIconKind.X, 11, Paint("InkMuted")));
+            var catBtn = Pill(catChip, active: true, () => SelectSmartViewAndScroll(SmartView.All), "DrawerPillActiveCategory");
+            ToolTip.SetTip(catBtn, $"当前分类：{activeList.Title}（点击返回全部待办）");
+            DrawerViewPills.Children.Add(catBtn);
+            ToolTip.SetTip(DrawerViewSelector, $"当前分类：{activeList.Title} · 切换视图与分类");
+        }
+        else if (vm.ActiveSmartView == SmartView.Archived)
+        {
+            var archChip = Row(5);
+            archChip.Children.Add(Icons.Create(LucideIconKind.Archive, 12, Paint("InkPrimary")));
+            archChip.Children.Add(Label($"已归档 {vm.ArchivedCount}", "InkPrimary", 12));
+            archChip.Children.Add(Icons.Create(LucideIconKind.X, 11, Paint("InkMuted")));
+            var archBtn = Pill(archChip, active: true, () => SelectSmartViewAndScroll(SmartView.All), "DrawerPillArchived");
+            ToolTip.SetTip(archBtn, "当前查看已归档（点击返回全部待办）");
+            DrawerViewPills.Children.Add(archBtn);
+            ToolTip.SetTip(DrawerViewSelector, "当前视图：已归档 · 切换视图与分类");
+        }
+        else
+        {
+            ToolTip.SetTip(DrawerViewSelector, "全部视图与分类");
+        }
+
         bool inAll = vm.Query.List == null && vm.ActiveSmartView == SmartView.All && vm.Query.Bot == null;
         DrawerViewPills.Children.Add(Pill(Label($"全部 {vm.AllOpenCount}", inAll ? "InkPrimary" : "InkSecondary", 12),
             inAll, () => SelectSmartViewAndScroll(SmartView.All), "DrawerPillAll"));
@@ -274,7 +318,7 @@ public partial class MainView
             vm.ActiveSmartView == SmartView.TodayDone ? "InkPrimary" : "InkSecondary", 12),
             vm.ActiveSmartView == SmartView.TodayDone, () => SelectSmartViewAndScroll(SmartView.TodayDone), "DrawerPillToday"));
 
-        foreach (var bot in vm.ActiveBots)
+        foreach (var bot in activeBotsCache)
         {
             var botName = bot.Name;
             bool botActive = string.Equals(vm.Query.Bot, botName, StringComparison.OrdinalIgnoreCase);
@@ -318,7 +362,7 @@ public partial class MainView
         RenderNavigationCounts();
 
         // Sidebar Bot Focus section
-        var activeBots = vm.ActiveBots;
+        var activeBots = activeBotsCache;
         BotFocusSection.IsVisible = activeBots.Count > 0;
         BotFocusPanel.Children.Clear();
         foreach (var bot in activeBots)
@@ -511,11 +555,21 @@ public partial class MainView
         }
         if (allCompleted.Count == 0) return;
 
+        bool scopeRestricted = vm.Query.Completed == DoneRange.Any &&
+            vm.CompletedScope != CompletedTimeScope.All &&
+            visibleItems.Count < allCompleted.Count;
+        var scopeName = vm.CompletedScope == CompletedTimeScope.Today ? "今天" : "近 7 天";
+        var completedHeading = scopeRestricted && (visibleItems.Count == 0 || !string.IsNullOrWhiteSpace(vm.Query.Search))
+            ? visibleItems.Count == 0
+                ? $"已完成 0（当前筛选：{scopeName}）"
+                : $"已完成 {visibleItems.Count}（当前筛选：{scopeName}，共 {allCompleted.Count} 条）"
+            : $"已完成 {visibleItems.Count}";
+
         var headerRow = Row(6);
         headerRow.Children.Add(Icons.Create(
             vm.CompletedVisible ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight,
             13, Paint("InkMuted")));
-        headerRow.Children.Add(Label($"已完成 {visibleItems.Count}", "InkMuted", 12));
+        headerRow.Children.Add(Label(completedHeading, "InkMuted", 12));
 
         var header = new Button
         {
@@ -573,6 +627,18 @@ public partial class MainView
 
         if (vm.CompletedVisible)
         {
+            if (visibleItems.Count == 0 && scopeRestricted)
+            {
+                var hintRow = Row(6);
+                hintRow.Margin = new Thickness(4, 6, 4, 8);
+                hintRow.Children.Add(Label($"当前仅显示「{scopeName}」已完成项，另有 {allCompleted.Count} 条更早完成项", "InkMuted", 12));
+                var showAllBtn = ActionButton("查看全部", () => vm.CompletedScope = CompletedTimeScope.All, "ghost");
+                showAllBtn.Name = "ShowAllCompletedScope";
+                showAllBtn.FontSize = 12;
+                showAllBtn.Padding = new Thickness(6, 2);
+                hintRow.Children.Add(showAllBtn);
+                Cards.Children.Add(hintRow);
+            }
             for (int i = 0; i < visibleItems.Count; i++)
                 AddHairlineRow(Card(visibleItems[i]), i > 0);
         }
@@ -584,7 +650,7 @@ public partial class MainView
     private void Filters()
     {
         var q = vm.Query;
-        var names = vm.Store.Todos.Select(t => t.Bot?.Name).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var names = vm.Store.Todos.Select(TodoQuery.ResolvedBotName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var bots = Choice(["全部 Bot", "未绑定", .. names], q.Unbound ? 1 : q.Bot == null ? 0 : Array.IndexOf(names, q.Bot) + 2);
         var priority = Choice(["全部优先级", .. PriorityLabels], Array.IndexOf(Priorities, q.Priority) + 1);
         var due = Choice(["全部到期日", "已过期", "今天到期", "七天内到期", "无到期日"], (int)q.Due);
@@ -651,7 +717,6 @@ public partial class MainView
             if (includeArchived.IsChecked == true != vm.Settings.IncludeArchived)
                 await vm.SaveSettingsAsync(vm.Settings with { IncludeArchived = includeArchived.IsChecked == true });
             var selectedBot = bots.SelectedIndex >= 2 ? names[bots.SelectedIndex - 2] : null;
-            vm.QuickAddBot = selectedBot;
             vm.Query = q with
             {
                 Bot = selectedBot,

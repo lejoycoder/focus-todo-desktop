@@ -253,6 +253,7 @@ public partial class MainView : UserControl
         DrawerThemeButton.Content = Icons.Create(themeKind, 14.5);
         ToolTip.SetTip(DrawerThemeButton, themeTip);
 
+        RefreshActiveBotsCache();
         RenderLayoutMode();
         RenderToolbar();
         RenderOrcaStatus();

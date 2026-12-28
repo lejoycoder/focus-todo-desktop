@@ -14,6 +14,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     private readonly SemaphoreSlim writes = new(1);
     private long Now => clock.GetUtcNow().ToUnixTimeMilliseconds();
     private DateOnly Today => DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime);
+    private DateOnly lastObservedDate = DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime);
     public DateOnly TodayDate => Today;
 
     [ObservableProperty] private TodoQuery query = new();
@@ -24,28 +25,21 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     [ObservableProperty] private string? quickAddBot;
     public FocusTodoStore Store { get; private set; } = new();
 
-    private bool IsCompletedWithin(Todo todo, DoneRange range)
+    internal FocusTodoStore SwapMemoryStoreForPreview(FocusTodoStore preview)
     {
-        if (range == DoneRange.Any) return true;
-        if (!todo.Done || todo.DoneAt is not long ms) return false;
-        if (ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
-            ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()) return false;
-        var date = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime);
-        return range switch
-        {
-            DoneRange.Today => date == Today,
-            DoneRange.Yesterday => date == Today.AddDays(-1),
-            DoneRange.LastSevenDays => date >= Today.AddDays(-6) && date <= Today,
-            _ => true
-        };
+        var previous = Store;
+        Store = preview;
+        OnPropertyChanged(nameof(Store));
+        OnPropertyChanged(nameof(NeedsCount));
+        return previous;
     }
+
+    private bool IsCompletedWithin(Todo todo, DoneRange range) =>
+        TodoQuery.MatchesCompletedRange(todo, range, Today);
 
     public string? FormatDoneTime(long? doneAt)
     {
-        if (doneAt is not long ms) return null;
-        if (ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
-            ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()) return null;
-        var local = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+        if (!TodoQuery.TryToLocalDateTime(doneAt, out var local)) return null;
         var date = DateOnly.FromDateTime(local);
         if (date == Today) return $"今天 {local:HH:mm}";
         if (date == Today.AddDays(-1)) return "昨天";
@@ -63,7 +57,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
                 SmartView.Archived => Store.Todos.Where(t => t.ArchivedAt != null),
                 SmartView.NeedsYou => Store.Todos.Where(t => !t.Done && t.ArchivedAt == null && t.BotItem?.Status == "needs_you"),
                 SmartView.TodayDone => Store.Todos.Where(t => t.Done && t.ArchivedAt == null && IsCompletedWithin(t, DoneRange.Today)),
-                SmartView.BoundBot => Store.Todos.Where(t => t.Bot != null || t.BotChat != null || t.BotItem != null),
+                SmartView.BoundBot => Store.Todos.Where(t => TodoQuery.ResolvedBotName(t) != null),
                 _ => ArchivedOnly ? Store.Todos.Where(t => t.ArchivedAt != null) : Store.Todos
             };
             return (Query with
@@ -88,6 +82,12 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     public bool CompletedVisible => ShowCompleted || ArchivedOnly || ActiveSmartView is SmartView.Archived or SmartView.TodayDone ||
         Query.Completed != DoneRange.Any || (!string.IsNullOrWhiteSpace(Query.Search) && Completed.Any());
+
+    partial void OnQueryChanged(TodoQuery? oldValue, TodoQuery newValue)
+    {
+        if (!string.Equals(oldValue?.Bot, newValue.Bot, StringComparison.OrdinalIgnoreCase))
+            QuickAddBot = string.IsNullOrWhiteSpace(newValue.Bot) ? null : newValue.Bot.Trim();
+    }
 
     partial void OnArchivedOnlyChanged(bool value)
     {
@@ -150,7 +150,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     public int AllOpenCount => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null);
     public int TodayDoneCount => Store.Todos.Count(t => t.Done && t.ArchivedAt == null && IsCompletedWithin(t, DoneRange.Today));
     public int BoundBotCount => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
-        (t.Bot != null || t.BotChat != null || t.BotItem != null));
+        TodoQuery.ResolvedBotName(t) != null);
     public int ArchivedCount => Store.Todos.Count(t => t.ArchivedAt != null);
     public int ListOpenCount(string listId) => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
         (t.List ?? "default") == listId);
@@ -165,8 +165,8 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
             {
                 index++;
                 if (todo.ArchivedAt != null) continue;
-                var name = todo.Bot?.Name?.Trim();
-                if (string.IsNullOrEmpty(name)) continue;
+                var name = TodoQuery.ResolvedBotName(todo);
+                if (name == null) continue;
                 if (!counts.TryGetValue(name, out var entry))
                     entry = (name, 0, index);
                 if (!todo.Done) entry.Open++;
@@ -192,9 +192,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         try
         {
             var list = Query.List;
-            var botName = !string.IsNullOrWhiteSpace(QuickAddBot) ? QuickAddBot.Trim()
-                : !string.IsNullOrWhiteSpace(Query.Bot) ? Query.Bot.Trim()
-                : null;
+            var botName = string.IsNullOrWhiteSpace(QuickAddBot) ? null : QuickAddBot.Trim();
             await AddAsync(new Todo(NewId(), text, Now)
             {
                 List = list,
@@ -212,6 +210,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     {
         var previous = Store;
         Store = store;
+        lastObservedDate = Today;
         if (Reminder != null && Settings.DueReminders)
         {
             var waiting = previous.Todos.Where(t => t.BotItem?.Status == "needs_you").Select(t => t.Id).ToHashSet();

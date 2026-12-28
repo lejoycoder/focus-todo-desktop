@@ -37,7 +37,7 @@ public partial class MainView
     private static string CleanTitle(string line) =>
         Regex.Replace(line.Trim(), @"^#{1,6}\s+", "");
 
-    private static TextBlock Markdown(string line, bool first, bool done, bool drawerMode)
+    private static TextBlock Markdown(string line, bool first, bool done, bool drawerMode, bool strikethrough = true)
     {
         var heading = Regex.IsMatch(line, @"^#{1,6}\s");
         var size = first ? (drawerMode ? 13.5 : 14) : heading ? 13 : 12.5;
@@ -45,7 +45,7 @@ public partial class MainView
         text.TextWrapping = TextWrapping.Wrap;
         text.LineHeight = first ? (drawerMode ? 20 : 21) : 19.5;
         if (first || heading) text.FontWeight = FontWeight.Medium;
-        if (done) text.TextDecorations = TextDecorations.Strikethrough;
+        if (done && strikethrough) text.TextDecorations = TextDecorations.Strikethrough;
         line = Regex.Replace(Regex.Replace(line, @"^#{1,6}\s+", ""), @"^[-*+]\s+", "•  ");
         if (!line.Contains("**") && !line.Contains('`')) text.Text = line;
         else
@@ -111,7 +111,7 @@ public partial class MainView
                 if (string.IsNullOrWhiteSpace(line)) continue;
                 if (shownProse < maxProse)
                 {
-                    var tb = Markdown(line, first: false, done: item.Done, drawerMode: drawerMode);
+                    var tb = Markdown(line, first: false, done: item.Done, drawerMode: drawerMode, strikethrough: false);
                     if (!expanded)
                     {
                         tb.MaxLines = 2;
@@ -156,7 +156,8 @@ public partial class MainView
         bool initiallyExpandable,
         int totalSteps,
         int doneSteps,
-        int hiddenSubtasks)
+        int hiddenSubtasks,
+        string? collapsedLabel = null)
     {
         var triggerContent = Row(4);
         triggerContent.Children.Add(Icons.Create(
@@ -164,9 +165,9 @@ public partial class MainView
             12, Paint("InkMuted")));
         var triggerText = expanded
             ? "收起"
-            : hiddenSubtasks > 0
+            : collapsedLabel ?? (hiddenSubtasks > 0
                 ? $"展开其余 {hiddenSubtasks} 项"
-                : "展开全文";
+                : "展开全文");
         triggerContent.Children.Add(Label(triggerText, "InkMuted", 11.5));
 
         expand.Content = triggerContent;
@@ -311,7 +312,29 @@ public partial class MainView
             }
             topContent = titleBlock;
 
-            if (!item.Done || expanded)
+            if (item.Done && !expanded)
+            {
+                int totalSteps = 0, doneSteps = 0, proseCount = 0;
+                foreach (var raw in lines.Skip(1))
+                {
+                    if (string.IsNullOrWhiteSpace(raw)) continue;
+                    var match = MainViewModel.Step.Match(raw);
+                    if (match.Success)
+                    {
+                        totalSteps++;
+                        if (match.Groups[1].Value != " ") doneSteps++;
+                    }
+                    else proseCount++;
+                }
+                var label = totalSteps > 0 && proseCount > 0
+                    ? "展开正文与子任务"
+                    : totalSteps > 0 ? "展开子任务" : "展开正文";
+                var footerRow = BuildExpandFooter(item, expand, expanded: false, initiallyExpandable: true,
+                    totalSteps, doneSteps, hiddenSubtasks: 0, collapsedLabel: label);
+                footerRow.Margin = new Thickness(indent, 0, 0, 0);
+                standaloneFooter = footerRow;
+            }
+            else
             {
                 var body = BuildBodyLines(item, lines, 1, expanded, drawerMode,
                     out int totalSteps, out int doneSteps, out int hiddenSub, out int hiddenProse, out var proseBlocks);
@@ -429,11 +452,12 @@ public partial class MainView
         {
             var statusControl = BuildItemStatus(item, link);
             statusControl.Margin = new Thickness(indent - 4, 1, 0, 0);
+            if (item.Done) statusControl.Opacity = 0.82;
             rowStack.Children.Add(statusControl);
         }
-        else if (item.BotChat is { } chat && !item.Done)
+        else if (item.BotChat is { } chat)
         {
-            var chatBtn = BuildChatLink(item, chat.Title ?? chat.BotName, "在 Orca 中打开对话", true);
+            var chatBtn = BuildChatLink(item, chat.Title ?? chat.BotName, "在 Orca 中打开对话", true, muted: item.Done);
             chatBtn.Margin = new Thickness(indent - 4, 1, 0, 0);
             rowStack.Children.Add(chatBtn);
         }
@@ -441,7 +465,7 @@ public partial class MainView
         if (item.BotItem != null && item.BotChat is { } otherChat &&
             (otherChat.ChatId == null || otherChat.ChatId != item.BotItem.ChatId))
         {
-            var chatBtn = BuildChatLink(item, otherChat.Title ?? otherChat.BotName, "在 Orca 中打开对话", true);
+            var chatBtn = BuildChatLink(item, otherChat.Title ?? otherChat.BotName, "在 Orca 中打开对话", true, muted: item.Done);
             chatBtn.Margin = new Thickness(indent - 4, 0, 0, 0);
             rowStack.Children.Add(chatBtn);
         }
@@ -536,8 +560,8 @@ public partial class MainView
         }
 
         // Bot chip (clickable to open Orca when the todo has ONLY Bot without BotItem/BotChat)
-        var botName = item.Bot?.Name ?? item.BotItem?.BotName ?? item.BotChat?.BotName;
-        if (!string.IsNullOrWhiteSpace(botName))
+        var botName = TodoQuery.ResolvedBotName(item);
+        if (botName != null)
         {
             var chipRow = Row(5);
             chipRow.Children.Add(BotDot(botName, 6.5));
@@ -580,11 +604,11 @@ public partial class MainView
         return controls;
     }
 
-    private Button BuildChatLink(Todo item, string label, string tip, bool openChat)
+    private Button BuildChatLink(Todo item, string label, string tip, bool openChat, bool muted = false)
     {
         var content = Row(6);
         content.Children.Add(Icons.Create(LucideIconKind.MessageSquare, 12.5, Paint("InkMuted")));
-        var text = Label(label, "InkSecondary", 12);
+        var text = Label(label, muted ? "InkMuted" : "InkSecondary", 12);
         text.TextTrimming = TextTrimming.CharacterEllipsis;
         text.MaxLines = 1;
         text.MaxWidth = IsDrawerMode ? 240 : 480;
@@ -595,7 +619,8 @@ public partial class MainView
         {
             Content = content,
             Classes = { "orca-strip" },
-            HorizontalAlignment = HorizontalAlignment.Left
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Opacity = muted ? 0.85 : 1.0
         };
         ToolTip.SetTip(btn, tip);
         btn.Click += async (_, _) => await Run(async () => Notify(await Bridge.OpenAsync(item, openChat)));
@@ -669,6 +694,7 @@ public partial class MainView
             HorizontalAlignment = HorizontalAlignment.Left,
             HorizontalContentAlignment = HorizontalAlignment.Stretch
         };
+        if (needs) button.Classes.Add("needs-you-strip");
         button.Click += async (_, _) => await Run(async () =>
         {
             Notify(await Bridge.OpenAsync(item, false));
@@ -710,7 +736,7 @@ public partial class MainView
         if (options.Count > 0)
         {
             var optsStack = new StackPanel { Spacing = 4 };
-            foreach (var opt in options.Take(4))
+            foreach (var opt in options)
             {
                 bool rec = opt.Contains("推荐", StringComparison.Ordinal);
                 var displayOpt = rec
@@ -736,7 +762,16 @@ public partial class MainView
                     Child = rowChild
                 });
             }
-            panel.Children.Add(optsStack);
+            Control optionsHost = options.Count > 6
+                ? new ScrollViewer
+                {
+                    MaxHeight = 340,
+                    HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                    VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                    Content = optsStack
+                }
+                : optsStack;
+            panel.Children.Add(optionsHost);
         }
 
         panel.Children.Add(new Border

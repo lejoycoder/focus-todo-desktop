@@ -60,9 +60,14 @@ public sealed partial class MainViewModel
             }, Shutdown.Token), Shutdown.Token);
             await RefreshAsync();
         }
+        var today = Today;
+        if (today != lastObservedDate)
+        {
+            lastObservedDate = today;
+            OnPropertyChanged(nameof(TodayDate));
+        }
         if (Settings.DueReminders && Reminder != null)
         {
-            var today = DateOnly.FromDateTime(clock.GetLocalNow().DateTime);
             Alert("待办到期", Store.Todos.Where(t => !t.Done && t.ArchivedAt == null && t.Due is string due &&
                 DateOnly.TryParseExact(due, "yyyy-MM-dd", out var date) && date <= today && reminded.Add((t.Id, due))));
         }

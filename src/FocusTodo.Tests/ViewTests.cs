@@ -674,6 +674,89 @@ public class ViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task CaptureOnEmptyIsolatedStoreWritesAllTenContractPngsWithoutModifyingDisk()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.LoadAsync();
+        Assert.Empty(vm.Store.Todos);
+        Assert.False(File.Exists(paths.StoreFile));
+
+        var output = Path.Combine(paths.Directory, "empty-shots");
+        var report = Capture.RenderWithReport(vm, output, dialogs: true);
+
+        Assert.True(report.UsedMemoryPreview);
+        Assert.True(report.CardMenuItemCount >= 5);
+        Assert.Contains("Needs you", report.NeedsTooltipText);
+        Assert.Equal(Capture.ContractFiles.Count, report.Files.Count);
+        foreach (var name in Capture.ContractFiles)
+        {
+            var path = Path.Combine(output, name);
+            Assert.True(File.Exists(path), $"Missing expected capture file: {name}");
+            Assert.True(new FileInfo(path).Length > 0, $"Empty capture file: {name}");
+        }
+        var hashes = Capture.ContractFiles
+            .Select(name => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(output, name)))))
+            .ToList();
+        Assert.Equal(10, hashes.Distinct().Count());
+        Assert.False(File.Exists(paths.StoreFile));
+        Assert.False(File.Exists(paths.SettingsFile));
+        Assert.Empty(vm.Store.Todos);
+    }
+
+    [AvaloniaFact]
+    public async Task CaptureOnChatOnlyIsolatedStoreRendersNeedsYouTooltipAndPreservesDisk()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("chat-only", "仅绑对话待办", 1)
+        {
+            BotChat = new("Sam", 1) { ChatId = "c1", Title = "普通对话" }
+        });
+        var original = await File.ReadAllTextAsync(paths.StoreFile);
+        var output = Path.Combine(paths.Directory, "chat-only-shots");
+
+        var report = Capture.RenderWithReport(vm, output, dialogs: true);
+
+        Assert.True(report.UsedMemoryPreview);
+        Assert.True(report.CardMenuItemCount >= 5);
+        Assert.Contains("Needs you", report.NeedsTooltipText);
+        Assert.Contains("需你决策", report.NeedsTooltipText);
+        Assert.DoesNotContain("在 Orca 中打开对话", report.NeedsTooltipText);
+        foreach (var name in Capture.ContractFiles)
+        {
+            var path = Path.Combine(output, name);
+            Assert.True(File.Exists(path), $"Missing expected capture file: {name}");
+            Assert.True(new FileInfo(path).Length > 0, $"Empty capture file: {name}");
+        }
+        var hashes = Capture.ContractFiles
+            .Select(name => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(output, name)))))
+            .ToList();
+        Assert.Equal(10, hashes.Distinct().Count());
+        Assert.Equal(original, await File.ReadAllTextAsync(paths.StoreFile));
+        Assert.False(File.Exists(paths.SettingsFile));
+        Assert.Equal(["chat-only"], vm.Store.Todos.Select(t => t.Id).ToArray());
+    }
+
+    [Fact]
+    public void CaptureValidateOutputFailsClosedOnMissingOrEmptyContractFiles()
+    {
+        var dir = Path.Combine(paths.Directory, "validate-contract");
+        Directory.CreateDirectory(dir);
+        foreach (var name in Capture.ContractFiles.Take(9))
+            File.WriteAllBytes(Path.Combine(dir, name), [1, 2, 3]);
+
+        // Missing 10th file must throw
+        Assert.Throws<InvalidOperationException>(() => Capture.ValidateOutput(dir, Capture.ContractFiles));
+
+        // 0-byte 10th file must also throw
+        File.WriteAllBytes(Path.Combine(dir, Capture.ContractFiles[9]), []);
+        Assert.Throws<InvalidOperationException>(() => Capture.ValidateOutput(dir, Capture.ContractFiles));
+
+        // All 10 non-empty files pass
+        File.WriteAllBytes(Path.Combine(dir, Capture.ContractFiles[9]), [4, 5, 6]);
+        Capture.ValidateOutput(dir, Capture.ContractFiles);
+    }
+
+    [AvaloniaFact]
     public async Task DrawerKeepsUserWidthBelowDefaultAndReturnsToRightEdge()
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
@@ -1839,6 +1922,283 @@ public class ViewTests : IDisposable
             var created = vm.Store.Todos.Single(t => t.Text == "通过内联录入直接绑 Shirley");
             Assert.Equal("Shirley", created.Bot?.Name);
             Assert.Equal("", quickInput.Text);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task InlineQuickAddExplicitNoBotUnderFocusedBotSavesWithoutBot()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("seed", "已有小星任务", 1) { Bot = new("小星") });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var xiaoXingBtn = view.FindControl<StackPanel>("BotFocusPanel")!.GetVisualDescendants()
+                .OfType<TextBlock>().Single(t => t.Text == "小星").FindAncestorOfType<Button>()!;
+            Click(window, xiaoXingBtn);
+            window.UpdateLayout();
+            Assert.Equal("小星", vm.Query.Bot);
+            Assert.Equal("小星", vm.QuickAddBot);
+
+            var botBtn = view.FindControl<Button>("QuickAddBotButton")!;
+            Click(window, botBtn);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, botBtn.Flyout as MenuFlyout);
+            var noBotOption = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Single(m => Equals(m.Header, "不绑 Bot"));
+            Click(window, noBotOption);
+            window.UpdateLayout();
+            Assert.Null(vm.QuickAddBot);
+            Assert.Contains("不绑 Bot", botBtn.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "聚焦小星但明确不绑 Bot";
+            var added = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (vm.Store.Todos.Any(t => t.Text == "聚焦小星但明确不绑 Bot"))
+                    added.TrySetResult();
+            };
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await added.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+            var created = vm.Store.Todos.Single(t => t.Text == "聚焦小星但明确不绑 Bot");
+            Assert.Null(created.Bot);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task CompletedMultiLineTodoRetainsBodySubtaskExpansionAndOrcaChatLink()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        var vm = new MainViewModel(paths, clock);
+        var calls = new List<string>();
+        TaskCompletionSource<string>? nextCall = null;
+        var runner = new CallbackRunner(cmd =>
+        {
+            calls.Add(cmd);
+            nextCall?.TrySetResult(cmd);
+            return """{"ok":true,"result":{}}""";
+        });
+        vm.Connect(new(runner), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("done-rich",
+            "已完成的长待办\n这是需要回看的正文说明\n第二段验收细节\n- [x] 子任务一\n- [x] 子任务二\n- [ ] 子任务三", 1)
+        {
+            BotChat = new("Sam", 1) { ChatId = "chat:done-99", Title = "回看上线讨论" }
+        }.WithDone(true, clock.GetUtcNow().ToUnixTimeMilliseconds()));
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            async Task AssertCompletedCardExpandedAndLinkClickable(string areaName)
+            {
+                window.UpdateLayout();
+                Border DoneCard() => view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                    .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "done-rich");
+
+                var chatBtn = DoneCard().GetVisualDescendants().OfType<Button>()
+                    .Single(b => b.Classes.Contains("orca-strip") &&
+                                 b.GetVisualDescendants().OfType<TextBlock>().Any(tb => tb.Text == "回看上线讨论"));
+                nextCall = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Click(window, chatBtn);
+                var invoked = await nextCall.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                Assert.Equal("bot chats open chat:done-99 --bot Sam --focus --json", invoked);
+
+                var expandBtn = DoneCard().GetVisualDescendants().OfType<Button>()
+                    .Single(b => b.Name == "ExpandText");
+                Assert.True(expandBtn.IsVisible, $"{areaName}: ExpandText should be visible");
+
+                Click(window, expandBtn);
+                window.UpdateLayout();
+                var expandedCard = DoneCard();
+                var preview = expandedCard.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "Preview");
+                Assert.Null(preview.OpacityMask);
+                var subChecks = expandedCard.GetVisualDescendants().OfType<CheckBox>()
+                    .Where(c => c.Name != "Complete").ToList();
+                Assert.Equal(3, subChecks.Count);
+                var texts = expandedCard.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+                Assert.Contains("这是需要回看的正文说明", texts);
+                Assert.Contains("第二段验收细节", texts);
+                Assert.Contains("子任务一", texts);
+                Assert.Contains("子任务二", texts);
+                Assert.Contains("子任务三", texts);
+
+                // Collapse back cleanly
+                Click(window, expandedCard.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText"));
+                window.UpdateLayout();
+                Assert.DoesNotContain(DoneCard().GetVisualDescendants().OfType<CheckBox>(), c => c.Name != "Complete");
+            }
+
+            // 1. 「今天完成」视图
+            Click(window, view.FindControl<Button>("NavTodayDone")!);
+            await AssertCompletedCardExpandedAndLinkClickable("今天完成");
+
+            // 2. 「全部待办」底部「已完成」区
+            Click(window, view.FindControl<Button>("NavAll")!);
+            window.UpdateLayout();
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "CompletedHeader"));
+            await AssertCompletedCardExpandedAndLinkClickable("已完成区");
+        }
+        finally { window.Close(); }
+    }
+
+    sealed class CallbackRunner(Func<string, string> respond) : FocusTodo.Orca.IProcessRunner
+    {
+        public Task<string> RunAsync(System.Diagnostics.ProcessStartInfo info, CancellationToken token) =>
+            Task.FromResult(respond(string.Join(" ", info.ArgumentList)));
+    }
+
+    [AvaloniaFact]
+    public async Task NeedsYouTooltipShowsFiveOrMoreOptionsIncludingFifthRecommendation()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("five-opts", "拍板技术选型", 1)
+        {
+            BotItem = new("Shirley", 501)
+            {
+                Status = "needs_you",
+                Summary = "请从五个备选方案中确认最终实现",
+                Detail = "请从五个备选方案中确认最终实现：\n\nA 方案一：保守兼容\nB 方案二：轻量改造\nC 方案三：渐进迁移\nD 方案四：双轨并行\nE 方案五：一步到位（推荐）"
+            }
+        });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var statusBtn = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Button>().Single(b => b.Classes.Contains("orca-strip"));
+            var tip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(statusBtn));
+            var texts = tip.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+
+            Assert.Contains(texts, t => t?.Contains("A 方案一") == true);
+            Assert.Contains(texts, t => t?.Contains("B 方案二") == true);
+            Assert.Contains(texts, t => t?.Contains("C 方案三") == true);
+            Assert.Contains(texts, t => t?.Contains("D 方案四") == true);
+            Assert.Contains(texts, t => t?.Contains("E 方案五") == true);
+            Assert.Contains("推荐", texts);
+
+            // Verify option E's border actually carries the "推荐" badge
+            var optionEBorders = tip.GetLogicalDescendants().OfType<Border>()
+                .Where(b => b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("E 方案五") == true))
+                .ToList();
+            Assert.Contains(optionEBorders, b =>
+                b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "推荐"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task MidnightMaintenanceRefreshesTodayDoneCountAndView()
+    {
+        var beforeMidnight = new DateTimeOffset(new DateTime(2026, 12, 27, 23, 59, 30, DateTimeKind.Local));
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(beforeMidnight);
+        clock.SetLocalTimeZone(TimeZoneInfo.Local);
+
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("done-yesterday", "午夜前完成的任务", 1)
+            .WithDone(true, clock.GetUtcNow().ToUnixTimeMilliseconds()));
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Click(window, view.FindControl<Button>("NavTodayDone")!);
+            window.UpdateLayout();
+            Assert.Equal("1", view.FindControl<TextBlock>("TodayDoneCountText")!.Text);
+            Assert.Single(view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>(), b => b.Tag is Todo t && t.Id == "done-yesterday");
+
+            var queue = new Queue<Func<Task>>();
+            using var timer = vm.StartMaintenance(queue.Enqueue);
+            await queue.Dequeue()();
+            window.UpdateLayout();
+            Assert.Equal("1", view.FindControl<TextBlock>("TodayDoneCountText")!.Text);
+
+            // Advance 1 minute across local midnight (23:59:30 -> 00:00:30 next day) without any store write
+            clock.Advance(TimeSpan.FromMinutes(1));
+            Assert.Single(queue);
+            await queue.Dequeue()();
+            window.UpdateLayout();
+
+            Assert.Equal("0", view.FindControl<TextBlock>("TodayDoneCountText")!.Text);
+            Assert.DoesNotContain(view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>(), b => b.Tag is Todo t && t.Id == "done-yesterday");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task DrawerShowsSelectedCategoryPillAndCompletedScopeSearchShowsRangeHint()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("产品研发");
+        var devId = vm.CurrentList;
+        await vm.AddAsync(new Todo("open-dev", "研发未完成项", 1) { List = devId });
+        await vm.AddAsync(new Todo("done-3d", "三天前完成项", 2) { List = devId }
+            .WithDone(true, clock.GetUtcNow().AddDays(-3).ToUnixTimeMilliseconds()));
+        vm.SelectSmartView(SmartView.All);
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDrawer();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 380, Height = 760 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            vm.SelectList(devId);
+            window.UpdateLayout();
+
+            var pills = view.FindControl<StackPanel>("DrawerViewPills")!;
+            var categoryPill = pills.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Name == "DrawerPillActiveCategory");
+            Assert.Contains(categoryPill.GetVisualDescendants().OfType<TextBlock>(),
+                t => t.Text?.Contains("产品研发") == true);
+
+            // Clicking the active category pill clears back to All Todos
+            Click(window, categoryPill);
+            window.UpdateLayout();
+            Assert.Null(vm.Query.List);
+
+            // Search in All Todos while CompletedScope is restricted to Today
+            drawer.ShowDesktop();
+            window.Width = 1140;
+            window.Height = 740;
+            vm.CompletedScope = CompletedTimeScope.Today;
+            vm.Query = vm.Query with { Search = "三天前完成项" };
+            window.UpdateLayout();
+
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            var labels = cards.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToList();
+            Assert.Contains(labels, text => text.Contains("当前筛选：今天"));
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<Border>(),
+                b => b.Tag is Todo t && t.Id == "done-3d");
+
+            // Clicking "全部" immediately reveals the matching completed todo
+            Click(window, cards.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DoneScopeAll"));
+            window.UpdateLayout();
+            Assert.Single(cards.GetVisualDescendants().OfType<Border>(), b => b.Tag is Todo t && t.Id == "done-3d");
         }
         finally { window.Close(); }
     }
