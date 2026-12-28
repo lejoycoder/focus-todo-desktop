@@ -331,7 +331,7 @@ public partial class MainView
         }
         else if (item.Bot is { } bot)
         {
-            var tip = bot.Server != null ? $"位于服务器 {bot.Server}" : "在 Orca 中打开 Bot";
+            var tip = bot.Server != null ? $"位于服务器 {bot.Server}" : "在 Orca 中打开 Bot 对话";
             var botBtn = BuildChatLink(item, bot.Name, tip, true);
             botBtn.Margin = new Thickness(indent, 1, 0, 0);
             cardStack.Children.Add(botBtn);

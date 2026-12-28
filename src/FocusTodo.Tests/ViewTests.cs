@@ -996,7 +996,10 @@ public class ViewTests : IDisposable
         public List<string> Calls { get; } = [];
         public Task<string> RunAsync(System.Diagnostics.ProcessStartInfo info, CancellationToken token)
         {
-            Calls.Add(string.Join(" ", info.ArgumentList));
+            var args = info.ArgumentList.ToArray();
+            Calls.Add(string.Join(" ", args));
+            if (args is ["bot", "chats", "--bot", "LocalBot", "--json"])
+                return Task.FromResult("""{"ok":true,"result":{"chats":[{"id":"chat:local-home","title":"Home","lastActivityAt":100,"home":true}]}}""");
             return Task.FromResult("""{"ok":true,"result":{}}""");
         }
     }
@@ -1038,13 +1041,15 @@ public class ViewTests : IDisposable
 
             Click(window, FindBotLink("LocalBot"));
             await WaitToastAsync("LocalBot");
-            Assert.Equal(["open --new-window --bot LocalBot --json"], runner.Calls);
+            Assert.Equal(["bot chats --bot LocalBot --json", "bot chats open chat:local-home --bot LocalBot --focus --json"], runner.Calls);
+            Assert.DoesNotContain(runner.Calls, c => c.Contains("--new-window"));
             Assert.Equal(1, focuses);
             Assert.Contains("LocalBot", toastText.Text);
+            Assert.DoesNotContain("新窗口", toastText.Text);
 
             Click(window, FindBotLink("RemoteBot"));
             await WaitToastAsync("lab-01");
-            Assert.Single(runner.Calls);
+            Assert.Equal(2, runner.Calls.Count);
             Assert.Equal(1, focuses);
             Assert.Contains("lab-01", toastText.Text);
         }
