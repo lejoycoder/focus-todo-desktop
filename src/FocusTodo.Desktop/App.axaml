@@ -81,7 +81,7 @@
           <SolidColorBrush x:Key="PurpleInk" Color="#A78BFA"/>
 
           <!-- Priority Semantic Tokens (Dark) -->
-          <SolidColorBrush x:Key="PriUrgentInk" Color="#F87171"/>
+          <SolidColorBrush x:Key="PriUrgentInk" Color="#FC8181"/>
           <SolidColorBrush x:Key="PriUrgentDot" Color="#EF4444"/>
           <SolidColorBrush x:Key="PriUrgentBg" Color="#24EF4444"/>
           <SolidColorBrush x:Key="PriUrgentBorder" Color="#55EF4444"/>
@@ -93,7 +93,7 @@
           <SolidColorBrush x:Key="PriMediumDot" Color="#F59E0B"/>
           <SolidColorBrush x:Key="PriMediumBg" Color="#20F59E0B"/>
           <SolidColorBrush x:Key="PriMediumBorder" Color="#4DF59E0B"/>
-          <SolidColorBrush x:Key="PriLowInk" Color="#60A5FA"/>
+          <SolidColorBrush x:Key="PriLowInk" Color="#75B2FA"/>
           <SolidColorBrush x:Key="PriLowDot" Color="#3B82F6"/>
           <SolidColorBrush x:Key="PriLowBg" Color="#203B82F6"/>
           <SolidColorBrush x:Key="PriLowBorder" Color="#4D3B82F6"/>
@@ -233,7 +233,7 @@
           <SolidColorBrush x:Key="PriUrgentDot" Color="#EF4444"/>
           <SolidColorBrush x:Key="PriUrgentBg" Color="#14DC2626"/>
           <SolidColorBrush x:Key="PriUrgentBorder" Color="#3DDC2626"/>
-          <SolidColorBrush x:Key="PriHighInk" Color="#C2410C"/>
+          <SolidColorBrush x:Key="PriHighInk" Color="#B43A09"/>
           <SolidColorBrush x:Key="PriHighDot" Color="#F97316"/>
           <SolidColorBrush x:Key="PriHighBg" Color="#14EA580C"/>
           <SolidColorBrush x:Key="PriHighBorder" Color="#3DEA580C"/>
@@ -341,7 +341,7 @@
       <Setter Property="MinWidth" Value="24"/>
       <Setter Property="MinHeight" Value="24"/>
       <Setter Property="Padding" Value="0"/>
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
@@ -369,7 +369,7 @@
       <Setter Property="MinWidth" Value="28"/>
       <Setter Property="MinHeight" Value="28"/>
       <Setter Property="Padding" Value="0"/>
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
@@ -387,7 +387,7 @@
       <Setter Property="MinWidth" Value="28"/>
       <Setter Property="MinHeight" Value="28"/>
       <Setter Property="Padding" Value="0"/>
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
@@ -405,7 +405,7 @@
       <Setter Property="Height" Value="32"/>
       <Setter Property="MinHeight" Value="32"/>
       <Setter Property="Padding" Value="9,0"/>
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderBrush" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="1"/>
@@ -438,7 +438,7 @@
       <Setter Property="Height" Value="34"/>
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Padding" Value="12,0"/>
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="Background" Value="{DynamicResource BgControl}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource InputBorder}"/>
       <Setter Property="BorderThickness" Value="1"/>
@@ -462,7 +462,7 @@
       <Setter Property="Height" Value="34"/>
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Padding" Value="15,0"/>
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="Background" Value="{DynamicResource BrandPrimary}"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Foreground" Value="White"/>
@@ -483,7 +483,7 @@
     <Style Selector="Button.ghost">
       <Setter Property="Padding" Value="6,4"/>
       <Setter Property="MinHeight" Value="24"/>
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
@@ -505,7 +505,7 @@
       <Setter Property="Height" Value="26"/>
       <Setter Property="MinHeight" Value="24"/>
       <Setter Property="Padding" Value="9,0,7,0"/>
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Background" Value="{DynamicResource BgControl}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
       <Setter Property="BorderThickness" Value="1"/>
@@ -552,7 +552,7 @@
       <Setter Property="Height" Value="34"/>
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Padding" Value="10,0"/>
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Background" Value="{DynamicResource BgControl}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource InputBorder}"/>
       <Setter Property="BorderThickness" Value="1"/>
@@ -597,7 +597,7 @@
       <Setter Property="Height" Value="26"/>
       <Setter Property="MinHeight" Value="26"/>
       <Setter Property="Padding" Value="8,0"/>
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
@@ -787,7 +787,7 @@
 
     <!-- Borderless Hairline Todo Row & Progressive Row Actions -->
     <Style Selector="Border.todorow">
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="Background" Value="Transparent"/>
       <Setter Property="BorderThickness" Value="0"/>
     </Style>
@@ -809,19 +809,19 @@
 
     <!-- Subtle Elevated Surface Cards (Filter Banner & Modals) -->
     <Style Selector="Border.card">
-      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusPopover}"/>
       <Setter Property="Background" Value="{DynamicResource BgCard}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
       <Setter Property="BorderThickness" Value="1"/>
     </Style>
     <Style Selector="Border.modal">
-      <Setter Property="CornerRadius" Value="12"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusModal}"/>
       <Setter Property="Background" Value="{DynamicResource BgModal}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource PopoverBorder}"/>
       <Setter Property="BorderThickness" Value="1"/>
     </Style>
     <Style Selector="Border.searchbox">
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="Background" Value="{DynamicResource BgControl}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
       <Setter Property="BorderThickness" Value="1"/>
@@ -848,12 +848,12 @@
 
     <!-- Unified Concentric Form Controls (8px Control Radius, 10px Popover + 4px Pad -> 6px Items) -->
     <Style Selector="TextBox:not(.inline)">
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="MinHeight" Value="34"/>
       <Setter Property="FontSize" Value="13"/>
     </Style>
     <Style Selector="ComboBox">
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="MinHeight" Value="34"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="FontSize" Value="13"/>
@@ -863,7 +863,7 @@
       <Setter Property="Padding" Value="6,0,0,0"/>
     </Style>
     <Style Selector="ComboBoxItem">
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Margin" Value="0,1"/>
       <Setter Property="Padding" Value="10,6"/>
       <Setter Property="Cursor" Value="Hand"/>
@@ -872,23 +872,23 @@
       <Setter Property="Padding" Value="6,5"/>
     </Style>
     <Style Selector="CalendarDatePicker">
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="MinHeight" Value="34"/>
       <Setter Property="FontSize" Value="13"/>
     </Style>
     <Style Selector="NumericUpDown">
-      <Setter Property="CornerRadius" Value="8"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusControl}"/>
       <Setter Property="MinHeight" Value="34"/>
       <Setter Property="FontSize" Value="13"/>
     </Style>
     <Style Selector="MenuFlyoutPresenter">
-      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusPopover}"/>
       <Setter Property="Padding" Value="4"/>
       <Setter Property="BorderBrush" Value="{DynamicResource PopoverBorder}"/>
       <Setter Property="BorderThickness" Value="1"/>
     </Style>
     <Style Selector="MenuItem">
-      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
       <Setter Property="Padding" Value="10,7"/>
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Margin" Value="0,1"/>
@@ -909,7 +909,7 @@
       <Setter Property="Foreground" Value="{DynamicResource ToolTipInk}"/>
       <Setter Property="BorderBrush" Value="{DynamicResource ToolTipBorder}"/>
       <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="10"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusPopover}"/>
       <Setter Property="Padding" Value="10,7"/>
       <Setter Property="FontSize" Value="12"/>
       <Setter Property="MaxWidth" Value="350"/>

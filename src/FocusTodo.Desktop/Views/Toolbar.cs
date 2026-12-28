@@ -16,7 +16,6 @@ namespace FocusTodo.Desktop.Views;
 public partial class MainView
 {
     private static readonly string[] SortNames = ["优先级", "手动", "到期", "最新", "最旧"];
-    private static readonly string[] Priorities = ["urgent", "high", "medium", "low", "none"];
 
     private sealed record PriorityOption(
         string? Value,
@@ -43,37 +42,34 @@ public partial class MainView
     {
         if (option.HollowDot)
         {
-            return new Ellipse
+            return BindResource(new Ellipse
             {
                 Width = size,
                 Height = size,
                 Fill = Brushes.Transparent,
-                Stroke = Paint(option.DotKey),
                 StrokeThickness = 1.5,
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center
-            };
+            }, Shape.StrokeProperty, option.DotKey);
         }
-        var dot = new Ellipse
+        var dot = BindResource(new Ellipse
         {
             Width = size,
             Height = size,
-            Fill = Paint(option.DotKey),
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center
-        };
+        }, Shape.FillProperty, option.DotKey);
         if (option.Value == "urgent")
         {
-            return new Border
+            return BindResource(new Border
             {
                 Width = size + 4.5,
                 Height = size + 4.5,
                 CornerRadius = new CornerRadius(999),
-                Background = Paint(option.BgKey),
                 VerticalAlignment = VerticalAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 Child = dot
-            };
+            }, Border.BackgroundProperty, option.BgKey);
         }
         return dot;
     }
@@ -100,10 +96,8 @@ public partial class MainView
             };
         }
 
-        return new Border
+        var chip = new Border
         {
-            Background = Paint(option.BgKey),
-            BorderBrush = Paint(option.BorderKey),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(7, 2),
@@ -111,6 +105,9 @@ public partial class MainView
             VerticalAlignment = VerticalAlignment.Center,
             Child = row
         };
+        BindResource(chip, Border.BackgroundProperty, option.BgKey);
+        BindResource(chip, Border.BorderBrushProperty, option.BorderKey);
+        return chip;
     }
 
     private static ComboBox CreatePriorityComboBox(string name, string? selectedPriority, bool includeAll)
@@ -118,9 +115,8 @@ public partial class MainView
         PriorityOption[] items = includeAll
             ? [AllPriorityOption, .. PriorityChoiceOptions]
             : PriorityChoiceOptions;
-        int selectedIndex = includeAll
-            ? (selectedPriority == null ? 0 : Array.IndexOf(Priorities, selectedPriority) + 1)
-            : Array.IndexOf(Priorities, selectedPriority ?? "none");
+        string? targetValue = includeAll ? selectedPriority : (selectedPriority ?? "none");
+        int selectedIndex = Array.FindIndex(items, o => string.Equals(o.Value, targetValue, StringComparison.Ordinal));
         if (selectedIndex < 0) selectedIndex = includeAll ? 0 : items.Length - 1;
 
         var combo = new ComboBox
@@ -814,7 +810,7 @@ public partial class MainView
                 LabeledField("Bot", bots),
                 twoCol,
                 LabeledField("标签", tags),
-                new Border { Height = 1, Background = Paint("BorderLine"), Margin = new Thickness(0, 2) },
+                BindResource(new Border { Height = 1, Margin = new Thickness(0, 2) }, Border.BackgroundProperty, "BorderLine"),
                 LabeledField("完成时间", completed),
                 customDates,
                 includeArchived

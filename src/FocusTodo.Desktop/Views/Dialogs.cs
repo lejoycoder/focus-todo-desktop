@@ -147,7 +147,7 @@ public partial class MainView
         DialogHeader.Margin = drawerMode ? new Thickness(16, 16, 14, 0) : new Thickness(22, 20, 18, 0);
         DialogFooterBar.Padding = drawerMode ? new Thickness(16, 12) : new Thickness(22, 14);
 
-        DialogBadgeIcon.Content = Icons.Create(icon, 18, Paint("AccentInk"));
+        DialogBadgeIcon.Content = BindResource(Icons.Create(icon, 18), TemplatedControl.ForegroundProperty, "AccentInk");
         DialogTitle.Text = title;
 
         Dialog.Children.Clear();

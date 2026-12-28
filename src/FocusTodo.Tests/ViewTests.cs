@@ -3203,6 +3203,52 @@ public class ViewTests : IDisposable
         Assert.False(shell.Edge.IsVisible);
     }
 
+    [AvaloniaFact]
+    public async Task EdgeHandleRealignsOnPositionDriftWithoutSizeChangeAndDisposesCleanly()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var vm = new MainViewModel(paths, clock);
+        await vm.LoadAsync();
+        using var drawer = new DrawerStateMachine(clock);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("drawer");
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        var screen = shell.Edge.Screens.Primary!;
+        var area = screen.WorkingArea;
+        var scale = shell.Edge.RenderScaling > 0 && double.IsFinite(shell.Edge.RenderScaling)
+            ? shell.Edge.RenderScaling
+            : screen.Scaling;
+        var restGeo = DrawerShell.ComputeEdgeHandleGeometry(false, area, scale);
+        Assert.Equal(restGeo.Position, shell.Edge.Position);
+
+        // Simulate OS suggested rect shifting Edge left by 25 px while keeping identical DIP size (6x68).
+        shell.Edge.Position = new PixelPoint(restGeo.Position.X - 25, restGeo.Position.Y);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(DrawerShell.EdgeHandleRestWidth, shell.Edge.Width);
+        Assert.Equal(DrawerShell.EdgeHandleHeight, shell.Edge.Height);
+        Assert.Equal(restGeo.Position, shell.Edge.Position);
+        Assert.Equal(area.Right, shell.Edge.Position.X + restGeo.PhysicalWidth);
+
+        // Same check in hovered state (10x76).
+        shell.SetEdgeHovered(true);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        var hoverGeo = DrawerShell.ComputeEdgeHandleGeometry(true, area, scale);
+        shell.Edge.Position = new PixelPoint(hoverGeo.Position.X - 25, hoverGeo.Position.Y);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        Assert.Equal(DrawerShell.EdgeHandleHoverWidth, shell.Edge.Width);
+        Assert.Equal(DrawerShell.EdgeHandleHoverHeight, shell.Edge.Height);
+        Assert.Equal(hoverGeo.Position, shell.Edge.Position);
+        Assert.Equal(area.Right, shell.Edge.Position.X + hoverGeo.PhysicalWidth);
+
+        // Queue a deferred realign via drift and dispose immediately before pumping -> must not throw.
+        shell.Edge.Position = new PixelPoint(hoverGeo.Position.X - 25, hoverGeo.Position.Y);
+        shell.Dispose();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+    }
+
     private static Avalonia.Media.Color CompositeOver(Avalonia.Media.Color fg, Avalonia.Media.Color bg)
     {
         double a = fg.A / 255.0;
@@ -3466,6 +3512,271 @@ public class ViewTests : IDisposable
             menu.Hide();
             await updated.Task.WaitAsync(TimeSpan.FromSeconds(4));
             Assert.Equal("high", (await new FocusTodoStoreRepository(paths).ReadAsync()).Todos.Single(t => t.Id == "p-item").Priority);
+        }
+        finally { window.Close(); }
+    }
+
+    private static Avalonia.Media.Color SolidColor(Avalonia.Media.IBrush? brush) =>
+        Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(brush).Color;
+
+    private static void AssertPriorityChipVisuals(
+        Control container,
+        string label,
+        string expectedInkHex,
+        string expectedDotHex,
+        string? expectedBgHex,
+        string? expectedBorderHex,
+        bool hollowDot,
+        bool urgentHalo,
+        Avalonia.Media.Color canvasFallback,
+        string context)
+    {
+        var labelBlock = container.GetVisualDescendants().OfType<TextBlock>().Single(tb => tb.Text == label);
+        var actualFg = SolidColor(labelBlock.Foreground);
+        var expectedInk = Avalonia.Media.Color.Parse(expectedInkHex);
+        Assert.True(actualFg == expectedInk,
+            $"{context} '{label}' ink mismatch: expected {expectedInk}, got {actualFg}");
+
+        var effectiveBg = EffectiveSurfaceColor(labelBlock, canvasFallback);
+        double ratio = ContrastRatio(actualFg, effectiveBg);
+        Assert.True(ratio >= 4.5,
+            $"{context} '{label}' contrast {ratio:F2}:1 < 4.5:1 (fg={actualFg}, bg={effectiveBg})");
+
+        var dot = container.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Ellipse>().Single();
+        var expectedDot = Avalonia.Media.Color.Parse(expectedDotHex);
+        if (hollowDot)
+        {
+            Assert.Equal(expectedDot, SolidColor(dot.Stroke));
+        }
+        else
+        {
+            Assert.Equal(expectedDot, SolidColor(dot.Fill));
+            var chipBorder = labelBlock.FindAncestorOfType<Border>()!;
+            Assert.Equal(Avalonia.Media.Color.Parse(expectedBgHex!), SolidColor(chipBorder.Background));
+            Assert.Equal(Avalonia.Media.Color.Parse(expectedBorderHex!), SolidColor(chipBorder.BorderBrush));
+            if (urgentHalo)
+            {
+                var haloBorder = dot.FindAncestorOfType<Border>()!;
+                Assert.NotSame(chipBorder, haloBorder);
+                Assert.Equal(Avalonia.Media.Color.Parse(expectedBgHex!), SolidColor(haloBorder.Background));
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task OpenPrioritySelectorsAndCardMenuUpdateColorsLiveWhenThemeTogglesBothWays()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.SaveSettingsAsync(vm.Settings with { Theme = "dark" });
+        await vm.AddAsync(new Todo("p-live", "实时切换主题测试", 1) { Priority = "urgent" });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+
+            async Task ToggleThemeAndPumpAsync(ThemeVariant expected)
+            {
+                await view.ToggleThemeAsync();
+                Pump();
+                Assert.Equal(expected, view.ActualThemeVariant);
+            }
+
+            static Avalonia.Media.Color CanvasFor(ThemeVariant theme) =>
+                theme == ThemeVariant.Light
+                    ? Avalonia.Media.Color.Parse("#FFFFFF")
+                    : Avalonia.Media.Color.Parse("#121419");
+
+            var darkSpecs = new (string Label, string Ink, string Dot, string? Bg, string? Border, bool Hollow, bool Halo)[]
+            {
+                ("紧急", "#FC8181", "#EF4444", "#24EF4444", "#55EF4444", false, true),
+                ("高", "#FB923C", "#F97316", "#22F97316", "#52F97316", false, false),
+                ("中", "#FBBF24", "#F59E0B", "#20F59E0B", "#4DF59E0B", false, false),
+                ("低", "#75B2FA", "#3B82F6", "#203B82F6", "#4D3B82F6", false, false),
+                ("无优先级", "#9BA3B4", "#666E80", null, null, true, false),
+            };
+            var lightSpecs = new (string Label, string Ink, string Dot, string? Bg, string? Border, bool Hollow, bool Halo)[]
+            {
+                ("紧急", "#B91C1C", "#EF4444", "#14DC2626", "#3DDC2626", false, true),
+                ("高", "#B43A09", "#F97316", "#14EA580C", "#3DEA580C", false, false),
+                ("中", "#9A5608", "#EAB308", "#18F59E0B", "#44D97706", false, false),
+                ("低", "#1D4ED8", "#3B82F6", "#122563EB", "#3A2563EB", false, false),
+                ("无优先级", "#525C70", "#8C95A6", null, null, true, false),
+            };
+
+            Pump();
+
+            // 1. New Todo dialog: select "高", keep dialog open, toggle Dark -> Light -> Dark (collapsed & expanded).
+            Click(window, view.FindControl<Button>("AddButton")!);
+            Pump();
+            var editCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PriorityChoice");
+            editCombo.SelectedIndex = 1; // 高
+            Pump();
+            AssertPriorityChipVisuals(editCombo, "高", "#FB923C", "#F97316", "#22F97316", "#52F97316",
+                false, false, CanvasFor(ThemeVariant.Dark), "Edit collapsed (Dark initial)");
+
+            await ToggleThemeAndPumpAsync(ThemeVariant.Light);
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+            AssertPriorityChipVisuals(editCombo, "高", "#B43A09", "#F97316", "#14EA580C", "#3DEA580C",
+                false, false, CanvasFor(ThemeVariant.Light), "Edit collapsed (after Dark->Light)");
+
+            // Open dropdown in Light, verify all 5 items, then toggle Light -> Dark while dropdown stays open.
+            editCombo.IsDropDownOpen = true;
+            Pump();
+            var editPopup = editCombo.GetVisualDescendants().OfType<Popup>().First(p => p.Name == "PART_Popup");
+            var editItems = editPopup.Child!.GetVisualDescendants().OfType<ComboBoxItem>().ToList();
+            Assert.Equal(5, editItems.Count);
+            for (int i = 0; i < lightSpecs.Length; i++)
+            {
+                var s = lightSpecs[i];
+                AssertPriorityChipVisuals(editItems[i], s.Label, s.Ink, s.Dot, s.Bg, s.Border,
+                    s.Hollow, s.Halo, CanvasFor(ThemeVariant.Light), "Edit dropdown (Light)");
+            }
+
+            await ToggleThemeAndPumpAsync(ThemeVariant.Dark);
+            Assert.True(editCombo.IsDropDownOpen);
+            for (int i = 0; i < darkSpecs.Length; i++)
+            {
+                var s = darkSpecs[i];
+                AssertPriorityChipVisuals(editItems[i], s.Label, s.Ink, s.Dot, s.Bg, s.Border,
+                    s.Hollow, s.Halo, CanvasFor(ThemeVariant.Dark), "Edit dropdown (after Light->Dark)");
+            }
+            editCombo.IsDropDownOpen = false;
+            Pump();
+            AssertPriorityChipVisuals(editCombo, "高", "#FB923C", "#F97316", "#22F97316", "#52F97316",
+                false, false, CanvasFor(ThemeVariant.Dark), "Edit collapsed (after Light->Dark)");
+
+            Click(window, view.FindControl<Button>("DialogClose")!);
+            Pump();
+
+            // 2. Edit existing "urgent" todo: verify urgent halo + chip live-update Dark -> Light -> Dark.
+            DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "实时切换主题测试"));
+            Pump();
+            var existingPri = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PriorityChoice");
+            AssertPriorityChipVisuals(existingPri, "紧急", "#FC8181", "#EF4444", "#24EF4444", "#55EF4444",
+                false, true, CanvasFor(ThemeVariant.Dark), "Edit existing urgent (Dark)");
+            await ToggleThemeAndPumpAsync(ThemeVariant.Light);
+            AssertPriorityChipVisuals(existingPri, "紧急", "#B91C1C", "#EF4444", "#14DC2626", "#3DDC2626",
+                false, true, CanvasFor(ThemeVariant.Light), "Edit existing urgent (Dark->Light)");
+            await ToggleThemeAndPumpAsync(ThemeVariant.Dark);
+            AssertPriorityChipVisuals(existingPri, "紧急", "#FC8181", "#EF4444", "#24EF4444", "#55EF4444",
+                false, true, CanvasFor(ThemeVariant.Dark), "Edit existing urgent (Light->Dark)");
+            Click(window, view.FindControl<Button>("DialogClose")!);
+            Pump();
+
+            // 3. Filter dialog: keep open while toggling Dark -> Light -> Dark (collapsed "中" + all 6 dropdown items).
+            Click(window, view.FindControl<Button>("Filter")!);
+            Pump();
+            var filterCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "FilterPriorityChoice");
+            filterCombo.SelectedIndex = 3; // 中
+            Pump();
+            await ToggleThemeAndPumpAsync(ThemeVariant.Light);
+            AssertPriorityChipVisuals(filterCombo, "中", "#9A5608", "#EAB308", "#18F59E0B", "#44D97706",
+                false, false, CanvasFor(ThemeVariant.Light), "Filter collapsed (Dark->Light)");
+
+            filterCombo.IsDropDownOpen = true;
+            Pump();
+            var filterPopup = filterCombo.GetVisualDescendants().OfType<Popup>().First(p => p.Name == "PART_Popup");
+            var filterItems = filterPopup.Child!.GetVisualDescendants().OfType<ComboBoxItem>().ToList();
+            Assert.Equal(6, filterItems.Count);
+            AssertPriorityChipVisuals(filterItems[0], "全部优先级", "#525C70", "#8C95A6", null, null,
+                true, false, CanvasFor(ThemeVariant.Light), "Filter dropdown All (Light)");
+            for (int i = 0; i < lightSpecs.Length; i++)
+            {
+                var s = lightSpecs[i];
+                AssertPriorityChipVisuals(filterItems[i + 1], s.Label, s.Ink, s.Dot, s.Bg, s.Border,
+                    s.Hollow, s.Halo, CanvasFor(ThemeVariant.Light), "Filter dropdown (Light)");
+            }
+
+            await ToggleThemeAndPumpAsync(ThemeVariant.Dark);
+            AssertPriorityChipVisuals(filterItems[0], "全部优先级", "#9BA3B4", "#666E80", null, null,
+                true, false, CanvasFor(ThemeVariant.Dark), "Filter dropdown All (Light->Dark)");
+            for (int i = 0; i < darkSpecs.Length; i++)
+            {
+                var s = darkSpecs[i];
+                AssertPriorityChipVisuals(filterItems[i + 1], s.Label, s.Ink, s.Dot, s.Bg, s.Border,
+                    s.Hollow, s.Halo, CanvasFor(ThemeVariant.Dark), "Filter dropdown (Light->Dark)");
+            }
+            filterCombo.IsDropDownOpen = false;
+            Click(window, view.FindControl<Button>("DialogClose")!);
+            Pump();
+
+            // 4. Card "..." priority submenu: keep open while toggling Dark -> Light -> Dark.
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var priSubmenu = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "优先级"));
+            priSubmenu.IsSubMenuOpen = true;
+            Pump();
+
+            void AssertSubmenuTheme(
+                (string Label, string Ink, string Dot, string? Bg, string? Border, bool Hollow, bool Halo)[] specs,
+                ThemeVariant theme,
+                string ctx)
+            {
+                var subItems = priSubmenu.Items.OfType<MenuItem>().ToList();
+                Assert.Equal(5, subItems.Count);
+                var menuBg = theme == ThemeVariant.Light
+                    ? Avalonia.Media.Color.Parse("#FFFFFF")
+                    : Avalonia.Media.Color.Parse("#1E232E");
+                for (int i = 0; i < specs.Length; i++)
+                {
+                    var s = specs[i];
+                    var mi = subItems[i];
+                    var fg = SolidColor(mi.Foreground);
+                    Assert.True(fg == Avalonia.Media.Color.Parse(s.Ink),
+                        $"{ctx} submenu '{s.Label}' fg mismatch: expected {s.Ink}, got {fg}");
+                    double ratio = ContrastRatio(fg, EffectiveSurfaceColor(mi, menuBg));
+                    Assert.True(ratio >= 4.5, $"{ctx} submenu '{s.Label}' contrast {ratio:F2}:1 < 4.5:1");
+
+                    var icon = Assert.IsAssignableFrom<Control>(mi.Icon);
+                    var dot = icon as Avalonia.Controls.Shapes.Ellipse
+                        ?? icon.GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Ellipse>().Single();
+                    if (s.Hollow)
+                        Assert.Equal(Avalonia.Media.Color.Parse(s.Dot), SolidColor(dot.Stroke));
+                    else
+                        Assert.Equal(Avalonia.Media.Color.Parse(s.Dot), SolidColor(dot.Fill));
+                    if (s.Halo)
+                    {
+                        var halo = Assert.IsType<Border>(icon);
+                        Assert.Equal(Avalonia.Media.Color.Parse(s.Bg!), SolidColor(halo.Background));
+                    }
+                }
+            }
+
+            AssertSubmenuTheme(darkSpecs, ThemeVariant.Dark, "Card submenu (Dark initial)");
+            // 4a. Live theme variant change while card menu & priority submenu stay visibly open.
+            Application.Current!.RequestedThemeVariant = ThemeVariant.Light;
+            Pump();
+            Assert.True(menu.IsOpen, "Menu should remain open on live RequestedThemeVariant switch");
+            AssertSubmenuTheme(lightSpecs, ThemeVariant.Light, "Card submenu (live Dark->Light)");
+            Application.Current!.RequestedThemeVariant = ThemeVariant.Dark;
+            Pump();
+            Assert.True(menu.IsOpen, "Menu should remain open on live RequestedThemeVariant switch back");
+            AssertSubmenuTheme(darkSpecs, ThemeVariant.Dark, "Card submenu (live Light->Dark)");
+
+            // 4b. ToggleThemeAsync rebuilds cards (closing the previous card menu cleanly); reopening yields new Light colors.
+            await ToggleThemeAndPumpAsync(ThemeVariant.Light);
+            Assert.False(menu.IsOpen);
+            var moreLight = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, moreLight);
+            var menuLight = Assert.IsType<MenuFlyout>(moreLight.Flyout);
+            var presenterLight = AssertOpenMenuFlyoutPresenter(window, menuLight);
+            priSubmenu = presenterLight.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "优先级"));
+            priSubmenu.IsSubMenuOpen = true;
+            Pump();
+            AssertSubmenuTheme(lightSpecs, ThemeVariant.Light, "Card submenu reopened after ToggleThemeAsync (Dark->Light)");
+            menuLight.Hide();
         }
         finally { window.Close(); }
     }

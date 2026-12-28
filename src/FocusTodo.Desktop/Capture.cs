@@ -536,7 +536,7 @@ public static class Capture
                 });
                 txtStack.Children.Add(new TextBlock
                 {
-                    Text = "16px 右侧滚动条轨道畅通无遮挡",
+                    Text = "右缘布局示意（实体滚动条命中以真机为准）",
                     FontSize = 11, Foreground = Brush.Parse(mutedHex)
                 });
                 txtStack.Children.Add(new Border { Height = 1, Background = Brush.Parse(lineHex), Margin = new Thickness(0, 6) });

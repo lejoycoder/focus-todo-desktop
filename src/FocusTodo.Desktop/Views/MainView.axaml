@@ -338,11 +338,11 @@
               HorizontalAlignment="Center" Width="468" MaxHeight="704">
         <Grid>
           <!-- Childless shadow layer avoids Avalonia RenderTargetBitmap HiDPI child scaling quirk -->
-          <Border CornerRadius="12" Background="{DynamicResource BgModal}"
+          <Border CornerRadius="{StaticResource RadiusModal}" Background="{DynamicResource BgModal}"
                   BoxShadow="{DynamicResource ModalBoxShadow}" IsHitTestVisible="False"/>
           <Grid RowDefinitions="Auto,*,Auto">
             <Grid x:Name="DialogHeader" ColumnDefinitions="Auto,*,Auto" Margin="22,18,18,0">
-              <Border x:Name="DialogBadge" Width="30" Height="30" CornerRadius="8"
+              <Border x:Name="DialogBadge" Width="30" Height="30" CornerRadius="{StaticResource RadiusControl}"
                       Background="{DynamicResource BgSelected}" Margin="0,0,11,0">
                 <ContentControl x:Name="DialogBadgeIcon" HorizontalAlignment="Center" VerticalAlignment="Center"/>
               </Border>

@@ -63,6 +63,7 @@ public sealed class DrawerShell : IDisposable
     private ITimer? edgeHoverTimer;
     private bool edgeHovered;
     private bool applyingEdgeBounds;
+    private bool edgeRealignScheduled;
     private readonly Border grip = new()
     {
         Width = 6, Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left,
@@ -132,7 +133,7 @@ public sealed class DrawerShell : IDisposable
             Child = indicatorStack
         };
         Edge.Content = edgePill;
-        edgeWin32Hook = Platform.EdgeHandleWin32.Attach(Edge);
+        edgeWin32Hook = Platform.EdgeHandleWin32.Attach(Edge, ScheduleEdgeRealign);
         dot.IsVisible = vm.NeedsCount != 0;
         UpdateEdgeVisual();
 
@@ -147,17 +148,21 @@ public sealed class DrawerShell : IDisposable
         };
         Edge.ScalingChanged += (_, _) =>
         {
-            if (Edge.IsVisible && !applyingEdgeBounds) ApplyEdgeGeometry();
+            if (disposed || !Edge.IsVisible || applyingEdgeBounds) return;
+            ApplyEdgeGeometry();
+            ScheduleEdgeRealign();
+        };
+        Edge.PositionChanged += (_, _) =>
+        {
+            if (disposed || !Edge.IsVisible || applyingEdgeBounds) return;
+            if (IsEdgeGeometryDrifted())
+                ScheduleEdgeRealign();
         };
         Edge.SizeChanged += (_, _) =>
         {
-            if (Edge.IsVisible && !applyingEdgeBounds)
-            {
-                var expectedW = edgeHovered ? EdgeHandleHoverWidth : EdgeHandleRestWidth;
-                var expectedH = edgeHovered ? EdgeHandleHoverHeight : EdgeHandleHeight;
-                if (Math.Abs(Edge.Width - expectedW) > 0.5 || Math.Abs(Edge.Height - expectedH) > 0.5)
-                    ApplyEdgeGeometry();
-            }
+            if (disposed || !Edge.IsVisible || applyingEdgeBounds) return;
+            if (IsEdgeGeometryDrifted())
+                ScheduleEdgeRealign();
         };
         try { Main.Icon = Platform.DesktopIntegration.CreateAppIcon(); }
         catch { /* Headless or platform without bitmap icon support. */ }
@@ -335,10 +340,50 @@ public sealed class DrawerShell : IDisposable
         }
     }
 
+    private double EffectiveEdgeScaling(Screen screen)
+    {
+        var scale = Edge.RenderScaling;
+        if (scale > 0 && double.IsFinite(scale)) return scale;
+        return screen.Scaling > 0 && double.IsFinite(screen.Scaling) ? screen.Scaling : 1.0;
+    }
+
+    private bool IsEdgeGeometryDrifted()
+    {
+        var screen = Screen;
+        var geo = ComputeEdgeHandleGeometry(edgeHovered, screen.WorkingArea, EffectiveEdgeScaling(screen));
+        if (Math.Abs(Edge.Width - geo.Width) > 0.5 || Math.Abs(Edge.Height - geo.Height) > 0.5)
+            return true;
+        if (Edge.Position != geo.Position)
+            return true;
+        if (Platform.EdgeHandleWin32.TryGetNativeRect(Edge, out var rect))
+        {
+            if (rect.Left != geo.Position.X ||
+                rect.Top != geo.Position.Y ||
+                rect.Right != geo.Position.X + geo.PhysicalWidth ||
+                rect.Bottom != geo.Position.Y + geo.PhysicalHeight)
+                return true;
+        }
+        return false;
+    }
+
+    private void ScheduleEdgeRealign()
+    {
+        if (disposed || edgeRealignScheduled) return;
+        edgeRealignScheduled = true;
+        Dispatcher.UIThread.Post(() =>
+        {
+            edgeRealignScheduled = false;
+            if (disposed || previous != DrawerState.Collapsed || drawer.IsDesktopMode || !Edge.IsVisible)
+                return;
+            if (IsEdgeGeometryDrifted())
+                ApplyEdgeGeometry();
+        }, DispatcherPriority.Background);
+    }
+
     private EdgeHandleGeometry ApplyEdgeGeometry()
     {
         var screen = Screen;
-        var geo = ComputeEdgeHandleGeometry(edgeHovered, screen.WorkingArea, screen.Scaling);
+        var geo = ComputeEdgeHandleGeometry(edgeHovered, screen.WorkingArea, EffectiveEdgeScaling(screen));
         applyingEdgeBounds = true;
         try
         {

@@ -18,6 +18,8 @@ public static class EdgeHandleWin32
     public const uint WsExAppWindow = 0x00040000u;
     public const uint WsExNoActivate = 0x08000000u;
 
+    public const uint WmDpiChanged = 0x02E0u;
+
     private const uint WmGetMinMaxInfo = 0x0024u;
     private const uint WmMouseActivate = 0x0021u;
     private const nint MaNoActivate = 3;
@@ -41,6 +43,15 @@ public static class EdgeHandleWin32
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    public struct NativeRect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct MinMaxInfo
     {
         public NativePoint Reserved;
@@ -52,6 +63,9 @@ public static class EdgeHandleWin32
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool SetWindowPos(nint hwnd, nint hwndInsertAfter, int x, int y, int cx, int cy, uint flags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(nint hwnd, out NativeRect rect);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static extern nint GetWindowLongPtr64(nint hwnd, int index);
@@ -85,17 +99,13 @@ public static class EdgeHandleWin32
         info.MinTrackSize = new NativePoint(1, 1);
     }
 
-    public static IDisposable? Attach(Window edgeWindow)
+    public static IDisposable? Attach(Window edgeWindow, Action? onDpiChanged = null)
     {
         if (!OperatingSystem.IsWindows()) return null;
         if (edgeWindow.TryGetPlatformHandle() is not { HandleDescriptor: "HWND", Handle: var hwnd } || hwnd == 0)
             return null;
 
-        Win32Properties.CustomWindowStylesCallback stylesCallback = ApplyStyles;
-        Win32Properties.CustomWndProcHookCallback wndProcCallback = ProcessWndProc;
-
-        Win32Properties.AddWindowStylesCallback(edgeWindow, stylesCallback);
-        Win32Properties.AddWndProcHookCallback(edgeWindow, wndProcCallback);
+        var registration = new Registration(edgeWindow, onDpiChanged);
 
         // Apply styles immediately to the already-created HWND before first Show().
         var currentStyle = unchecked((uint)GetWindowLongPtr(hwnd, GwlStyle).ToInt64());
@@ -106,7 +116,16 @@ public static class EdgeHandleWin32
         SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0,
             SwpNoMove | SwpNoSize | SwpNoZOrder | SwpNoActivate | SwpFrameChanged);
 
-        return new Registration(edgeWindow, stylesCallback, wndProcCallback);
+        return registration;
+    }
+
+    public static bool TryGetNativeRect(Window edgeWindow, out NativeRect rect)
+    {
+        rect = default;
+        if (!OperatingSystem.IsWindows()) return false;
+        if (edgeWindow.TryGetPlatformHandle() is not { HandleDescriptor: "HWND", Handle: var hwnd } || hwnd == 0)
+            return false;
+        return GetWindowRect(hwnd, out rect);
     }
 
     public static void EnforceNativeBounds(Window edgeWindow, PixelPoint position, int physicalWidth, int physicalHeight)
@@ -125,30 +144,47 @@ public static class EdgeHandleWin32
             SwpNoActivate | SwpNoOwnerZOrder);
     }
 
-    private static nint ProcessWndProc(nint hwnd, uint msg, nint wParam, nint lParam, ref bool handled)
+    private sealed class Registration : IDisposable
     {
-        if (msg == WmGetMinMaxInfo && lParam != 0)
+        private readonly Window window;
+        private readonly Action? onDpiChanged;
+        private readonly Win32Properties.CustomWindowStylesCallback stylesCallback;
+        private readonly Win32Properties.CustomWndProcHookCallback wndProcCallback;
+        private bool disposed;
+
+        public Registration(Window window, Action? onDpiChanged)
         {
-            var info = Marshal.PtrToStructure<MinMaxInfo>(lParam);
-            PatchMinMaxInfo(ref info);
-            Marshal.StructureToPtr(info, lParam, fDeleteOld: false);
-            handled = true;
+            this.window = window;
+            this.onDpiChanged = onDpiChanged;
+            stylesCallback = ApplyStyles;
+            wndProcCallback = ProcessWndProc;
+            Win32Properties.AddWindowStylesCallback(window, stylesCallback);
+            Win32Properties.AddWndProcHookCallback(window, wndProcCallback);
+        }
+
+        private nint ProcessWndProc(nint hwnd, uint msg, nint wParam, nint lParam, ref bool handled)
+        {
+            if (msg == WmGetMinMaxInfo && lParam != 0)
+            {
+                var info = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+                PatchMinMaxInfo(ref info);
+                Marshal.StructureToPtr(info, lParam, fDeleteOld: false);
+                handled = true;
+                return 0;
+            }
+            if (msg == WmMouseActivate)
+            {
+                handled = true;
+                return MaNoActivate;
+            }
+            if (msg == WmDpiChanged && !disposed)
+            {
+                // Let Avalonia process WM_DPICHANGED (updating scaling and applying OS suggested rect),
+                // then notify DrawerShell to re-assert exact right-edge bounds once the message returns.
+                onDpiChanged?.Invoke();
+            }
             return 0;
         }
-        if (msg == WmMouseActivate)
-        {
-            handled = true;
-            return MaNoActivate;
-        }
-        return 0;
-    }
-
-    private sealed class Registration(
-        Window window,
-        Win32Properties.CustomWindowStylesCallback stylesCallback,
-        Win32Properties.CustomWndProcHookCallback wndProcCallback) : IDisposable
-    {
-        private bool disposed;
 
         public void Dispose()
         {

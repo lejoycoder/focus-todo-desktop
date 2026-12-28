@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -38,7 +39,7 @@ public partial class MainView
             bool isCurrent = string.Equals(currentPriority, opt.Value, StringComparison.Ordinal);
             var choice = MenuOption(opt.Label, () => _ = Run(() => vm.UpdateAsync(item, item with { Priority = nextValue })));
             choice.Icon = BuildPriorityDot(opt, 8);
-            choice.Foreground = Paint(opt.InkKey);
+            BindResource(choice, TemplatedControl.ForegroundProperty, opt.InkKey);
             choice.FontWeight = isCurrent ? FontWeight.SemiBold : (opt.HollowDot ? FontWeight.Normal : FontWeight.Medium);
             priorityMenu.Items.Add(choice);
         }
@@ -75,9 +76,8 @@ public partial class MainView
 
         var del = MenuOption("删除",
             () => Confirm("删除待办", $"确认删除「{CleanTitle(item.Text.Split('\n')[0])}」？", () => vm.DeleteAsync([item])),
-            LucideIconKind.Trash, Paint("RedInk"));
+            LucideIconKind.Trash);
         del.Classes.Add("danger");
-        del.Foreground = Paint("RedInk");
         yield return del;
     }
 
