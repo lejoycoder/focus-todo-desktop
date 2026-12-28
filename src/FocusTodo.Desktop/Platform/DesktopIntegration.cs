@@ -56,7 +56,7 @@ internal sealed class DesktopIntegration : IDisposable
             {
                 StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
                 EndPoint = new RelativePoint(1, 1, RelativeUnit.Relative),
-                GradientStops = [new(Color.Parse("#8996FF"), 0), new(Color.Parse("#4757EF"), 1)]
+                GradientStops = [new(Color.Parse("#4E8CFF"), 0), new(Color.Parse("#2563EB"), 1)]
             };
             canvas.DrawRectangle(bg, null, new Rect(0, 0, 32, 32), 9, 9);
             var pen = new Pen(Brushes.White, 3.2, lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);

@@ -257,7 +257,7 @@ public class ViewTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task CardFadesLongTextAndOpensConfirmationToContinueLinkedChat()
+    public async Task CardCleanlyTruncatesLongTextWithoutFadeMaskAndOpensConfirmationToContinueLinkedChat()
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
         await vm.AddAsync(new Todo("1", "标题行\n正文第一行\n第二行\n第三行\n第四行\n第五行\n第六行")
@@ -275,16 +275,26 @@ public class ViewTests : IDisposable
         {
             using var frame = Capture.Snapshot(view);
             T Named<T>(string name) where T : Control => view.GetVisualDescendants().OfType<T>().Single(x => x.Name == name);
-            Assert.NotNull(Named<Border>("Preview").OpacityMask);
+            Assert.Null(Named<Border>("Preview").OpacityMask);
             Assert.True(Named<Button>("ExpandText").IsVisible);
-            var labels = view.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
-            Assert.Contains("Sam · #42", labels);
-            Assert.Contains("确认版本", labels);
-            Assert.DoesNotContain("重复回链", labels);
-            Assert.DoesNotContain("完整标题", labels);
+            var cardLabels = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("需我决策", cardLabels);
+            Assert.Contains("确认版本", cardLabels);
+            Assert.Contains("正文第一行", cardLabels);
+            Assert.DoesNotContain("第六行", cardLabels);
+            Assert.DoesNotContain("重复回链", cardLabels);
+            Assert.DoesNotContain("完整标题", cardLabels);
+            var statusBtn = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == "确认版本").FindAncestorOfType<Button>()!;
+            var tipTexts = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(statusBtn))
+                .GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains(tipTexts, t => t?.Contains("Sam · Item #42") == true);
+
             Click(window, Named<Button>("ExpandText"));
             window.UpdateLayout();
             Assert.Null(Named<Border>("Preview").OpacityMask);
+            var expandedLabels = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("第六行", expandedLabels);
             Click(window, Named<Button>("Send"));
             window.UpdateLayout();
             Assert.True(Named<CheckBox>("ContinueChat").IsChecked);
@@ -648,7 +658,7 @@ public class ViewTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task CaptureWritesEightDistinctPngsWithoutChangingTheIsolatedStore()
+    public async Task CaptureWritesTenDistinctPngsWithoutChangingTheIsolatedStore()
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
         await vm.AddAsync("离屏\n1\n2\n3\n4\n5\n6\n7");
@@ -657,8 +667,8 @@ public class ViewTests : IDisposable
         var output = Path.Combine(paths.Directory, "shots");
         Capture.Render(vm, output, dialogs: true);
         var files = Directory.GetFiles(output, "*.png").Order().ToList();
-        Assert.Equal(8, files.Count);
-        Assert.Equal(8, files.Select(f => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(f)))).Distinct().Count());
+        Assert.Equal(10, files.Count);
+        Assert.Equal(10, files.Select(f => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(f)))).Distinct().Count());
         Assert.Equal(original, await File.ReadAllTextAsync(paths.StoreFile));
         Assert.False(File.Exists(paths.SettingsFile));
     }
@@ -870,7 +880,7 @@ public class ViewTests : IDisposable
     [AvaloniaTheory]
     [InlineData(false, 1140)]
     [InlineData(true, 400)]
-    public async Task LongSingleLineTodoIsHeightConstrainedWithFadeAndExpandInDesktopAndDrawer(bool drawerMode, double width)
+    public async Task LongSingleLineTodoIsHeightConstrainedWithoutFadeAndExpandsInDesktopAndDrawer(bool drawerMode, double width)
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
         await vm.AddAsync(new Todo("long", new string('测', 600), 1));
@@ -887,7 +897,7 @@ public class ViewTests : IDisposable
             var preview = view.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "Preview");
             var expand = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText");
             Assert.InRange(card.Bounds.Height, 60, 210);
-            Assert.NotNull(preview.OpacityMask);
+            Assert.Null(preview.OpacityMask);
             Assert.True(expand.IsVisible);
 
             var collapsedHeight = card.Bounds.Height;
@@ -1025,7 +1035,8 @@ public class ViewTests : IDisposable
         {
             window.UpdateLayout();
             var toastText = view.FindControl<TextBlock>("ToastText")!;
-            Button FindBotLink(string botName) => view.GetVisualDescendants().OfType<TextBlock>()
+            Button FindBotLink(string botName) => view.FindControl<StackPanel>("Cards")!
+                .GetVisualDescendants().OfType<TextBlock>()
                 .Single(t => t.Text == botName).FindAncestorOfType<Button>()!;
 
             async Task WaitToastAsync(string expected)
@@ -1704,5 +1715,226 @@ public class ViewTests : IDisposable
         {
             window.Close();
         }
+    }
+
+    [AvaloniaFact]
+    public async Task SidebarBotFocusFiltersAndClearsAndTodayDoneAndInlineCompletedRangeWork()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("s1", "拍板 UI 精修方向", 1) { Bot = new("Shirley") });
+        await vm.AddAsync(new Todo("x1", "补齐打粗测试集", 2) { Bot = new("小星"), Priority = "urgent" });
+        await vm.AddAsync(new Todo("d-today", "今天完成的任务", 3).WithDone(true, clock.GetUtcNow().ToUnixTimeMilliseconds()));
+        await vm.AddAsync(new Todo("d-week", "三天前完成的任务", 4).WithDone(true, clock.GetUtcNow().AddDays(-3).ToUnixTimeMilliseconds()));
+        await vm.AddAsync(new Todo("d-old", "二十天前完成的任务", 5).WithDone(true, clock.GetUtcNow().AddDays(-20).ToUnixTimeMilliseconds()));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var botPanel = view.FindControl<StackPanel>("BotFocusPanel")!;
+            Assert.True(view.FindControl<StackPanel>("BotFocusSection")!.IsVisible);
+
+            // Click "小星" in sidebar Bot focus
+            var xiaoXingBtn = botPanel.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == "小星").FindAncestorOfType<Button>()!;
+            Click(window, xiaoXingBtn);
+            window.UpdateLayout();
+            Assert.Equal("小星", vm.Query.Bot);
+            Assert.Equal("小星 的待办", view.FindControl<TextBlock>("ViewTitle")!.Text);
+            Assert.Equal("x1", Assert.Single(vm.Open).Id);
+            Assert.True(view.FindControl<Button>("ClearBotFocusButton")!.IsVisible);
+
+            // Click "显示全部 Bot" to clear Bot filter
+            Click(window, view.FindControl<Button>("ClearBotFocusButton")!);
+            window.UpdateLayout();
+            Assert.Null(vm.Query.Bot);
+            Assert.Equal("全部待办", view.FindControl<TextBlock>("ViewTitle")!.Text);
+            Assert.Equal(2, vm.Open.Count());
+
+            // Click "Shirley" then click "Shirley" again to toggle off
+            var shirleyBtn = botPanel.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == "Shirley").FindAncestorOfType<Button>()!;
+            Click(window, shirleyBtn);
+            Assert.Equal("Shirley", vm.Query.Bot);
+            var shirleyBtnAgain = botPanel.GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == "Shirley").FindAncestorOfType<Button>()!;
+            Click(window, shirleyBtnAgain);
+            Assert.Null(vm.Query.Bot);
+
+            // Switch to "今天完成" view
+            Assert.Equal("1", view.FindControl<TextBlock>("TodayDoneCountText")!.Text);
+            Click(window, view.FindControl<Button>("NavTodayDone")!);
+            window.UpdateLayout();
+            Assert.Equal(SmartView.TodayDone, vm.ActiveSmartView);
+            Assert.Equal("今天完成", view.FindControl<TextBlock>("ViewTitle")!.Text);
+            var todayCards = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Where(b => b.Tag is Todo).Select(b => ((Todo)b.Tag!).Id).ToArray();
+            Assert.Equal(["d-today"], todayCards);
+
+            // Return to "全部待办" and switch inline Completed time scope pills: 今天 / 近 7 天 / 全部
+            Click(window, view.FindControl<Button>("NavAll")!);
+            window.UpdateLayout();
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DoneScopeToday"));
+            window.UpdateLayout();
+            Assert.Equal(CompletedTimeScope.Today, vm.CompletedScope);
+            Assert.True(vm.CompletedVisible);
+            var doneCardsToday = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Where(b => b.Tag is Todo t && t.Done).Select(b => ((Todo)b.Tag!).Id).ToArray();
+            Assert.Equal(["d-today"], doneCardsToday);
+
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DoneScopeWeek"));
+            window.UpdateLayout();
+            var doneCardsWeek = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Where(b => b.Tag is Todo t && t.Done).Select(b => ((Todo)b.Tag!).Id).ToArray();
+            Assert.Equal(["d-today", "d-week"], doneCardsWeek);
+
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DoneScopeAll"));
+            window.UpdateLayout();
+            var doneCardsAll = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Where(b => b.Tag is Todo t && t.Done).Select(b => ((Todo)b.Tag!).Id).ToArray();
+            Assert.Equal(["d-today", "d-week", "d-old"], doneCardsAll);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task InlineQuickAddSelectsBotAndSavesOnEnter()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("seed", "已有待办", 1) { Bot = new("Shirley") });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var botBtn = view.FindControl<Button>("QuickAddBotButton")!;
+            Click(window, botBtn);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, botBtn.Flyout as MenuFlyout);
+            var shirleyOption = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Single(m => Equals(m.Header, "Shirley"));
+            Click(window, shirleyOption);
+            window.UpdateLayout();
+            Assert.Equal("Shirley", vm.QuickAddBot);
+
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "通过内联录入直接绑 Shirley";
+            var added = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (vm.Store.Todos.Any(t => t.Text == "通过内联录入直接绑 Shirley"))
+                    added.TrySetResult();
+            };
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await added.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+            var created = vm.Store.Todos.Single(t => t.Text == "通过内联录入直接绑 Shirley");
+            Assert.Equal("Shirley", created.Bot?.Name);
+            Assert.Equal("", quickInput.Text);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task MultiSubtaskTodoTruncatesWholeCheckboxesWithoutFadeAndExpandsCleanly()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("multi-sub",
+            "激光标定界面与整体风格对齐\n把视觉密度和交互手势统一收口：\n- [x] 子任务一\n- [x] 子任务二\n- [ ] 子任务三\n- [ ] 子任务四", 1));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            using var collapsed = Capture.Snapshot(view);
+            var card = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo);
+            Assert.Equal(new Thickness(0), card.BorderThickness);
+            var preview = card.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "Preview");
+            Assert.Null(preview.OpacityMask);
+
+            // Only first 2 complete subtasks rendered when collapsed; no half-cut 3rd checkbox
+            var collapsedSubChecks = card.GetVisualDescendants().OfType<CheckBox>()
+                .Where(c => c.Name != "Complete").ToList();
+            Assert.Equal(2, collapsedSubChecks.Count);
+            var collapsedLabels = card.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("展开其余 2 项", collapsedLabels);
+            Assert.Contains("子任务 2 / 4", collapsedLabels);
+            Assert.DoesNotContain("子任务三", collapsedLabels);
+
+            // Expand shows all 4 complete subtasks
+            Click(window, card.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText"));
+            using var expanded = Capture.Snapshot(view);
+            var expandedCard = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo);
+            var expandedSubChecks = expandedCard.GetVisualDescendants().OfType<CheckBox>()
+                .Where(c => c.Name != "Complete").ToList();
+            Assert.Equal(4, expandedSubChecks.Count);
+            var expandedLabels = expandedCard.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains("收起", expandedLabels);
+            Assert.Contains("子任务三", expandedLabels);
+            Assert.Contains("子任务四", expandedLabels);
+
+            // Collapse returns to 2 complete subtasks
+            Click(window, expandedCard.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText"));
+            window.UpdateLayout();
+            var recollapsedSubChecks = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<CheckBox>().Where(c => c.Name != "Complete").ToList();
+            Assert.Equal(2, recollapsedSubChecks.Count);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task SingleCategoryConvergesSidebarWhileMultipleCategoriesShowListAndDistinctDrawerIcon()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync("第一条待办");
+        await vm.AddAsync("第二条待办");
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            // Single default category converges list while keeping + and ... controls accessible
+            Assert.False(view.FindControl<StackPanel>("CategoryListPanel")!.IsVisible);
+            Assert.True(view.FindControl<Button>("AddList")!.IsVisible);
+            Assert.True(view.FindControl<Button>("Manage")!.IsVisible);
+
+            // Distinct icons for sidebar toggle vs drawer switch
+            var sidebarIcon = view.FindControl<Button>("SidebarToggle")!
+                .GetVisualDescendants().OfType<Lucide.Avalonia.LucideIcon>().Single();
+            var drawerIcon = view.FindControl<Button>("SwitchToDrawerButton")!
+                .GetVisualDescendants().OfType<Lucide.Avalonia.LucideIcon>().Single();
+            Assert.Equal(Lucide.Avalonia.LucideIconKind.PanelRightOpen, drawerIcon.Kind);
+            Assert.NotEqual(sidebarIcon.Kind, drawerIcon.Kind);
+
+            // Indented hairline divider exists between consecutive borderless todo rows
+            var cardsPanel = view.FindControl<StackPanel>("Cards")!;
+            Assert.Equal(2, cardsPanel.Children.OfType<Border>().Count(b => b.Tag is Todo));
+            Assert.Contains(cardsPanel.Children.OfType<Border>(), b => b.Tag == null && b.Height == 1 && b.Margin.Left > 20);
+
+            // Adding a second category expands "我的分类"
+            await vm.CreateListAsync("产品研发");
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.True(view.FindControl<StackPanel>("CategoryListPanel")!.IsVisible);
+            Assert.Equal("我的分类", view.FindControl<TextBlock>("CategoriesHeaderText")!.Text);
+            Assert.Equal(2, view.FindControl<StackPanel>("CategoryListPanel")!.Children.Count);
+        }
+        finally { window.Close(); }
     }
 }

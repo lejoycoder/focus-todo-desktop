@@ -220,4 +220,82 @@ public class MainViewModelTests : IDisposable
         Assert.Equal("", vm.QuickAddDraft);
         Assert.Contains(vm.Open, t => t.Text == "不丢失的草稿" && t.List == dev);
     }
+
+    [Fact]
+    public async Task TodayDoneViewAndCompletedTimeScopeFilterCompletedByLocalDay()
+    {
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("open", "未完成项", 1));
+        await vm.AddAsync(new Todo("today", "今天完成项", 2).WithDone(true, clock.GetUtcNow().ToUnixTimeMilliseconds()));
+        await vm.AddAsync(new Todo("week", "三天前完成项", 3).WithDone(true, clock.GetUtcNow().AddDays(-3).ToUnixTimeMilliseconds()));
+        await vm.AddAsync(new Todo("old", "二十天前完成项", 4).WithDone(true, clock.GetUtcNow().AddDays(-20).ToUnixTimeMilliseconds()));
+        await vm.AddAsync(new Todo("arch", "今天归档项", 5).WithDone(true, clock.GetUtcNow().ToUnixTimeMilliseconds()) with { ArchivedAt = clock.GetUtcNow().ToUnixTimeMilliseconds() });
+
+        Assert.Equal(1, vm.TodayDoneCount);
+
+        vm.SelectSmartView(SmartView.TodayDone);
+        Assert.Equal("今天完成", vm.CurrentViewTitle);
+        Assert.True(vm.CompletedVisible);
+        Assert.Empty(vm.Open);
+        Assert.Equal(["today"], vm.VisibleCompleted.Select(t => t.Id).ToArray());
+
+        vm.SelectSmartView(SmartView.All);
+        Assert.Equal(CompletedTimeScope.All, vm.CompletedScope);
+        Assert.Equal(["today", "week", "old"], vm.VisibleCompleted.Select(t => t.Id).ToArray());
+
+        vm.CompletedScope = CompletedTimeScope.Today;
+        Assert.Equal(["today"], vm.VisibleCompleted.Select(t => t.Id).ToArray());
+
+        vm.CompletedScope = CompletedTimeScope.LastSevenDays;
+        Assert.Equal(["today", "week"], vm.VisibleCompleted.Select(t => t.Id).ToArray());
+    }
+
+    [Fact]
+    public async Task BotFocusFiltersTogglesAndQuickAddBindsSelectedBot()
+    {
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("s1", "原型拍板", 1) { Bot = new("Shirley") });
+        await vm.AddAsync(new Todo("x1", "测试集方案", 2) { Bot = new("小星") });
+        await vm.AddAsync(new Todo("x2", "激光标定", 3) { Bot = new("小星") });
+        await vm.AddAsync(new Todo("x3", "已完成项", 4) { Bot = new("小星"), Done = true, DoneAt = clock.GetUtcNow().ToUnixTimeMilliseconds() });
+        await vm.AddAsync(new Todo("plain", "本地待办", 5));
+
+        Assert.Equal(
+            [new BotFocusSummary("Shirley", 1), new BotFocusSummary("小星", 2)],
+            vm.ActiveBots);
+
+        vm.ToggleBotFocus("小星");
+        Assert.Equal("小星", vm.Query.Bot);
+        Assert.Equal("小星 的待办", vm.CurrentViewTitle);
+        Assert.Equal(["x1", "x2"], vm.Open.Select(t => t.Id).ToArray());
+        Assert.Equal("小星", vm.QuickAddBot);
+
+        // Quick-add inherits the focused Bot
+        vm.QuickAddDraft = "补齐回归基准";
+        Assert.True(await vm.SubmitQuickAddAsync());
+        var addedUnderFocus = vm.Open.Single(t => t.Text == "补齐回归基准");
+        Assert.Equal("小星", addedUnderFocus.Bot?.Name);
+
+        // Clicking the same Bot again clears focus
+        vm.ToggleBotFocus("小星");
+        Assert.Null(vm.Query.Bot);
+        Assert.Equal("全部待办", vm.CurrentViewTitle);
+        Assert.Null(vm.QuickAddBot);
+
+        // Explicit QuickAddBot binds even without sidebar focus
+        vm.QuickAddBot = "Shirley";
+        vm.QuickAddDraft = "确认配色细节";
+        Assert.True(await vm.SubmitQuickAddAsync());
+        var explicitBotTodo = vm.Open.Single(t => t.Text == "确认配色细节");
+        Assert.Equal("Shirley", explicitBotTodo.Bot?.Name);
+
+        // Switching from TodayDone into Bot focus returns to All view filtered by that Bot
+        vm.SelectSmartView(SmartView.TodayDone);
+        vm.ToggleBotFocus("Shirley");
+        Assert.Equal(SmartView.All, vm.ActiveSmartView);
+        Assert.Equal("Shirley", vm.Query.Bot);
+        vm.ClearBotFocus();
+        Assert.Null(vm.Query.Bot);
+        Assert.Equal("全部待办", vm.CurrentViewTitle);
+    }
 }

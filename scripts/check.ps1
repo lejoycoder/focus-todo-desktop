@@ -21,11 +21,12 @@ try {
     $shots = Join-Path $temp.FullName 'capture'
     & (Join-Path $PSScriptRoot 'capture.ps1') -CaptureDir $shots
     foreach ($name in '01-desktop-dark.png','02-desktop-light.png','03-drawer-dark.png','04-drawer-light.png',
-        '05-expanded-and-completed.png','06-send-dialog-dark.png','07-settings-dialog-dark.png','08-bind-picker-dark.png') {
+        '05-expanded-and-completed.png','06-send-dialog-dark.png','07-settings-dialog-dark.png',
+        '08-bind-picker-dark.png','09-card-menu-dark.png','10-needs-tooltip-dark.png') {
         $file = Get-Item -LiteralPath (Join-Path $shots $name)
         if ($file.Length -eq 0) { throw "Empty capture $name" }
     }
-    Write-Host 'Headless desktop smoke test passed (8 PNGs).'
+    Write-Host 'Headless desktop smoke test passed (10 PNGs).'
 }
 finally {
     $env:ORCA_FOCUS_TODO_DIR = $originalDir

@@ -4,7 +4,9 @@ using FocusTodo.Core;
 
 namespace FocusTodo.Desktop;
 
-public enum SmartView { All, NeedsYou, BoundBot, Archived }
+public enum SmartView { All, NeedsYou, TodayDone, BoundBot, Archived }
+public enum CompletedTimeScope { All, Today, LastSevenDays }
+public sealed record BotFocusSummary(string Name, int OpenCount);
 
 public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) : ObservableObject
 {
@@ -12,12 +14,45 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     private readonly SemaphoreSlim writes = new(1);
     private long Now => clock.GetUtcNow().ToUnixTimeMilliseconds();
     private DateOnly Today => DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime);
+    public DateOnly TodayDate => Today;
 
     [ObservableProperty] private TodoQuery query = new();
     [ObservableProperty] private bool showCompleted;
     [ObservableProperty] private SmartView activeSmartView = SmartView.All;
+    [ObservableProperty] private CompletedTimeScope completedScope = CompletedTimeScope.All;
     [ObservableProperty] private string quickAddDraft = "";
+    [ObservableProperty] private string? quickAddBot;
     public FocusTodoStore Store { get; private set; } = new();
+
+    private bool IsCompletedWithin(Todo todo, DoneRange range)
+    {
+        if (range == DoneRange.Any) return true;
+        if (!todo.Done || todo.DoneAt is not long ms) return false;
+        if (ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
+            ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()) return false;
+        var date = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime);
+        return range switch
+        {
+            DoneRange.Today => date == Today,
+            DoneRange.Yesterday => date == Today.AddDays(-1),
+            DoneRange.LastSevenDays => date >= Today.AddDays(-6) && date <= Today,
+            _ => true
+        };
+    }
+
+    public string? FormatDoneTime(long? doneAt)
+    {
+        if (doneAt is not long ms) return null;
+        if (ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
+            ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()) return null;
+        var local = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+        var date = DateOnly.FromDateTime(local);
+        if (date == Today) return $"今天 {local:HH:mm}";
+        if (date == Today.AddDays(-1)) return "昨天";
+        var days = Today.DayNumber - date.DayNumber;
+        if (days is > 1 and <= 7) return $"{days} 天前";
+        return date.Year == Today.Year ? date.ToString("MM/dd") : date.ToString("yyyy-MM-dd");
+    }
 
     private IEnumerable<Todo> Results
     {
@@ -27,6 +62,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
             {
                 SmartView.Archived => Store.Todos.Where(t => t.ArchivedAt != null),
                 SmartView.NeedsYou => Store.Todos.Where(t => !t.Done && t.ArchivedAt == null && t.BotItem?.Status == "needs_you"),
+                SmartView.TodayDone => Store.Todos.Where(t => t.Done && t.ArchivedAt == null && IsCompletedWithin(t, DoneRange.Today)),
                 SmartView.BoundBot => Store.Todos.Where(t => t.Bot != null || t.BotChat != null || t.BotItem != null),
                 _ => ArchivedOnly ? Store.Todos.Where(t => t.ArchivedAt != null) : Store.Todos
             };
@@ -40,7 +76,17 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     public IEnumerable<Todo> Open => Results.Where(t => !t.Done);
     public IEnumerable<Todo> Completed => Results.Where(t => t.Done);
-    public bool CompletedVisible => ShowCompleted || ArchivedOnly || ActiveSmartView == SmartView.Archived ||
+    public IEnumerable<Todo> VisibleCompleted =>
+        ArchivedOnly || ActiveSmartView == SmartView.TodayDone || Query.Completed != DoneRange.Any
+            ? Completed
+            : CompletedScope switch
+            {
+                CompletedTimeScope.Today => Completed.Where(t => IsCompletedWithin(t, DoneRange.Today)),
+                CompletedTimeScope.LastSevenDays => Completed.Where(t => IsCompletedWithin(t, DoneRange.LastSevenDays)),
+                _ => Completed
+            };
+
+    public bool CompletedVisible => ShowCompleted || ArchivedOnly || ActiveSmartView is SmartView.Archived or SmartView.TodayDone ||
         Query.Completed != DoneRange.Any || (!string.IsNullOrWhiteSpace(Query.Search) && Completed.Any());
 
     partial void OnArchivedOnlyChanged(bool value)
@@ -58,7 +104,8 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     {
         ActiveSmartView = view;
         ArchivedOnly = view == SmartView.Archived;
-        Query = Query with { List = null, Completed = DoneRange.Any };
+        Query = Query with { List = null, Completed = DoneRange.Any, Bot = null, Unbound = false };
+        QuickAddBot = null;
     }
 
     public void SelectList(string? listId)
@@ -68,22 +115,71 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         Query = Query with { List = listId };
     }
 
+    public void ToggleBotFocus(string botName)
+    {
+        if (string.Equals(Query.Bot, botName, StringComparison.OrdinalIgnoreCase))
+        {
+            ClearBotFocus();
+            return;
+        }
+        var nextView = ActiveSmartView is SmartView.Archived or SmartView.TodayDone ? SmartView.All : ActiveSmartView;
+        ActiveSmartView = nextView;
+        ArchivedOnly = false;
+        Query = Query with { Bot = botName, Unbound = false, Completed = DoneRange.Any };
+        QuickAddBot = botName;
+    }
+
+    public void ClearBotFocus()
+    {
+        QuickAddBot = null;
+        if (Query.Bot == null && !Query.Unbound) return;
+        Query = Query with { Bot = null, Unbound = false };
+    }
+
     public string CurrentViewTitle => Query.List != null
         ? Store.Lists.FirstOrDefault(l => l.Id == Query.List)?.Title ?? "全部待办"
         : ActiveSmartView switch
         {
             SmartView.NeedsYou => "需我决策",
+            SmartView.TodayDone => "今天完成",
             SmartView.BoundBot => "已绑 Bot",
             SmartView.Archived => "已归档",
-            _ => "全部待办"
+            _ => Query.Bot is { Length: > 0 } bot ? $"{bot} 的待办" : "全部待办"
         };
 
     public int AllOpenCount => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null);
+    public int TodayDoneCount => Store.Todos.Count(t => t.Done && t.ArchivedAt == null && IsCompletedWithin(t, DoneRange.Today));
     public int BoundBotCount => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
         (t.Bot != null || t.BotChat != null || t.BotItem != null));
     public int ArchivedCount => Store.Todos.Count(t => t.ArchivedAt != null);
     public int ListOpenCount(string listId) => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
         (t.List ?? "default") == listId);
+
+    public IReadOnlyList<BotFocusSummary> ActiveBots
+    {
+        get
+        {
+            var counts = new Dictionary<string, (string Display, int Open, int FirstIndex)>(StringComparer.OrdinalIgnoreCase);
+            int index = 0;
+            foreach (var todo in Store.Todos)
+            {
+                index++;
+                if (todo.ArchivedAt != null) continue;
+                var name = todo.Bot?.Name?.Trim();
+                if (string.IsNullOrEmpty(name)) continue;
+                if (!counts.TryGetValue(name, out var entry))
+                    entry = (name, 0, index);
+                if (!todo.Done) entry.Open++;
+                counts[name] = entry;
+            }
+            if (Query.Bot is string active && !string.IsNullOrWhiteSpace(active) && !counts.ContainsKey(active))
+                counts[active] = (active, 0, int.MaxValue);
+            return counts.Values
+                .OrderBy(v => v.FirstIndex)
+                .Select(v => new BotFocusSummary(v.Display, v.Open))
+                .ToList();
+        }
+    }
 
     private int submittingQuickAdd;
 
@@ -96,7 +192,14 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         try
         {
             var list = Query.List;
-            await AddAsync(new Todo(NewId(), text, Now) { List = list });
+            var botName = !string.IsNullOrWhiteSpace(QuickAddBot) ? QuickAddBot.Trim()
+                : !string.IsNullOrWhiteSpace(Query.Bot) ? Query.Bot.Trim()
+                : null;
+            await AddAsync(new Todo(NewId(), text, Now)
+            {
+                List = list,
+                Bot = botName != null ? new BotRef(botName) : null
+            });
             if (string.Equals(QuickAddDraft, raw, StringComparison.Ordinal))
                 QuickAddDraft = "";
             if (ActiveSmartView != SmartView.All) SelectSmartView(SmartView.All);
