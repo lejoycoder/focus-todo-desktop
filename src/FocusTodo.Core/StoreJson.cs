@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -15,12 +16,76 @@ public static class StoreJson
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        Encoder = Utf8JsonEncoder.Instance,
         NewLine = "\n",
         WriteIndented = true
     };
 
+    private static readonly JsonSerializerOptions CompactOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = Utf8JsonEncoder.Instance,
+        WriteIndented = false
+    };
+
+    private sealed class Utf8JsonEncoder : JavaScriptEncoder
+    {
+        public static readonly Utf8JsonEncoder Instance = new();
+
+        public override int MaxOutputCharactersPerInputCharacter =>
+            UnsafeRelaxedJsonEscaping.MaxOutputCharactersPerInputCharacter;
+
+        public override bool WillEncode(int unicodeScalar)
+        {
+            if (!Rune.IsValid(unicodeScalar)) return true;
+            if (unicodeScalar > 0xFFFF) return false;
+            return UnsafeRelaxedJsonEscaping.WillEncode(unicodeScalar);
+        }
+
+        public override unsafe int FindFirstCharacterToEncode(char* text, int textLength)
+        {
+            if (textLength < 0) throw new ArgumentOutOfRangeException(nameof(textLength));
+            if (textLength == 0) return -1;
+            ArgumentNullException.ThrowIfNull(text);
+
+            for (int i = 0; i < textLength;)
+            {
+                char c = text[i];
+                if (!char.IsSurrogate(c))
+                {
+                    if (UnsafeRelaxedJsonEscaping.WillEncode(c))
+                        return i;
+                    i++;
+                }
+                else if (char.IsHighSurrogate(c) && i + 1 < textLength && char.IsLowSurrogate(text[i + 1]))
+                {
+                    i += 2;
+                }
+                else
+                {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        public override unsafe bool TryEncodeUnicodeScalar(
+            int unicodeScalar,
+            char* buffer,
+            int bufferLength,
+            out int numberOfCharactersWritten) =>
+            UnsafeRelaxedJsonEscaping.TryEncodeUnicodeScalar(
+                unicodeScalar,
+                buffer,
+                bufferLength,
+                out numberOfCharactersWritten);
+    }
+
     public static string Serialize(FocusTodoStore store) => JsonSerializer.Serialize(store, Options) + "\n";
+
+    public static string SerializeJson<T>(T value, bool indented = true) =>
+        JsonSerializer.Serialize(value, indented ? Options : CompactOptions);
 
     internal static string? Str(JsonNode? node) =>
         node?.GetValueKind() == JsonValueKind.String ? node.GetValue<string>() : null;
@@ -39,7 +104,7 @@ public static class StoreJson
         return title.Length == 0 ? "Focus Todo" : title[..Math.Min(40, title.Length)].TrimEnd();
     }
 
-    internal static string[] CleanTags(IEnumerable<string> tags) => tags
+    public static string[] CleanTags(IEnumerable<string> tags) => tags
         .Select(tag => Regex.Replace(tag.Trim().TrimStart('#'), @"[\s,]+", "-"))
         .Where(tag => tag.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 

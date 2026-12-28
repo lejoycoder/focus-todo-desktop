@@ -1,3 +1,5 @@
+using System.Reflection;
+using System.Text;
 using System.Text.Json.Nodes;
 
 namespace FocusTodo.Tests;
@@ -120,5 +122,100 @@ public class SchemaTests
         Assert.Equal(5, todo.BotChat!.SentAt);
         Assert.Equal(1, todo.BotItem!.ItemNumber);
         Assert.Equal(4, store.Refs.Next["TODO"]);
+    }
+
+    [Fact]
+    public void StoreJsonDoesNotExposeMutableSerializerOptionsPublicly()
+    {
+        const BindingFlags publicStatic = BindingFlags.Public | BindingFlags.Static;
+        Assert.Null(typeof(StoreJson).GetField("Options", publicStatic));
+        Assert.Null(typeof(StoreJson).GetField("CompactOptions", publicStatic));
+        Assert.Null(typeof(StoreJson).GetProperty("Options", publicStatic));
+        Assert.Null(typeof(StoreJson).GetProperty("CompactOptions", publicStatic));
+    }
+
+    [Fact]
+    public void JsonSerializationEmitsRawSupplementaryUtf8AndPreservesRfc8259Escaping()
+    {
+        const string cjkExtB = "\U00020000"; // 𠀀 -> UTF-8 F0 A0 80 80
+        const string emoji = "\U0001F680";   // 🚀 -> UTF-8 F0 9F 9A 80
+        const string literalEscape = @"\uD840\uDC00";
+        var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+
+        // 1. Pure supplementary CJK and Emoji in both indented and compact modes
+        foreach (var indented in new[] { true, false })
+        {
+            var json = StoreJson.SerializeJson(new { text = $"{cjkExtB}字 {emoji}" }, indented);
+            Assert.Contains(cjkExtB, json);
+            Assert.Contains(emoji, json);
+            Assert.DoesNotContain(@"\uD840", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"\uDC00", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"\uD83D", json, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"\uDE80", json, StringComparison.OrdinalIgnoreCase);
+
+            var bytes = strictUtf8.GetBytes(json);
+            Assert.True(bytes.AsSpan().IndexOf(new byte[] { 0xF0, 0xA0, 0x80, 0x80 }) >= 0);
+            Assert.True(bytes.AsSpan().IndexOf(new byte[] { 0xF0, 0x9F, 0x9A, 0x80 }) >= 0);
+            Assert.Equal($"{cjkExtB}字 {emoji}", (string)JsonNode.Parse(json)!["text"]!);
+        }
+
+        // 2. Mixed quotes, backslashes, all control chars (< 0x20), and supplementary scalars
+        var allControls = new string(Enumerable.Range(0, 0x20).Select(c => (char)c).ToArray());
+        var mixed = $"\"{cjkExtB}\\{allControls}{emoji}\"";
+        var mixedJson = StoreJson.SerializeJson(new { mixed }, indented: false);
+        Assert.Contains(cjkExtB, mixedJson);
+        Assert.Contains(emoji, mixedJson);
+        Assert.DoesNotContain(@"\uD840", mixedJson, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(@"\uD83D", mixedJson, StringComparison.OrdinalIgnoreCase);
+        Assert.All(strictUtf8.GetBytes(mixedJson), b => Assert.True(b >= 0x20, $"Raw control byte 0x{b:X2} found in JSON."));
+        Assert.Equal(mixed, (string)JsonNode.Parse(mixedJson)!["mixed"]!);
+
+        // 3. Literal "\uD840\uDC00" stays escaped as literal text and never turns into 𠀀
+        var literalJson = StoreJson.SerializeJson(new { raw = literalEscape }, indented: false);
+        Assert.Contains(@"\\uD840\\uDC00", literalJson);
+        Assert.DoesNotContain(cjkExtB, literalJson);
+        Assert.Equal(literalEscape, (string)JsonNode.Parse(literalJson)!["raw"]!);
+
+        // 4. Isolated/lone surrogates produce valid RFC 8259 JSON without breaking adjacent valid supplementary chars
+        foreach (var (bad, expected) in new[]
+        {
+            ("\uD800", "\uFFFD"),
+            ("\uDC00", "\uFFFD"),
+            ($"a\uD800{cjkExtB}b", $"a\uFFFD{cjkExtB}b"),
+            ($"{cjkExtB}\uDC00", $"{cjkExtB}\uFFFD"),
+            ("\uDC00\uD800", "\uFFFD\uFFFD")
+        })
+        {
+            var badJson = StoreJson.SerializeJson(new { bad }, indented: false);
+            var badBytes = strictUtf8.GetBytes(badJson);
+            var decoded = strictUtf8.GetString(badBytes);
+            var parsed = (string)JsonNode.Parse(decoded)!["bad"]!;
+            Assert.Equal(expected, parsed);
+            if (bad.Contains(cjkExtB, StringComparison.Ordinal))
+            {
+                Assert.Contains(cjkExtB, badJson);
+                Assert.True(badBytes.AsSpan().IndexOf(new byte[] { 0xF0, 0xA0, 0x80, 0x80 }) >= 0);
+            }
+            Assert.DoesNotContain(@"\uD840", badJson, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(@"\uD800", badJson, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // 5. Property names and JS line separators U+2028/U+2029 remain safe while supplementary keys stay raw UTF-8
+        var mapJson = StoreJson.SerializeJson(
+            new Dictionary<string, string> { [cjkExtB] = $"{emoji}\u2028\u2029" },
+            indented: false);
+        Assert.Contains($"\"{cjkExtB}\":\"{emoji}\\u2028\\u2029\"", mapJson);
+
+        // 6. StoreJson.Serialize / StoreJson.Parse round-trip
+        var store = new FocusTodoStore
+        {
+            Todos = [new("id-ext", $"{cjkExtB}字 {emoji} {literalEscape}", 10) { Ref = "TODO-1" }]
+        };
+        var serializedStore = StoreJson.Serialize(store);
+        Assert.Contains(cjkExtB, serializedStore);
+        Assert.Contains(emoji, serializedStore);
+        Assert.Contains(@"\\uD840\\uDC00", serializedStore);
+        var roundTripped = StoreJson.Parse(serializedStore);
+        Assert.Equal($"{cjkExtB}字 {emoji} {literalEscape}", roundTripped.Todos.Single().Text);
     }
 }

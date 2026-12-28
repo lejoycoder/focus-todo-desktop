@@ -31,7 +31,7 @@ public sealed record Todo(string Id, string Text, long CreatedAt = 0) : Extensib
     {
         Done = done,
         DoneAt = done ? now : null,
-        BotItem = !done && BotItem != null ? BotItem with { AutoTicked = false } : BotItem
+        BotItem = !done && BotItem?.AutoTicked == true ? BotItem with { AutoTicked = false } : BotItem
     };
 
     public string? Ref { get; init; }

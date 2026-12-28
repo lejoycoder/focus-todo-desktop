@@ -29,7 +29,7 @@
 - 取第一个非空目录，依次检查去除首尾空白的 `--data-dir`、`ORCA_FOCUS_TODO_DIR`、`~/.orca/focus-todo`。
 - `store.json` 使用 schema v1，包含分类、待办和编号历史。时间为 Unix 毫秒，到期日为本地 `YYYY-MM-DD`。默认分类不可删除。分类标题折叠空白、限 40 个字符，空标题回退到 Focus Todo。归属默认或不存在的分类时省略 `list`。
 - 短编号由 1 至 4 位大写英文字母或数字、连字符和 1 至 9 位无前导零的正整数构成。无项目使用 TODO。项目键小写，优先取单词首字母或紧凑拼写，冲突时尝试其他长度及数字后缀。缺号按创建时间和原顺序补齐，重号保留较早者。移动、改项目和删除均不回收编号。
-- 缺文件只在内存建立空库。损坏 JSON 或更高版本禁止覆盖。桌面写入透传各层未知字段。参考 CLI 在 `7b2c001` 写回时会过滤未知字段，跨端持久信息应限于 v1 契约。
+- 缺文件只在内存建立空库。损坏 JSON 或更高版本禁止覆盖。桌面端与原生 CLI 写入均透传各层未知字段。旧版参考 Node CLI 在 `7b2c001` 写回时会过滤未知字段，过渡期跨端持久信息仍应限于 v1 契约。
 - 写入方遵守同目录 `store.lock` 协议。锁内重读，按 ID 合并增删与字段差异，保留外部新增和删除，规范内容变化后才从同目录临时文件原子替换。监听父目录的创建、删除、变更与改名，防抖 80 ms，过滤自写与相同内容。
 - 待办和分类分别判断手动排序。仅当本地编辑前后共同保留的 ID 相对顺序改变时，才采用本地顺序并将外部新增项放在末尾。否则沿用磁盘最新顺序，移除本地删除项，末尾追加本地新增项。
 - 修改已有 Bot、聊天或事项的子字段时，若另一端已解绑或换绑，保留磁盘上的绑定状态。重开待办只清除原事项的自动勾选标记，事项的 Bot 名、编号或 UID 任一变化都视为换绑。
@@ -37,6 +37,13 @@
   - 默认值：`defaultWindowMode = "desktop"`、`closeToTray = true`、`theme = "dark"`、`drawerWidth = 420`（限 360–560，非正值回退 420，异常历史值加载时自动夹紧自愈）、`drawerCollapseDelayMs = 350`（限 0–10000）、`wideWidth = 1140`、`wideHeight = 740`、`pinned = false`、`sidebarCollapsed = false`、`globalHotkeysEnabled = true`、`includeArchived = false`、`archiveAfterDays = 14`（限 0–3650）、`dueReminders = true`、`autoTickOnItemDone = false`。
   - 平滑迁移：读取旧版（无 `settingsVersion` 或 `< 2`）设置时，自动升级到版本 2，将 `defaultWindowMode` 切换为 `"desktop"`、启用 `closeToTray = true`（若窗口仍为旧默认 920 × 780 且未保存坐标则同步升级至 1140 × 740），完整保留用户已配置的主题、合法抽屉宽度（越界旧值自动夹紧至 `360–560` DIP）、自定义窗口坐标/尺寸、图钉、热键、开机自启、自动归档天数与提醒开关，并透传未知字段。
   - 自启以当前用户 Run 键下的 `FocusTodoDesktop` 为准，只在用户切换时写入。应用设置弹窗集中管理窗口与启动、提醒与归档、全局热键开关及注册状态。
+
+### 原生命令行（`focus-todo.exe`）
+
+- **同目录双入口架构**：在同仓新增极薄 Console 项目 `src/FocusTodo.Cli`（输出 `focus-todo.exe`），仅引用 `FocusTodo.Core`、零 Avalonia / 零 Orca / 零第三方 NuGet 依赖，与 `FocusTodo.Desktop.exe` 框架依赖同目录发布并共用同一份 `FocusTodo.Core.dll`。数据目录解析与桌面端对称：`--data-dir` > `ORCA_FOCUS_TODO_DIR` > `~/.orca/focus-todo`。
+- **命令与帮助契约**：完整实现 6 条大小写敏感子命令：`categories`、`list`、`add`、`done`、`move`、`update`。无参数、`--help`、`-h`、`help` 输出顶层用法（退出码 `0`，显式含 `--bot`、`--data-dir`，故意不含 `--project`）；各子命令支持 `--help`/`-h` 输出简洁用法并返回 `0`，独立 `--` 之后仍严格按位置参数处理。`add`/`update` 静默兼容 `--project`。
+- **严格对齐与安全写入**：`list` 不复用 `TodoQuery`，严格保留 `store.todos` 存储原序（不置顶 `needs_you`），且 `--bot <name|none>` 仅匹配 `todo.bot?.name`（大小写不敏感，`none`/空串仅匹配 `todo.bot == null`，不回退匹配 `botItem`/`botChat`）。所有写操作在 `store.lock` 内显式执行 `StoreJson.Normalize`，默认分类磁盘省略 `list` 而 `--json` 输出始终带 `"list": "default"`，全层未知扩展字段无损透传且 `schemaVersion > 1` 拒绝覆盖。`categories`/`list` 缺文件不落盘。Windows 控制台固定无 BOM UTF-8 与 LF 输出、JSON 不转义中文；错误统一退出码 `1`、`stdout` 为空、`stderr` 输出 `Error: <msg>\n` 或紧凑单行 `{"error":"<msg>"}\n`。
+- **兼容过渡与不改 PATH**：与旧版 Node CLI 共用 `store.json` / `store.lock` 无缝互操作，保留现有 Node 互操作测试作为过渡护栏；发布脚本与安装流程均不修改系统/用户 `PATH` 或注册表。
 
 ### Orca 联动与后台任务
 
@@ -65,6 +72,7 @@
 | M2 | Avalonia 11 抽屉、宽窗、双主题、完整清单、Windows 热键与托盘入口。假时钟、ViewModel、Headless 和真实程序隔离截图验收。 |
 | M3 | 自启、定时归档、提醒、Orca 联动和本地 Release 发布。与 Owner 真机验证物理边缘手感、全局热键、托盘、前台焦点与常驻内存。 |
 | M4（二期 UI 重构与方案 A 精修） | 切换至 `Semi.Avalonia` + `Irihi.Ursa` + `Lucide.Avalonia`；默认标准桌面窗口 + 一键切换右侧抽屉；落地「方案 A · 静墨清单（无框细线阅读流）」单行顶栏、204px 侧栏按 Bot 聚焦与智能分类显隐、居中 760px 阅读列、无渐隐整行子任务展开、已完成内联时间胶囊与 10 张离屏截图验收。 |
+| M5（原生 CLI 同目录双入口） | 新增仅依赖 `FocusTodo.Core` 的原生 `focus-todo.exe`，100% 对齐旧版 Node CLI 六条子命令并补齐 `--data-dir` 与子命令帮助、全层未知字段透传与 `schemaVersion > 1` 防覆盖；纳入 `publish.ps1` 同目录共享 `FocusTodo.Core.dll` 发布与 `check.ps1` 发布态冒烟校验，暂不改动本机 `PATH`。 |
 
 ## 取舍记录
 
@@ -79,3 +87,5 @@
 - 折叠态右边缘触发标签采用 Win32 `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` + `WM_GETMINMAXINFO` 1px 放行 + `SetWindowPos` 物理对齐与内部视觉定宽右对齐双保险，根治 Avalonia 默认 `WS_OVERLAPPED` 窗在 `MinWidth = 0` 时被 Windows `SM_CXMINTRACK`（≈ 136px）撑成肥大蓝块并吞掉下方窗口滚动条点击的缺陷；否掉了仅做视觉右对齐而保留宽透明顶层窗的折中做法。
 - 显式覆盖 Semi.Avalonia 的反色 Tooltip 资源（原浅色白字配白底、深色黑字配深底）并统一 4 级同心圆角（12/10/8/6px）与 5 级语义色优先级选择器；模态弹窗阴影通过独立无子元素底层承载，规避 Avalonia 11.3 HiDPI `RenderTargetBitmap` 下 `BoxShadow` 缩放子元素的渲染缺陷。
 - 核心库独立于 Avalonia，允许无头环境直接验证跨进程数据安全。
+- 原生 CLI 采用同目录双入口框架依赖发布（`FocusTodo.Desktop.exe` 与 `focus-todo.exe` 共用同一份 `FocusTodo.Core.dll`，增量不足 300 KB），复用核心库锁与规范化逻辑；否掉了独立自包含单文件打包与让桌面端直接承担控制台子进程，避免体积膨胀及 WinExe 控制台编码/输出兼容坑。
+- 原生 CLI 保持数据目录 `~/.orca/focus-todo/` 不变且发布脚本暂不修改本机 `PATH`；过渡期保留旧版 Node CLI 互操作测试并要求新旧 CLI 可交替读写同一目录，降低切换风险。
