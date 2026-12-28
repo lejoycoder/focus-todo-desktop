@@ -147,7 +147,7 @@ public partial class MainView
         DialogHeader.Margin = drawerMode ? new Thickness(16, 16, 14, 0) : new Thickness(22, 20, 18, 0);
         DialogFooterBar.Padding = drawerMode ? new Thickness(16, 12) : new Thickness(22, 14);
 
-        DialogBadgeIcon.Content = Icons.Create(icon, 18, Paint("AccentInk"));
+        DialogBadgeIcon.Content = BindResource(Icons.Create(icon, 18), TemplatedControl.ForegroundProperty, "AccentInk");
         DialogTitle.Text = title;
 
         Dialog.Children.Clear();
@@ -194,11 +194,11 @@ public partial class MainView
     private static StackPanel LabeledField(string label, Control control, string? secondary = null)
     {
         var header = Row(6);
-        var title = Label(label, "InkSecondary", 13);
+        var title = Label(label, "InkSecondary", 12.5);
         title.FontWeight = FontWeight.Medium;
         header.Children.Add(title);
         if (!string.IsNullOrEmpty(secondary))
-            header.Children.Add(Label(secondary, "InkMuted", 12));
+            header.Children.Add(Label(secondary, "InkMuted", 11.5));
         return new StackPanel { Spacing = 6, Children = { header, control } };
     }
 
@@ -635,7 +635,7 @@ public partial class MainView
         var lists = vm.Store.Lists.ToArray();
         var listIndex = Array.FindIndex(lists, l => l.Id == (item == null ? vm.CurrentList : item.List ?? "default"));
         var list = Choice(lists.Select(l => l.Title).ToArray(), listIndex < 0 ? 0 : listIndex);
-        var priority = Choice(PriorityLabels, Array.IndexOf(Priorities, item?.Priority ?? "none"));
+        var priority = CreatePriorityComboBox("PriorityChoice", item?.Priority, includeAll: false);
         var originalTags = string.Join(", ", item?.Tags ?? []);
         var tags = new TextBox { Name = "Tags", Watermark = "多个标签以逗号分隔", Text = originalTags };
         var bot = new TextBox { Name = "BotName", Watermark = "可选，输入 Bot 名称", Text = item?.Bot?.Name };
@@ -752,7 +752,7 @@ public partial class MainView
                     List = lists[list.SelectedIndex].Id,
                     Tags = tags.Text == originalTags ? item?.Tags : SplitTags(tags.Text),
                     Due = resolvedDue == item?.Due ? item?.Due : resolvedDue,
-                    Priority = priority.SelectedIndex == 4 ? null : Priorities[priority.SelectedIndex],
+                    Priority = (priority.SelectedItem as PriorityOption)?.Value is string pVal && pVal != "none" ? pVal : null,
                     Bot = string.IsNullOrEmpty(name) ? null : name == item?.Bot?.Name ? item.Bot : new BotRef(name)
                 };
                 if (item == null) await vm.AddAsync(edited);

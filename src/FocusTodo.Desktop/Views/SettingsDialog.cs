@@ -22,13 +22,13 @@ public partial class MainView
         {
             var tb = Label(text, "AccentInk", 12);
             tb.FontWeight = FontWeight.SemiBold;
-            tb.Margin = new Thickness(0, 2, 0, 2);
+            tb.Margin = new Thickness(0, 4, 0, 2);
             return tb;
         }
 
         static Grid SettingRow(string title, Control right)
         {
-            var grid = new Grid { ColumnDefinitions = new("*,Auto"), MinHeight = 30 };
+            var grid = new Grid { ColumnDefinitions = new("*,Auto"), MinHeight = 36 };
             var lbl = Label(title, "InkPrimary", 13);
             lbl.TextWrapping = TextWrapping.Wrap;
             lbl.Margin = new Thickness(0, 0, 12, 0);

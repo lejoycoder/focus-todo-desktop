@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
@@ -29,6 +30,20 @@ public partial class MainView
             yield return MenuOption("解绑对话", () => _ = Run(() => BindAsync(item, true, null)), LucideIconKind.LinkOff);
 
         yield return new Separator();
+
+        var priorityMenu = new MenuItem { Header = "优先级", Icon = Icons.Create(LucideIconKind.Flag, 14) };
+        var currentPriority = item.Priority ?? "none";
+        foreach (var opt in PriorityChoiceOptions)
+        {
+            var nextValue = opt.Value == "none" ? null : opt.Value;
+            bool isCurrent = string.Equals(currentPriority, opt.Value, StringComparison.Ordinal);
+            var choice = MenuOption(opt.Label, () => _ = Run(() => vm.UpdateAsync(item, item with { Priority = nextValue })));
+            choice.Icon = BuildPriorityDot(opt, 8);
+            BindResource(choice, TemplatedControl.ForegroundProperty, opt.InkKey);
+            choice.FontWeight = isCurrent ? FontWeight.SemiBold : (opt.HollowDot ? FontWeight.Normal : FontWeight.Medium);
+            priorityMenu.Items.Add(choice);
+        }
+        yield return priorityMenu;
 
         var move = new MenuItem { Header = "移至分类", Icon = Icons.Create(LucideIconKind.Folder, 14) };
         foreach (var list in vm.Store.Lists)
@@ -61,8 +76,8 @@ public partial class MainView
 
         var del = MenuOption("删除",
             () => Confirm("删除待办", $"确认删除「{CleanTitle(item.Text.Split('\n')[0])}」？", () => vm.DeleteAsync([item])),
-            LucideIconKind.Trash, Paint("RedInk"));
-        del.Foreground = Paint("RedInk");
+            LucideIconKind.Trash);
+        del.Classes.Add("danger");
         yield return del;
     }
 

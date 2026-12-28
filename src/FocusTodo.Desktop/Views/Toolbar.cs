@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -15,8 +16,121 @@ namespace FocusTodo.Desktop.Views;
 public partial class MainView
 {
     private static readonly string[] SortNames = ["优先级", "手动", "到期", "最新", "最旧"];
-    private static readonly string[] Priorities = ["urgent", "high", "medium", "low", "none"];
-    private static readonly string[] PriorityLabels = ["紧急", "高", "中", "低", "无优先级"];
+
+    private sealed record PriorityOption(
+        string? Value,
+        string Label,
+        string InkKey,
+        string DotKey,
+        string BgKey,
+        string BorderKey,
+        bool HollowDot = false);
+
+    private static readonly PriorityOption AllPriorityOption =
+        new(null, "全部优先级", "InkSecondary", "InkMuted", "BgControl", "BorderLine", HollowDot: true);
+
+    private static readonly PriorityOption[] PriorityChoiceOptions =
+    [
+        new("urgent", "紧急", "PriUrgentInk", "PriUrgentDot", "PriUrgentBg", "PriUrgentBorder"),
+        new("high", "高", "PriHighInk", "PriHighDot", "PriHighBg", "PriHighBorder"),
+        new("medium", "中", "PriMediumInk", "PriMediumDot", "PriMediumBg", "PriMediumBorder"),
+        new("low", "低", "PriLowInk", "PriLowDot", "PriLowBg", "PriLowBorder"),
+        new("none", "无优先级", "PriNoneInk", "PriNoneDot", "PriNoneBg", "PriNoneBorder", HollowDot: true)
+    ];
+
+    private static Control BuildPriorityDot(PriorityOption option, double size = 7.5)
+    {
+        if (option.HollowDot)
+        {
+            return BindResource(new Ellipse
+            {
+                Width = size,
+                Height = size,
+                Fill = Brushes.Transparent,
+                StrokeThickness = 1.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center
+            }, Shape.StrokeProperty, option.DotKey);
+        }
+        var dot = BindResource(new Ellipse
+        {
+            Width = size,
+            Height = size,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        }, Shape.FillProperty, option.DotKey);
+        if (option.Value == "urgent")
+        {
+            return BindResource(new Border
+            {
+                Width = size + 4.5,
+                Height = size + 4.5,
+                CornerRadius = new CornerRadius(999),
+                VerticalAlignment = VerticalAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Child = dot
+            }, Border.BackgroundProperty, option.BgKey);
+        }
+        return dot;
+    }
+
+    private static Control BuildPriorityChip(PriorityOption option)
+    {
+        var row = Row(6);
+        row.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(BuildPriorityDot(option, 7.5));
+        var label = Label(option.Label, option.InkKey, 12.5);
+        label.FontWeight = option.HollowDot ? FontWeight.Normal : FontWeight.Medium;
+        row.Children.Add(label);
+
+        if (option.HollowDot)
+        {
+            return new Border
+            {
+                Padding = new Thickness(4, 2),
+                CornerRadius = new CornerRadius(6),
+                Background = Brushes.Transparent,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = row
+            };
+        }
+
+        var chip = new Border
+        {
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(7, 2),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = row
+        };
+        BindResource(chip, Border.BackgroundProperty, option.BgKey);
+        BindResource(chip, Border.BorderBrushProperty, option.BorderKey);
+        return chip;
+    }
+
+    private static ComboBox CreatePriorityComboBox(string name, string? selectedPriority, bool includeAll)
+    {
+        PriorityOption[] items = includeAll
+            ? [AllPriorityOption, .. PriorityChoiceOptions]
+            : PriorityChoiceOptions;
+        string? targetValue = includeAll ? selectedPriority : (selectedPriority ?? "none");
+        int selectedIndex = Array.FindIndex(items, o => string.Equals(o.Value, targetValue, StringComparison.Ordinal));
+        if (selectedIndex < 0) selectedIndex = includeAll ? 0 : items.Length - 1;
+
+        var combo = new ComboBox
+        {
+            Name = name,
+            ItemsSource = items,
+            SelectedIndex = selectedIndex,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            ItemTemplate = new FuncDataTemplate<PriorityOption>((option, _) =>
+                option == null ? new Panel() : BuildPriorityChip(option))
+        };
+        combo.Classes.Add("priority-picker");
+        return combo;
+    }
 
     private static readonly string[] BotDotColors =
         ["#A78BFA", "#38BDF8", "#34D399", "#F59E0B", "#F472B6", "#60A5FA"];
@@ -652,7 +766,7 @@ public partial class MainView
         var q = vm.Query;
         var names = vm.Store.Todos.Select(TodoQuery.ResolvedBotName).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         var bots = Choice(["全部 Bot", "未绑定", .. names], q.Unbound ? 1 : q.Bot == null ? 0 : Array.IndexOf(names, q.Bot) + 2);
-        var priority = Choice(["全部优先级", .. PriorityLabels], Array.IndexOf(Priorities, q.Priority) + 1);
+        var priority = CreatePriorityComboBox("FilterPriorityChoice", q.Priority, includeAll: true);
         var due = Choice(["全部到期日", "已过期", "今天到期", "七天内到期", "无到期日"], (int)q.Due);
         var tags = new TextBox { Watermark = "多个标签以逗号分隔", Text = string.Join(", ", q.Tags) };
 
@@ -696,7 +810,7 @@ public partial class MainView
                 LabeledField("Bot", bots),
                 twoCol,
                 LabeledField("标签", tags),
-                new Border { Height = 1, Background = Paint("BorderLine"), Margin = new Thickness(0, 2) },
+                BindResource(new Border { Height = 1, Margin = new Thickness(0, 2) }, Border.BackgroundProperty, "BorderLine"),
                 LabeledField("完成时间", completed),
                 customDates,
                 includeArchived
@@ -721,7 +835,7 @@ public partial class MainView
             {
                 Bot = selectedBot,
                 Unbound = bots.SelectedIndex == 1,
-                Priority = priority.SelectedIndex == 0 ? null : Priorities[priority.SelectedIndex - 1],
+                Priority = (priority.SelectedItem as PriorityOption)?.Value,
                 Due = (DueFilter)due.SelectedIndex,
                 Tags = SplitTags(tags.Text),
                 Completed = range,

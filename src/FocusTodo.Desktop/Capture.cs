@@ -2,7 +2,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.LogicalTree;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -401,5 +404,343 @@ public static class Capture
             expandedSubtaskCount,
             visibleCompletedCount,
             completedTimePillsVisible);
+    }
+
+    public static readonly IReadOnlyList<string> ShowcaseFiles =
+    [
+        "01-desktop-dark-polished.png",
+        "02-desktop-light-polished.png",
+        "03-drawer-dark-polished.png",
+        "04-drawer-light-polished.png",
+        "05a-edge-handle-dark.png",
+        "05b-edge-handle-light.png",
+        "06-tooltip-plain-dark.png",
+        "07-tooltip-plain-light.png",
+        "08-tooltip-needsyou-dark.png",
+        "09-tooltip-needsyou-light.png",
+        "10-edit-priority-dropdown-dark.png",
+        "11-edit-priority-dropdown-light.png",
+        "12-filter-priority-dark.png",
+        "13-card-menu-dark.png",
+        "14-settings-dialog-dark.png"
+    ];
+
+    public static void RenderShowcase(MainViewModel vm, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var originalStore = vm.Store;
+        var originalSettings = vm.Settings;
+        var previewNow = PreviewTimestamp(vm.TodayDate);
+        bool previewInjected = false;
+
+        var activeTodos = originalStore.Todos.Where(t => t.ArchivedAt == null).ToList();
+        var additions = new List<Todo>();
+        if (!activeTodos.Any(t => !t.Done && t.BotItem?.Status == "needs_you"))
+            additions.Add(CreatePreviewNeedsTodo(previewNow));
+        if (!activeTodos.Any(t => !t.Done && IsExpandableTodo(t)))
+            additions.Add(CreatePreviewExpandableTodo(previewNow));
+        if (!activeTodos.Any(t => t.Done && TodoQuery.MatchesCompletedRange(t, DoneRange.LastSevenDays, vm.TodayDate)))
+            additions.Add(CreatePreviewCompletedTodo(previewNow));
+        if (additions.Count > 0)
+        {
+            vm.SwapMemoryStoreForPreview(originalStore with { Todos = [.. additions, .. originalStore.Todos] });
+            previewInjected = true;
+        }
+
+        vm.Settings = vm.Settings with { Theme = "dark", SidebarCollapsed = false };
+        var view = new MainView(vm, drawer);
+        var window = new Window
+        {
+            Content = view,
+            Width = 1140,
+            Height = 740,
+            SystemDecorations = SystemDecorations.None
+        };
+        window.Show();
+
+        void Pump(Window w)
+        {
+            Dispatcher.UIThread.RunJobs();
+            w.UpdateLayout();
+            AvaloniaHeadlessPlatform.ForceRenderTimerTick(30);
+            Dispatcher.UIThread.RunJobs();
+            w.UpdateLayout();
+        }
+
+        void SaveSnap(string name)
+        {
+            Pump(window);
+            using var bitmap = Snapshot(view);
+            bitmap.Save(Path.Combine(directory, name));
+        }
+
+        void SaveCompositor(string name)
+        {
+            Pump(window);
+            using var frame = window.CaptureRenderedFrame()
+                ?? throw new InvalidOperationException($"Compositor frame capture returned null for '{name}'.");
+            frame.Save(Path.Combine(directory, name));
+        }
+
+        void ClickControl(Control ctrl)
+        {
+            Pump(window);
+            var pt = ctrl.TranslatePoint(new Point(ctrl.Bounds.Width / 2, ctrl.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(pt);
+            window.MouseDown(pt, MouseButton.Left);
+            window.MouseUp(pt, MouseButton.Left);
+            Pump(window);
+        }
+
+        void CaptureEdge(string theme, string fileName)
+        {
+            vm.Settings = vm.Settings with { Theme = theme, SidebarCollapsed = false };
+            using var edgeDrawer = new DrawerStateMachine(TimeProvider.System);
+            using var shell = new DrawerShell(vm, edgeDrawer);
+            shell.Start("drawer");
+            Pump(shell.Edge);
+
+            bool light = theme == "light";
+            var bgHex = light ? "#F4F6F9" : "#181B20";
+            var paneHex = light ? "#FFFFFF" : "#20242C";
+            var lineHex = light ? "#E2E8F0" : "#2B303B";
+            var inkHex = light ? "#1E293B" : "#CBD5E1";
+            var mutedHex = light ? "#64748B" : "#8B95A9";
+            var thumbHex = light ? "#CBD5E1" : "#3B4252";
+            var outerHex = light ? "#E9EEF5" : "#0E1015";
+
+            var bitmaps = new List<Bitmap>();
+            Border RenderPanel(bool hovered, string caption)
+            {
+                shell.SetEdgeHovered(hovered);
+                Pump(shell.Edge);
+                var edgeBmp = new RenderTargetBitmap(
+                    PixelSize.FromSize(new Size(shell.Edge.Width, shell.Edge.Height), 1.0),
+                    new Vector(96, 96));
+                edgeBmp.Render(shell.Edge);
+                bitmaps.Add(edgeBmp);
+
+                var scene = new Grid { Width = 280, Height = 260, Background = Brush.Parse(bgHex) };
+                var txtStack = new StackPanel { Spacing = 8, Margin = new Thickness(16, 22, 22, 16) };
+                txtStack.Children.Add(new TextBlock
+                {
+                    Text = caption, FontSize = 12.5, FontWeight = FontWeight.SemiBold,
+                    Foreground = Brush.Parse(inkHex)
+                });
+                txtStack.Children.Add(new TextBlock
+                {
+                    Text = $"实际窗口尺寸：{shell.Edge.Width:0} × {shell.Edge.Height:0} DIP",
+                    FontSize = 11.5, Foreground = Brush.Parse(mutedHex)
+                });
+                txtStack.Children.Add(new TextBlock
+                {
+                    Text = "右缘布局示意（实体滚动条命中以真机为准）",
+                    FontSize = 11, Foreground = Brush.Parse(mutedHex)
+                });
+                txtStack.Children.Add(new Border { Height = 1, Background = Brush.Parse(lineHex), Margin = new Thickness(0, 6) });
+                foreach (var note in new[]
+                {
+                    "• 贴右缘纯左圆角 (6,0,0,6)",
+                    "• Win32 WS_POPUP + 1px MinTrack",
+                    "• 绝不拉伸成肥大蓝块"
+                })
+                {
+                    txtStack.Children.Add(new TextBlock
+                    {
+                        Text = note, FontSize = 11.5, Foreground = Brush.Parse(inkHex)
+                    });
+                }
+
+                scene.Children.Add(new Border
+                {
+                    Background = Brush.Parse(paneHex),
+                    BorderBrush = Brush.Parse(lineHex),
+                    BorderThickness = new Thickness(0, 0, 1, 0),
+                    Margin = new Thickness(0, 0, 18, 0),
+                    Child = txtStack
+                });
+                scene.Children.Add(new Border
+                {
+                    Width = 6, Height = 72, CornerRadius = new CornerRadius(3),
+                    Background = Brush.Parse(thumbHex),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Top,
+                    Margin = new Thickness(0, 34, 10, 0)
+                });
+                scene.Children.Add(new Image
+                {
+                    Source = edgeBmp,
+                    Width = shell.Edge.Width,
+                    Height = shell.Edge.Height,
+                    Stretch = Stretch.None,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
+                return new Border
+                {
+                    BorderBrush = Brush.Parse(lineHex),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Child = scene
+                };
+            }
+
+            var pair = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 16,
+                Margin = new Thickness(16),
+                Children =
+                {
+                    RenderPanel(false, "静息态（6 × 68 DIP + 琥珀提示点）"),
+                    RenderPanel(true, "悬停态（10 × 76 DIP 轻扩微亮）")
+                }
+            };
+            var hostWin = new Window
+            {
+                Content = pair,
+                Width = 608,
+                Height = 292,
+                Background = Brush.Parse(outerHex),
+                SystemDecorations = SystemDecorations.None
+            };
+            hostWin.Show();
+            try
+            {
+                Pump(hostWin);
+                using var shot = hostWin.CaptureRenderedFrame()
+                    ?? throw new InvalidOperationException($"Edge handle frame capture returned null for '{fileName}'.");
+                shot.Save(Path.Combine(directory, fileName));
+            }
+            finally
+            {
+                hostWin.Close();
+                foreach (var b in bitmaps) b.Dispose();
+            }
+        }
+
+        try
+        {
+            // 1 & 2: Standard Desktop (Dark & Light)
+            SaveSnap("01-desktop-dark-polished.png");
+            vm.Settings = vm.Settings with { Theme = "light" };
+            SaveSnap("02-desktop-light-polished.png");
+
+            // 3 & 4: Right Drawer (Dark & Light)
+            vm.Settings = vm.Settings with { Theme = "dark" };
+            drawer.ShowDrawer();
+            window.Width = 420;
+            window.Height = 780;
+            SaveSnap("03-drawer-dark-polished.png");
+            vm.Settings = vm.Settings with { Theme = "light" };
+            SaveSnap("04-drawer-light-polished.png");
+
+            // Back to Desktop size
+            vm.Settings = vm.Settings with { Theme = "dark" };
+            drawer.ShowDesktop();
+            window.Width = 1140;
+            window.Height = 740;
+            Pump(window);
+
+            // 5a & 5b: Edge Handle (Dark & Light)
+            CaptureEdge("dark", "05a-edge-handle-dark.png");
+            CaptureEdge("light", "05b-edge-handle-light.png");
+
+            // 6 & 7: Plain text ToolTip visibly popped open under hovered toolbar button (Dark & Light)
+            foreach (var (theme, fname) in new[] { ("dark", "06-tooltip-plain-dark.png"), ("light", "07-tooltip-plain-light.png") })
+            {
+                vm.Settings = vm.Settings with { Theme = theme };
+                Pump(window);
+                var tipTarget = view.FindControl<Button>("SwitchToDrawerButton")!;
+                var center = tipTarget.TranslatePoint(new Point(tipTarget.Bounds.Width / 2, tipTarget.Bounds.Height / 2), window)!.Value;
+                window.MouseMove(center);
+                Pump(window);
+                ToolTip.SetPlacement(tipTarget, PlacementMode.Bottom);
+                ToolTip.SetVerticalOffset(tipTarget, 6);
+                ToolTip.SetIsOpen(tipTarget, true);
+                try { SaveCompositor(fname); }
+                finally
+                {
+                    ToolTip.SetIsOpen(tipTarget, false);
+                    Pump(window);
+                }
+            }
+
+            // 8 & 9: Needs you rich ToolTip card visibly popped open (Dark & Light)
+            foreach (var (theme, fname) in new[] { ("dark", "08-tooltip-needsyou-dark.png"), ("light", "09-tooltip-needsyou-light.png") })
+            {
+                vm.Settings = vm.Settings with { Theme = theme };
+                Pump(window);
+                var cardsPanel = view.FindControl<StackPanel>("Cards")!;
+                var needsBtn = cardsPanel.GetVisualDescendants().OfType<Button>()
+                    .First(b => b.Classes.Contains("needs-you-strip"));
+                ToolTip.SetIsOpen(needsBtn, true);
+                try { SaveCompositor(fname); }
+                finally
+                {
+                    ToolTip.SetIsOpen(needsBtn, false);
+                    Pump(window);
+                }
+            }
+
+            // 10 & 11: Edit dialog with Priority dropdown expanded (Dark & Light)
+            foreach (var (theme, fname) in new[] { ("dark", "10-edit-priority-dropdown-dark.png"), ("light", "11-edit-priority-dropdown-light.png") })
+            {
+                vm.Settings = vm.Settings with { Theme = theme };
+                Pump(window);
+                ClickControl(view.FindControl<Button>("AddButton")!);
+                var priCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PriorityChoice");
+                priCombo.SelectedIndex = 1; // 高
+                priCombo.IsDropDownOpen = true;
+                try { SaveCompositor(fname); }
+                finally
+                {
+                    priCombo.IsDropDownOpen = false;
+                    ClickControl(view.FindControl<Button>("DialogClose")!);
+                }
+            }
+
+            // 12: Filter dialog with Priority dropdown expanded (Dark)
+            vm.Settings = vm.Settings with { Theme = "dark" };
+            Pump(window);
+            ClickControl(view.FindControl<Button>("Filter")!);
+            var filterPri = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "FilterPriorityChoice");
+            filterPri.SelectedIndex = 2; // 高
+            filterPri.IsDropDownOpen = true;
+            try { SaveCompositor("12-filter-priority-dark.png"); }
+            finally
+            {
+                filterPri.IsDropDownOpen = false;
+                ClickControl(view.FindControl<Button>("DialogClose")!);
+            }
+
+            // 13: Card "..." MenuFlyout expanded (Dark)
+            var moreBtn = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants().OfType<Button>()
+                .First(b => b.Name == "More");
+            var flyout = (MenuFlyout)moreBtn.Flyout!;
+            flyout.ShowAt(moreBtn);
+            try { SaveCompositor("13-card-menu-dark.png"); }
+            finally
+            {
+                flyout.Hide();
+                Pump(window);
+            }
+
+            // 14: Settings dialog (Dark)
+            view.ShowSettings();
+            SaveSnap("14-settings-dialog-dark.png");
+            ClickControl(view.FindControl<Button>("DialogClose")!);
+        }
+        finally
+        {
+            vm.Settings = originalSettings;
+            window.Close();
+            if (previewInjected) vm.SwapMemoryStoreForPreview(originalStore);
+        }
+
+        ValidateOutput(directory, ShowcaseFiles);
     }
 }

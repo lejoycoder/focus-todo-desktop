@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -12,6 +13,219 @@ namespace FocusTodo.Tests;
 
 public class DesktopLifetimeTests
 {
+    [Fact]
+    public async Task NativeEdgeHandleRealignsAfterWmDpiChangedOnHiddenDesktopAndDisposesCleanly()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var temp = Directory.CreateTempSubdirectory("focus-native-dpi-");
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo("dotnet")
+            {
+                ArgumentList = { typeof(DesktopLifetimeTests).Assembly.Location, "--native-edge-dpi", temp.FullName },
+                Environment = { ["ORCA_FOCUS_TODO_DIR"] = temp.FullName, ["TEMP"] = temp.FullName,
+                    ["TMP"] = temp.FullName, ["TMPDIR"] = temp.FullName },
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true
+            })!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    await process.WaitForExitAsync();
+                }
+            }
+            Assert.True(process.ExitCode == 0, $"Exit={process.ExitCode}\nSTDOUT:\n{await stdout}\nSTDERR:\n{await stderr}");
+        }
+        finally { temp.Delete(true); }
+    }
+
+    private const uint WmDpiChanged = 0x02E0u;
+    private const uint GenericAll = 0x10000000u;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Win32Rect
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CreateDesktopW(string lpszDesktop, nint lpszDevice, nint pDevmode, uint dwFlags, uint dwDesiredAccess, nint lpsa);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetThreadDesktop(nint hDesktop);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint GetThreadDesktop(uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool CloseDesktop(nint hDesktop);
+
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool GetWindowRect(nint hwnd, out Win32Rect rect);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern nint SendMessageW(nint hwnd, uint msg, nint wParam, nint lParam);
+
+    private static int RunNativeEdgeDpiChild(string dataDir)
+    {
+        if (!OperatingSystem.IsWindows()) return 0;
+
+        Exception? workerError = null;
+        var thread = new Thread(() =>
+        {
+            nint originalDesktop = GetThreadDesktop(GetCurrentThreadId());
+            nint hiddenDesktop = CreateDesktopW($"FocusTodoDpi_{Guid.NewGuid():N}", 0, 0, 0, GenericAll, 0);
+            if (hiddenDesktop == 0)
+                throw new InvalidOperationException($"CreateDesktopW failed: {Marshal.GetLastWin32Error()}");
+            try
+            {
+                if (!SetThreadDesktop(hiddenDesktop))
+                    throw new InvalidOperationException($"SetThreadDesktop failed: {Marshal.GetLastWin32Error()}");
+                if (GetThreadDesktop(GetCurrentThreadId()) != hiddenDesktop)
+                    throw new InvalidOperationException("Thread did not switch to isolated hidden desktop.");
+
+                var paths = new StorePaths(dataDir);
+                var vm = new MainViewModel(paths, TimeProvider.System);
+                vm.LoadAsync().GetAwaiter().GetResult();
+
+                AppBuilder.Configure<App>()
+                    .UseWin32()
+                    .UseSkia()
+                    .SetupWithoutStarting();
+
+                using var drawer = new DrawerStateMachine(TimeProvider.System);
+                using var shell = new DrawerShell(vm, drawer);
+                shell.Start("drawer");
+
+                void DrainUi()
+                {
+                    var frame = new DispatcherFrame();
+                    Dispatcher.UIThread.Post(() => frame.Continue = false, DispatcherPriority.SystemIdle);
+                    Dispatcher.UIThread.PushFrame(frame);
+                }
+
+                DrainUi();
+
+                var handle = shell.Edge.TryGetPlatformHandle();
+                if (handle is not { HandleDescriptor: "HWND", Handle: var hwnd } || hwnd == 0)
+                    throw new InvalidOperationException("Expected native Win32 HWND for Edge window.");
+
+                var screen = shell.Main.Screens.Primary ?? shell.Main.Screens.All.First();
+                var area = screen.WorkingArea;
+                var baseScale = shell.Edge.RenderScaling > 0 && double.IsFinite(shell.Edge.RenderScaling)
+                    ? shell.Edge.RenderScaling
+                    : screen.Scaling;
+                int baseDpi = (int)Math.Round(baseScale * 96.0);
+                int altDpi = baseDpi == 144 ? 192 : 144;
+                double altScale = altDpi / 96.0;
+
+                var baseGeo = DrawerShell.ComputeEdgeHandleGeometry(false, area, baseScale);
+                var altGeo = DrawerShell.ComputeEdgeHandleGeometry(false, area, altScale);
+
+                void SendDpiChanged(int dpi, Win32Rect suggested)
+                {
+                    nint wParam = (nint)((dpi << 16) | (dpi & 0xFFFF));
+                    nint ptr = Marshal.AllocHGlobal(Marshal.SizeOf<Win32Rect>());
+                    try
+                    {
+                        Marshal.StructureToPtr(suggested, ptr, fDeleteOld: false);
+                        SendMessageW(hwnd, WmDpiChanged, wParam, ptr);
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(ptr);
+                    }
+                }
+
+                // Verify initial right-edge alignment.
+                if (!GetWindowRect(hwnd, out var initialRect))
+                    throw new InvalidOperationException("GetWindowRect failed initially.");
+                if (initialRect.Right != area.Right)
+                    throw new InvalidOperationException(
+                        $"Initial Edge rect drifted: left={initialRect.Left}, right={initialRect.Right}, expectedRight={area.Right}");
+
+                // Transition 1: baseDpi -> altDpi with suggested rect shifted left 25 px.
+                var suggestedAlt = new Win32Rect
+                {
+                    Left = area.Right - altGeo.PhysicalWidth - 25,
+                    Top = altGeo.Position.Y,
+                    Right = area.Right - 25,
+                    Bottom = altGeo.Position.Y + altGeo.PhysicalHeight
+                };
+                SendDpiChanged(altDpi, suggestedAlt);
+                DrainUi();
+
+                if (!GetWindowRect(hwnd, out var rectAlt))
+                    throw new InvalidOperationException("GetWindowRect failed after first WM_DPICHANGED.");
+                if (rectAlt.Right != area.Right ||
+                    rectAlt.Right - rectAlt.Left != altGeo.PhysicalWidth ||
+                    rectAlt.Bottom - rectAlt.Top != altGeo.PhysicalHeight)
+                {
+                    throw new InvalidOperationException(
+                        $"After {baseDpi}->{altDpi} WM_DPICHANGED: got [{rectAlt.Left},{rectAlt.Top},{rectAlt.Right},{rectAlt.Bottom}] " +
+                        $"({rectAlt.Right - rectAlt.Left}x{rectAlt.Bottom - rectAlt.Top}), expected right={area.Right} ({altGeo.PhysicalWidth}x{altGeo.PhysicalHeight}).");
+                }
+
+                // Transition 2: altDpi -> baseDpi with exact slim physical size (unchanged DIP 6x68) shifted left 25 px.
+                var suggestedBack = new Win32Rect
+                {
+                    Left = area.Right - baseGeo.PhysicalWidth - 25,
+                    Top = baseGeo.Position.Y,
+                    Right = area.Right - 25,
+                    Bottom = baseGeo.Position.Y + baseGeo.PhysicalHeight
+                };
+                SendDpiChanged(baseDpi, suggestedBack);
+                DrainUi();
+
+                if (!GetWindowRect(hwnd, out var rectBack))
+                    throw new InvalidOperationException("GetWindowRect failed after return WM_DPICHANGED.");
+                if (rectBack.Right != area.Right ||
+                    rectBack.Left != area.Right - baseGeo.PhysicalWidth ||
+                    rectBack.Right - rectBack.Left != baseGeo.PhysicalWidth ||
+                    rectBack.Bottom - rectBack.Top != baseGeo.PhysicalHeight)
+                {
+                    throw new InvalidOperationException(
+                        $"After {altDpi}->{baseDpi} WM_DPICHANGED: got [{rectBack.Left},{rectBack.Top},{rectBack.Right},{rectBack.Bottom}] " +
+                        $"({rectBack.Right - rectBack.Left}x{rectBack.Bottom - rectBack.Top}), expected right={area.Right} ({baseGeo.PhysicalWidth}x{baseGeo.PhysicalHeight}).");
+                }
+
+                // Transition 3: Trigger WM_DPICHANGED then dispose immediately before draining -> must not throw.
+                SendDpiChanged(altDpi, suggestedAlt);
+                shell.Dispose();
+                DrainUi();
+            }
+            catch (Exception ex)
+            {
+                workerError = ex;
+            }
+            finally
+            {
+                if (originalDesktop != 0) SetThreadDesktop(originalDesktop);
+                CloseDesktop(hiddenDesktop);
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (workerError != null)
+        {
+            Console.Error.WriteLine(workerError);
+            return 1;
+        }
+        return 0;
+    }
+
     [Theory]
     [InlineData(false, false, true)]
     [InlineData(true, false, true)]
@@ -77,6 +291,8 @@ public class DesktopLifetimeTests
     [STAThread]
     private static int Main(string[] args)
     {
+        if (args[0] == "--native-edge-dpi")
+            return RunNativeEdgeDpiChild(args[1]);
         if (args[0] == "--slow-cli")
         {
             var file = args[Array.IndexOf(args, "--body-file") + 1];

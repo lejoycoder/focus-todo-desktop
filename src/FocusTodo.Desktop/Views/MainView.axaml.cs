@@ -319,8 +319,18 @@ public partial class MainView : UserControl
     private static IBrush Paint(string key) =>
         (IBrush)Application.Current!.FindResource(Application.Current!.ActualThemeVariant, key)!;
 
+    private static T BindResource<T>(T target, AvaloniaProperty property, string key)
+        where T : StyledElement
+    {
+        target.Bind(property, target.GetResourceObservable(key));
+        return target;
+    }
+
     private static TextBlock Label(string text, string color = "InkPrimary", double size = 13) =>
-        new() { Text = text, FontSize = size, Foreground = Paint(color), VerticalAlignment = VerticalAlignment.Center };
+        BindResource(
+            new TextBlock { Text = text, FontSize = size, VerticalAlignment = VerticalAlignment.Center },
+            TextBlock.ForegroundProperty,
+            color);
 
     private static StackPanel Row(double spacing = 6) => new() { Orientation = Orientation.Horizontal, Spacing = spacing };
 
