@@ -167,7 +167,7 @@ public partial class MainView
         more.Name = "More";
         more.Width = drawerMode ? 26 : 29;
         more.Height = drawerMode ? 26 : 28;
-        more.Flyout = BuildMenu(CardOptions(item));
+        more.Flyout = BuildMenu(() => CardOptions(item));
         actions.Children.Add(more);
 
         var metaPanel = BuildMetaStrip(item, out bool inlineFriendly);
@@ -206,7 +206,6 @@ public partial class MainView
             var titleLine = lines.Length > 0 ? lines[0] : "";
             var titleBlock = Markdown(titleLine, first: true, done: item.Done, drawerMode: drawerMode);
             titleBlock.VerticalAlignment = VerticalAlignment.Top;
-            titleBlock.DoubleTapped += (_, _) => Edit(item);
             var preview = new Border
             {
                 Name = "Preview",
@@ -232,7 +231,6 @@ public partial class MainView
         {
             var titleBlock = Markdown(lines[0], first: true, done: item.Done, drawerMode: drawerMode);
             titleBlock.VerticalAlignment = VerticalAlignment.Top;
-            titleBlock.DoubleTapped += (_, _) => Edit(item);
             var titleClip = new Border
             {
                 ClipToBounds = true,
@@ -370,7 +368,7 @@ public partial class MainView
             Child = inner,
             Tag = item
         };
-        EnableDrag(card, item, expand);
+        EnableCardInteractions(card, item);
         return card;
     }
 

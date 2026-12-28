@@ -1,5 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Diagnostics;
+using Avalonia.Controls.Primitives;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
@@ -1157,6 +1159,412 @@ public class ViewTests : IDisposable
 
             Assert.Equal(DoneRange.Any, vm.Query.Completed);
             Assert.False(view.FindControl<Border>("BannerCard")!.IsVisible);
+        }
+        finally { window.Close(); }
+    }
+
+    private static MenuFlyoutPresenter AssertOpenMenuFlyoutPresenter(Window window, MenuFlyout? flyout = null)
+    {
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        MenuFlyoutPresenter? presenter = null;
+        if (flyout is IPopupHostProvider provider)
+        {
+            Assert.True(flyout.IsOpen, "Expected MenuFlyout.IsOpen to be true");
+            presenter = (provider.PopupHost as ContentControl)?.Content as MenuFlyoutPresenter;
+        }
+        else
+        {
+            var overlay = OverlayLayer.GetOverlayLayer(window);
+            presenter = overlay?.GetVisualDescendants().OfType<MenuFlyoutPresenter>().FirstOrDefault();
+        }
+        Assert.NotNull(presenter);
+        Assert.True(presenter.IsVisible, "MenuFlyoutPresenter must be visible");
+        Assert.True(presenter.ItemCount > 0, $"MenuFlyoutPresenter rendered 0 items (Bounds={presenter.Bounds})");
+        Assert.True(presenter.Bounds.Width > 60 && presenter.Bounds.Height > 30,
+            $"MenuFlyoutPresenter collapsed to empty box: Bounds={presenter.Bounds}");
+        return presenter;
+    }
+
+    [AvaloniaFact]
+    public async Task CardMoreMenuOpensRenderedPopupWithAllItemsAndClickingEditOpensDialog()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("研发");
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("active", "检查待办卡片菜单\n附带正文", 1)
+        {
+            BotItem = new("Desk", 9) { Status = "needs_you", Summary = "待确认" },
+            BotChat = new("Desk", 1) { ChatId = "chat:9", Title = "菜单排查" }
+        });
+        await vm.AddAsync(new Todo("arch", "已归档任务", 2) { ArchivedAt = 100 });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var renderedItems = presenter.GetVisualDescendants().OfType<MenuItem>().ToList();
+            var headers = renderedItems.Select(m => m.Header as string ?? "").ToList();
+            Assert.Contains("编辑", headers);
+            Assert.Contains("换绑 Item", headers);
+            Assert.Contains("解绑 Item", headers);
+            Assert.Contains("换绑对话", headers);
+            Assert.Contains("解绑对话", headers);
+            Assert.Contains("移至分类", headers);
+            Assert.Contains("卡色", headers);
+            Assert.Contains("归档", headers);
+            Assert.Contains("删除", headers);
+            Assert.DoesNotContain(headers, h => h.Contains("Move up", StringComparison.OrdinalIgnoreCase)
+                || h.Contains("Move down", StringComparison.OrdinalIgnoreCase)
+                || h.Contains("上移") || h.Contains("下移"));
+            Assert.All(renderedItems, item =>
+                Assert.True(item.Bounds.Width > 60 && item.Bounds.Height >= 20,
+                    $"MenuItem '{item.Header}' had collapsed bounds {item.Bounds}"));
+
+            // Close and reopen to verify repeatable rendering.
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(menu.IsOpen);
+            Click(window, more);
+            presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+
+            // Real pointer click on the rendered "编辑" MenuItem inside the popup.
+            var editItem = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "编辑"));
+            Click(window, editItem);
+            window.UpdateLayout();
+            Assert.False(menu.IsOpen);
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+            Assert.Equal("编辑待办", view.FindControl<TextBlock>("DialogTitle")!.Text);
+            Assert.Equal("检查待办卡片菜单\n附带正文",
+                view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor").Text);
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            window.UpdateLayout();
+
+            // Verify archived card shows rendered "移出归档" item.
+            Click(window, view.FindControl<Button>("NavArchived")!);
+            window.UpdateLayout();
+            var archivedMore = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, archivedMore);
+            var archivedMenu = Assert.IsType<MenuFlyout>(archivedMore.Flyout);
+            var archivedPresenter = AssertOpenMenuFlyoutPresenter(window, archivedMenu);
+            var archivedHeaders = archivedPresenter.GetVisualDescendants().OfType<MenuItem>()
+                .Select(m => m.Header as string ?? "").ToList();
+            Assert.Contains("移出归档", archivedHeaders);
+            archivedMenu.Hide();
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ToolbarSortDrawerMenusAndSidebarManageOpenWithRenderedItems()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("研发");
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("n1", "需决策项", 1) { BotItem = new("Desk", 1) { Status = "needs_you" } });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            // Desktop top bar Sort menu
+            var sort = view.FindControl<Button>("Sort")!;
+            Click(window, sort);
+            var sortPresenter = AssertOpenMenuFlyoutPresenter(window, sort.Flyout as MenuFlyout);
+            var sortItems = sortPresenter.GetVisualDescendants().OfType<MenuItem>().ToList();
+            Assert.Equal(5, sortItems.Count);
+            Click(window, sortItems.Single(m => Equals(m.Header, "最新")));
+            Assert.Equal(TodoSort.Newest, vm.Query.Sort);
+
+            // Sidebar category "..." Manage button opens category management dialog
+            Click(window, view.FindControl<Button>("Manage")!);
+            window.UpdateLayout();
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+            Assert.Equal("管理分类", view.FindControl<TextBlock>("DialogTitle")!.Text);
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            window.UpdateLayout();
+            Assert.False(view.FindControl<Border>("Overlay")!.IsVisible);
+
+            // Drawer mode: DrawerSort & DrawerViewSelector menus
+            drawer.ShowDrawer();
+            window.Width = 420;
+            window.UpdateLayout();
+
+            var drawerSort = view.FindControl<Button>("DrawerSort")!;
+            Click(window, drawerSort);
+            var drawerSortPresenter = AssertOpenMenuFlyoutPresenter(window, drawerSort.Flyout as MenuFlyout);
+            Click(window, drawerSortPresenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "到期")));
+            Assert.Equal(TodoSort.Due, vm.Query.Sort);
+
+            var drawerNav = view.FindControl<Button>("DrawerViewSelector")!;
+            Click(window, drawerNav);
+            var navPresenter = AssertOpenMenuFlyoutPresenter(window, drawerNav.Flyout as MenuFlyout);
+            var navItems = navPresenter.GetVisualDescendants().OfType<MenuItem>().ToList();
+            Assert.Contains(navItems, m => (m.Header as string)?.StartsWith("研发") == true);
+            Click(window, navItems.Single(m => (m.Header as string)?.StartsWith("需我决策") == true));
+            Assert.Equal(SmartView.NeedsYou, vm.ActiveSmartView);
+        }
+        finally { window.Close(); }
+    }
+
+    private static void DoubleClickAt(Window window, Point at)
+    {
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        window.MouseMove(at);
+        window.MouseDown(at, MouseButton.Left);
+        window.MouseUp(at, MouseButton.Left);
+        window.MouseDown(at, MouseButton.Left);
+        window.MouseUp(at, MouseButton.Left);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+    }
+
+    private static void DoubleClick(Window window, Control control)
+    {
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        var at = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+        DoubleClickAt(window, at);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, 1140)]
+    [InlineData(true, 420)]
+    public async Task DoubleClickingTodoCardTitleBodyAndBlankAreaOpensEditDialogInDesktopAndDrawer(bool drawerMode, double width)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        var longText = "长待办标题\n正文1\n正文2\n正文3\n正文4\n正文5\n正文6";
+        var checklistText = "- [ ] 首行子任务\n- [x] 第二子任务";
+        await vm.AddAsync(new Todo("short", "短标题", 1));
+        await vm.AddAsync(new Todo("long", longText, 2));
+        await vm.AddAsync(new Todo("steps", checklistText, 3));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        if (drawerMode) drawer.ShowDrawer();
+        else drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = width, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Border CardFor(string id) => view.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is Todo t && t.Id == id);
+            void AssertEditOpenAndClose(string expectedText)
+            {
+                Assert.True(view.FindControl<Border>("Overlay")!.IsVisible, "Expected edit dialog overlay to open");
+                Assert.Equal("编辑待办", view.FindControl<TextBlock>("DialogTitle")!.Text);
+                Assert.Equal(expectedText,
+                    view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor").Text);
+                window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                Assert.False(view.FindControl<Border>("Overlay")!.IsVisible);
+            }
+
+            // 1. Double-click title of short card
+            var shortTitle = CardFor("short").GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "短标题");
+            DoubleClick(window, shortTitle);
+            AssertEditOpenAndClose("短标题");
+
+            // 2. Double-click blank area inside short card (padding / right of short text, left of action buttons)
+            var shortCard = CardFor("short");
+            var blankPoint = shortCard.TranslatePoint(new Point(shortCard.Bounds.Width - 95, shortCard.Bounds.Height - 4), window)!.Value;
+            var hit = window.InputHitTest(blankPoint) as Visual;
+            Assert.NotNull(hit);
+            Assert.Equal(shortCard, hit);
+            DoubleClickAt(window, blankPoint);
+            AssertEditOpenAndClose("短标题");
+
+            // 3. Double-click body of long expandable card (must open edit instead of swallowing click 1 to expand)
+            var longCard = CardFor("long");
+            Assert.True(longCard.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText").IsVisible);
+            var longBodyLine = longCard.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "正文1");
+            DoubleClick(window, longBodyLine);
+            AssertEditOpenAndClose(longText);
+
+            // 4. Double-click blank area of checklist-first card and verify saving edits works
+            var stepsCard = CardFor("steps");
+            var stepsBlank = stepsCard.TranslatePoint(new Point(stepsCard.Bounds.Width - 95, stepsCard.Bounds.Height - 4), window)!.Value;
+            DoubleClickAt(window, stepsBlank);
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+            var editor = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+            Assert.Equal(checklistText, editor.Text);
+            editor.Focus();
+            editor.Text = "- [ ] 双击保存后\n- [x] 第二子任务";
+            var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (vm.Store.Todos.Any(t => t.Id == "steps" && t.Text.StartsWith("- [ ] 双击保存后")))
+                    saved.TrySetResult();
+            };
+            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+            await saved.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.False(view.FindControl<Border>("Overlay")!.IsVisible);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task DoubleClickingInteractiveControlsInsideCardDoesNotOpenEditDialog()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        var runner = new RecordingRunner();
+        vm.Connect(new(runner), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("rich", "富交互卡片\n- [ ] 子任务项\n行2\n行3\n行4\n行5\n行6", 1)
+        {
+            Bot = new("LocalBot"),
+            BotItem = new("LocalBot", 42) { Status = "needs_you", ChatId = "chat:item", Summary = "等待决策" },
+            BotChat = new("LocalBot", 2) { ChatId = "chat:other", Title = "另一会话" }
+        });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Border Card() => view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "rich");
+            void AssertEditDialogDidNotOpen(string controlName)
+            {
+                var overlay = view.FindControl<Border>("Overlay")!;
+                var title = view.FindControl<TextBlock>("DialogTitle")!.Text;
+                Assert.False(overlay.IsVisible && title == "编辑待办",
+                    $"Double-clicking {controlName} falsely opened the Edit dialog");
+            }
+
+            // 1. Subtask CheckBox
+            var subCheck = Card().GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name != "Complete");
+            DoubleClick(window, subCheck);
+            AssertEditDialogDidNotOpen("subtask CheckBox");
+
+            // 2. Expand/Collapse button
+            var expand = Card().GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText");
+            Assert.True(expand.IsVisible);
+            DoubleClick(window, expand);
+            AssertEditDialogDidNotOpen("ExpandText Button");
+
+            // 3. Needs you / Item jump button
+            var itemBtn = Card().GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == "等待决策").FindAncestorOfType<Button>()!;
+            DoubleClick(window, itemBtn);
+            AssertEditDialogDidNotOpen("Item status Button");
+
+            // 4. Bound Chat link button
+            var chatBtn = Card().GetVisualDescendants().OfType<TextBlock>()
+                .Single(t => t.Text == "另一会话").FindAncestorOfType<Button>()!;
+            DoubleClick(window, chatBtn);
+            AssertEditDialogDidNotOpen("Chat link Button");
+
+            // 5. Paper-plane Send button (opens Send dialog, never Edit dialog)
+            var sendBtn = Card().GetVisualDescendants().OfType<Button>().Single(b => b.Name == "Send");
+            DoubleClick(window, sendBtn);
+            AssertEditDialogDidNotOpen("Send Button");
+            if (view.FindControl<Border>("Overlay")!.IsVisible)
+            {
+                window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+
+            // 6. More ("...") menu button
+            var moreBtn = Card().GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            DoubleClick(window, moreBtn);
+            AssertEditDialogDidNotOpen("More Button");
+            moreBtn.Flyout?.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+            // 7. Main CheckBox (Complete)
+            var mainCheck = Card().GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            DoubleClick(window, mainCheck);
+            AssertEditDialogDidNotOpen("Complete CheckBox");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task CardDragRequiresMovementThresholdAndPreservesReorderAndMove()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("目标分类");
+        var targetList = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("first", "卡片甲", 1));
+        await vm.AddAsync(new Todo("second", "卡片乙", 2));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var firstTitle = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "卡片甲");
+            var start = firstTitle.TranslatePoint(new Point(10, 10), window)!.Value;
+
+            // Sub-threshold movement (3px) does NOT start a drag or mutate store or open edit.
+            window.MouseMove(start);
+            window.MouseDown(start, MouseButton.Left);
+            window.MouseMove(new Point(start.X + 3, start.Y + 2), RawInputModifiers.LeftMouseButton);
+            window.MouseUp(new Point(start.X + 3, start.Y + 2), MouseButton.Left);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(view.FindControl<Border>("Overlay")!.IsVisible);
+            Assert.Equal(["first", "second"], vm.Open.Select(t => t.Id).ToArray());
+
+            // Dragging >= threshold onto second card reorders manually (from a distinct point so it is not a double-click).
+            var reorderStart = firstTitle.TranslatePoint(new Point(60, 10), window)!.Value;
+            var secondCard = view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "second");
+            var secondCenter = secondCard.TranslatePoint(new Point(secondCard.Bounds.Width / 2, secondCard.Bounds.Height / 2), window)!.Value;
+            var reordered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (vm.Query.Sort == TodoSort.Manual && vm.Open.First().Id == "second")
+                    reordered.TrySetResult();
+            };
+            window.MouseMove(reorderStart);
+            window.MouseDown(reorderStart, MouseButton.Left);
+            window.MouseMove(secondCenter, RawInputModifiers.LeftMouseButton);
+            window.MouseUp(secondCenter, MouseButton.Left);
+            await reordered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(["second", "first"], vm.Open.Select(t => t.Id).ToArray());
+
+            // Dragging >= threshold onto sidebar category moves the card.
+            window.UpdateLayout();
+            var firstTitleAfter = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "卡片甲");
+            var dragStart = firstTitleAfter.TranslatePoint(new Point(20, 10), window)!.Value;
+            var tab = view.GetVisualDescendants().OfType<Button>().Single(b => b.Tag as string == targetList);
+            var tabPoint = tab.TranslatePoint(new Point(24, 14), window)!.Value;
+            var moved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (vm.Store.Todos.Single(t => t.Id == "first").List == targetList)
+                    moved.TrySetResult();
+            };
+            window.MouseMove(dragStart);
+            window.MouseDown(dragStart, MouseButton.Left);
+            window.MouseMove(tabPoint, RawInputModifiers.LeftMouseButton);
+            window.MouseUp(tabPoint, MouseButton.Left);
+            await moved.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(targetList, vm.Store.Todos.Single(t => t.Id == "first").List);
+
+            // Double-click still works after dragging.
+            window.UpdateLayout();
+            var secondTitle = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "卡片乙");
+            DoubleClick(window, secondTitle);
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+            Assert.Equal("编辑待办", view.FindControl<TextBlock>("DialogTitle")!.Text);
+            Assert.Equal("卡片乙", view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor").Text);
         }
         finally { window.Close(); }
     }

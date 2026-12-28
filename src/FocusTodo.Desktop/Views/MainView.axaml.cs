@@ -60,6 +60,7 @@ public partial class MainView : UserControl
         SetupChrome();
         SetupToolbar();
         SetupQuickAdd();
+        SetupCardDrag();
         SetupModalEvents();
 
         AddHandler(KeyDownEvent, HandleKey, RoutingStrategies.Tunnel);
@@ -233,6 +234,7 @@ public partial class MainView : UserControl
         RenderOrcaStatus();
         SyncQuickAddInput();
 
+        ClearCardDrag();
         Cards.Children.Clear();
         if (vm.ArchivedOnly)
         {

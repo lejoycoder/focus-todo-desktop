@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using FocusTodo.Core;
@@ -10,6 +11,10 @@ namespace FocusTodo.Desktop.Views;
 
 public partial class MainView
 {
+    private const double CardDragThreshold = 8;
+    private (Border Card, Todo Source, Point Start, bool Dragging)? cardDrag;
+    private Control? cardDragTarget;
+
     private IEnumerable<object> CardOptions(Todo item)
     {
         yield return MenuOption("编辑", () => Edit(item), LucideIconKind.Pencil);
@@ -60,44 +65,91 @@ public partial class MainView
         yield return del;
     }
 
-    private void EnableDrag(Border card, Todo source, Button expand)
+    private static bool IsCardInteractiveChild(Visual? source, Visual card)
     {
-        Point? start = null;
-        Control? target = null;
-        void Highlight(Control? next)
+        for (var current = source; current != null && current != card; current = current.GetVisualParent())
         {
-            if (target == next) return;
-            if (target != null) target.Opacity = 1;
-            target = next;
-            if (next != null) next.Opacity = 0.65;
+            if (current is Button or CheckBox or TextBox) return true;
         }
+        return false;
+    }
 
+    private void SetupCardDrag()
+    {
+        AddHandler(PointerMovedEvent, OnCardDragMoved, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerReleasedEvent, OnCardDragReleased, RoutingStrategies.Tunnel, handledEventsToo: true);
+        AddHandler(PointerCaptureLostEvent, (_, e) =>
+        {
+            if (e.Source == this) ClearCardDrag();
+        }, RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    private void HighlightCardDragTarget(Control? next)
+    {
+        if (cardDragTarget == next) return;
+        if (cardDragTarget != null) cardDragTarget.Opacity = 1;
+        cardDragTarget = next;
+        if (next != null) next.Opacity = 0.65;
+    }
+
+    private void ClearCardDrag()
+    {
+        cardDrag = null;
+        HighlightCardDragTarget(null);
+    }
+
+    private void OnCardDragMoved(object? sender, PointerEventArgs e)
+    {
+        if (cardDrag is not { } drag) return;
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            ClearCardDrag();
+            return;
+        }
+        var pos = e.GetPosition(this);
+        if (!drag.Dragging)
+        {
+            if (((Vector)(pos - drag.Start)).Length < CardDragThreshold) return;
+            drag = drag with { Dragging = true };
+            cardDrag = drag;
+            e.Pointer.Capture(this);
+        }
+        var hit = this.InputHitTest(pos) as Visual;
+        var nav = hit?.FindAncestorOfType<Button>(true);
+        if (nav?.Tag is string) HighlightCardDragTarget(nav);
+        else HighlightCardDragTarget(hit?.GetSelfAndVisualAncestors().OfType<Border>()
+            .FirstOrDefault(b => b.Tag is Todo && b != drag.Card));
+    }
+
+    private void OnCardDragReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (cardDrag is not { } drag) return;
+        var drop = cardDragTarget?.Tag;
+        var wasDragging = drag.Dragging;
+        ClearCardDrag();
+        if (!wasDragging) return;
+        if (e.Pointer.Captured == this) e.Pointer.Capture(null);
+        e.Handled = true;
+        if (drop is string list) _ = Run(() => vm.MoveAsync(drag.Source, list));
+        else if (drop is Todo todo && todo.Id != drag.Source.Id) _ = Run(() => vm.ReorderAsync(drag.Source, todo));
+    }
+
+    private void EnableCardInteractions(Border card, Todo source)
+    {
+        card.DoubleTapped += (_, e) =>
+        {
+            if (IsCardInteractiveChild(e.Source as Visual, card)) return;
+            ClearCardDrag();
+            e.Handled = true;
+            Edit(source);
+        };
         card.PointerPressed += (_, e) =>
         {
-            if (!e.GetCurrentPoint(card).Properties.IsLeftButtonPressed ||
-                (e.Source as Visual)?.FindAncestorOfType<Button>(true) != null ||
-                (e.Source as Visual)?.FindAncestorOfType<CheckBox>(true) != null) return;
-            start = e.GetPosition(this);
-            e.Pointer.Capture(card);
+            if (e.ClickCount != 1 ||
+                !e.GetCurrentPoint(card).Properties.IsLeftButtonPressed ||
+                IsCardInteractiveChild(e.Source as Visual, card)) return;
+            ClearCardDrag();
+            cardDrag = (card, source, e.GetPosition(this), false);
         };
-        card.PointerMoved += (_, e) =>
-        {
-            if (start == null || ((Vector)(e.GetPosition(this) - start.Value)).Length < 6) return;
-            var hit = this.InputHitTest(e.GetPosition(this)) as Visual;
-            var nav = hit?.FindAncestorOfType<Button>(true);
-            if (nav?.Tag is string) Highlight(nav);
-            else Highlight(hit?.GetSelfAndVisualAncestors().OfType<Border>().FirstOrDefault(b => b.Tag is Todo));
-        };
-        card.PointerReleased += (_, e) =>
-        {
-            if (start == null) return;
-            var drop = target?.Tag;
-            bool click = ((Vector)(e.GetPosition(this) - start.Value)).Length < 6;
-            e.Pointer.Capture(null);
-            if (click && expand.IsVisible) vm.ToggleExpanded(source);
-            else if (drop is string list) _ = Run(() => vm.MoveAsync(source, list));
-            else if (drop is Todo todo) _ = Run(() => vm.ReorderAsync(source, todo));
-        };
-        card.PointerCaptureLost += (_, _) => { start = null; Highlight(null); };
     }
 }
