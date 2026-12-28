@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Diagnostics;
@@ -3982,11 +3983,11 @@ public class ViewTests : IDisposable
     [AvaloniaFact]
     public async Task BindItemPickerLoadsActiveItemsFirstAndFetchesClosedWhenChecked()
     {
-        List<string> calls = [];
+        ConcurrentQueue<string> calls = new();
         var vm = new MainViewModel(paths, TimeProvider.System);
         vm.Connect(new(new CallbackRunner(cmd =>
         {
-            calls.Add(cmd);
+            calls.Enqueue(cmd);
             return cmd switch
             {
                 "bot list --json" => """{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a"},{"name":"Beta","id":"b"}]}}""",
@@ -4030,7 +4031,7 @@ public class ViewTests : IDisposable
             }
             Assert.NotNull(results);
             Assert.Single(results!.Items);
-            Assert.DoesNotContain(calls, c => c.Contains("--all"));
+            Assert.DoesNotContain(calls.ToArray(), c => c.Contains("--all"));
 
             // Check "显示已完成和已取消的事项" -> triggers on-demand --all --limit 100 load
             var includeClosed = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<CheckBox>()
@@ -4044,8 +4045,216 @@ public class ViewTests : IDisposable
                 await Task.Delay(15);
             }
             Assert.Equal(2, results.Items.Count);
-            Assert.Contains("bot item list --bot Alpha --all --limit 100 --json", calls);
-            Assert.Contains("bot item list --bot Beta --all --limit 100 --json", calls);
+            var recorded = calls.ToArray();
+            Assert.Contains("bot item list --bot Alpha --all --limit 100 --json", recorded);
+            Assert.Contains("bot item list --bot Beta --all --limit 100 --json", recorded);
+        }
+        finally { window.Close(); }
+    }
+
+    sealed class AsyncCallbackRunner(Func<string, CancellationToken, Task<string>> run) : FocusTodo.Orca.IProcessRunner
+    {
+        public Task<string> RunAsync(System.Diagnostics.ProcessStartInfo info, CancellationToken token) =>
+            run(string.Join(" ", info.ArgumentList), token);
+    }
+
+    [AvaloniaFact]
+    public async Task BindItemPickerMergesActiveAndClosedItemsWithoutEvictingActiveWhenHistoryHitsLimit()
+    {
+        var closedRows = string.Join(",", Enumerable.Range(2, 100).Select(n =>
+            "{\"uid\":\"closed-" + n + "\",\"number\":" + n + ",\"status\":\"done\",\"title\":\"历史事项" + n + "\",\"updatedAt\":" + (1000 + n) + "}"));
+        var closedPayload = "{\"ok\":true,\"result\":{\"items\":[" + closedRows + "]}}";
+        var activePayload = """{"ok":true,"result":{"items":[{"uid":"active","number":1,"status":"in_progress","title":"唯一活跃事项","updatedAt":500}]}}""";
+
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a"}]}}""",
+            "bot item list --bot Alpha --json" => activePayload,
+            "bot item list --bot Alpha --all --limit 100 --json" => closedPayload,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t1", "待绑定任务", 1));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            async Task<(ListBox Results, CheckBox IncludeClosed)> OpenPickerAndWaitAsync(int expectedCount)
+            {
+                Pump();
+                var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+                Click(window, more);
+                var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+                var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+                var bindItem = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "绑定 Item"));
+                Click(window, bindItem);
+
+                var deadline = Environment.TickCount64 + 3000;
+                ListBox? list = null;
+                while (Environment.TickCount64 < deadline)
+                {
+                    Pump();
+                    list = view.FindControl<StackPanel>("Dialog")?.GetVisualDescendants().OfType<ListBox>().FirstOrDefault();
+                    if (list != null && list.Items.Count == expectedCount) break;
+                    await Task.Delay(15);
+                }
+                Assert.NotNull(list);
+                var cb = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<CheckBox>()
+                    .Single(c => Equals(c.Content, "显示已完成和已取消的事项"));
+                return (list!, cb);
+            }
+
+            // 1. Initial open -> 1 active item.
+            var (results, includeClosed) = await OpenPickerAndWaitAsync(1);
+            int initialCount = results.Items.Count;
+
+            // 2. Check closed -> merges active + 100 closed = 101 items (active is NOT evicted!).
+            includeClosed.IsChecked = true;
+            var deadline = Environment.TickCount64 + 3000;
+            while (Environment.TickCount64 < deadline)
+            {
+                Pump();
+                if (results.Items.Count >= 100) break;
+                await Task.Delay(15);
+            }
+            int checkedCount = results.Items.Count;
+            var checkedUids = results.Items.OfType<ListBoxItem>()
+                .Select(i => ((FocusTodo.Orca.PickerEntry)i.Tag!).Item!.Uid)
+                .ToArray();
+
+            // 3. Uncheck closed -> restores active item (1 item, NOT 0!).
+            includeClosed.IsChecked = false;
+            Pump();
+            int uncheckedCount = results.Items.Count;
+
+            // 4. Close and reopen -> 1 active item.
+            view.FindControl<Button>("DialogClose")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump();
+            var (reopenedResults, _) = await OpenPickerAndWaitAsync(1);
+            int reopenedCount = reopenedResults.Items.Count;
+
+            Assert.Equal((1, 101, 1, 1), (initialCount, checkedCount, uncheckedCount, reopenedCount));
+            Assert.Contains("active", checkedUids);
+            Assert.Equal(101, checkedUids.Distinct().Count());
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task BindItemPickerIgnoresStaleClosedResponseAfterCloseAndReopenAndHandlesUncheckInFlight()
+    {
+        var firstClosedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstClosedGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondClosedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondClosedGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int closedCalls = 0;
+
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new AsyncCallbackRunner((cmd, _) =>
+        {
+            if (cmd == "bot list --json")
+                return Task.FromResult("""{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a"}]}}""");
+            if (cmd == "bot item list --bot Alpha --json")
+                return Task.FromResult("""{"ok":true,"result":{"items":[{"uid":"active-1","number":1,"status":"in_progress","title":"活跃项","updatedAt":10}]}}""");
+            if (cmd == "bot item list --bot Alpha --all --limit 100 --json")
+            {
+                int call = Interlocked.Increment(ref closedCalls);
+                if (call == 1)
+                {
+                    firstClosedStarted.TrySetResult();
+                    return firstClosedGate.Task;
+                }
+                secondClosedStarted.TrySetResult();
+                return secondClosedGate.Task;
+            }
+            return Task.FromResult("""{"ok":true,"result":{}}""");
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t1", "待绑定任务", 1));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            async Task<(ListBox Results, CheckBox IncludeClosed)> OpenPickerAsync()
+            {
+                Pump();
+                var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+                Click(window, more);
+                var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+                var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+                var bindItem = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "绑定 Item"));
+                Click(window, bindItem);
+
+                var deadline = Environment.TickCount64 + 3000;
+                ListBox? list = null;
+                while (Environment.TickCount64 < deadline)
+                {
+                    Pump();
+                    list = view.FindControl<StackPanel>("Dialog")?.GetVisualDescendants().OfType<ListBox>().FirstOrDefault();
+                    if (list != null && list.Items.Count == 1) break;
+                    await Task.Delay(15);
+                }
+                Assert.NotNull(list);
+                var cb = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<CheckBox>()
+                    .Single(c => Equals(c.Content, "显示已完成和已取消的事项"));
+                return (list!, cb);
+            }
+
+            // 1. Open picker, check closed (request #1 stays in flight), then immediately close & reopen picker.
+            var (_, firstClosedBox) = await OpenPickerAsync();
+            firstClosedBox.IsChecked = true;
+            await firstClosedStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+
+            view.FindControl<Button>("DialogClose")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump();
+
+            // Reopen a brand new picker while request #1 is still in flight.
+            var (reopenedList, reopenedClosedBox) = await OpenPickerAsync();
+            Assert.Single(reopenedList.Items);
+            Assert.False(reopenedClosedBox.IsChecked == true);
+
+            // Resolve stale request #1 -> MUST NOT overwrite or alter the reopened picker.
+            firstClosedGate.SetResult("""{"ok":true,"result":{"items":[{"uid":"stale-closed","number":99,"status":"done","title":"陈旧历史项","updatedAt":99}]}}""");
+            await Task.Delay(50);
+            Pump();
+            Assert.Single(reopenedList.Items);
+            Assert.Equal("active-1", ((FocusTodo.Orca.PickerEntry)((ListBoxItem)reopenedList.Items[0]!).Tag!).Item!.Uid);
+
+            // 2. Expire cache, check closed, then uncheck while request #2 is still in flight ->
+            // when request #2 resolves, unchecked state keeps showing only active-1, and re-checking shows both.
+            vm.Bridge!.Catalog.ExpireItems();
+            reopenedClosedBox.IsChecked = true;
+            await secondClosedStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            reopenedClosedBox.IsChecked = false;
+            Pump();
+            Assert.Single(reopenedList.Items);
+
+            secondClosedGate.SetResult("""{"ok":true,"result":{"items":[{"uid":"closed-new","number":2,"status":"done","title":"已结项","updatedAt":20}]}}""");
+            await Task.Delay(50);
+            Pump();
+            Assert.Single(reopenedList.Items);
+            Assert.Equal("active-1", ((FocusTodo.Orca.PickerEntry)((ListBoxItem)reopenedList.Items[0]!).Tag!).Item!.Uid);
+
+            reopenedClosedBox.IsChecked = true;
+            Pump();
+            Assert.Equal(2, reopenedList.Items.Count);
         }
         finally { window.Close(); }
     }

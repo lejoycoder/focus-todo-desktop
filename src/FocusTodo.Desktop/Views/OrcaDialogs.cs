@@ -162,6 +162,16 @@ public partial class MainView
         if (chat && choice != null) await vm.SyncAsync();
     }
 
+    private static PickerEntry[] MergePickerItems(BotItemLink[] activeItems, BotItemLink[] closedItems) =>
+        activeItems.Concat(closedItems)
+            .OrderByDescending(i => i.UpdatedAt)
+            .DistinctBy(i => i.Uid ?? $"{i.BotName.ToLowerInvariant()}#{i.ItemNumber}")
+            .OrderBy(i => i.Status switch { "needs_you" => 0, "in_progress" => 1, "waiting" => 2, "planned" => 3, _ => 4 })
+            .ThenByDescending(i => i.UpdatedAt)
+            .ThenByDescending(i => i.ItemNumber)
+            .Select(PickerEntry.ForItem)
+            .ToArray();
+
     private async Task PickAsync(Todo todo, bool chat)
     {
         if (chat)
@@ -174,22 +184,50 @@ public partial class MainView
         }
 
         bool loadedClosed = false;
-        int requestSeq = 0;
+        bool loadingClosed = false;
+        BotItemLink[] activeItems = [];
+        BotItemLink[] closedItems = [];
         var pickerVersion = dialogVersion + 1;
+
+        void PublishMerged()
+        {
+            if (pickerVersion != dialogVersion) return;
+            populatePicker?.Invoke(MergePickerItems(activeItems, closedItems));
+        }
+
         async Task LoadItemsAsync(bool includeClosed)
         {
-            var seq = Interlocked.Increment(ref requestSeq);
-            var choices = (await Bridge.Catalog.ItemsAsync(vm.Store.Todos, onlyBoundBots: false, includeClosed: includeClosed))
-                .Select(PickerEntry.ForItem).ToArray();
-            if (pickerVersion != dialogVersion || seq != Volatile.Read(ref requestSeq)) return;
-            if (includeClosed) loadedClosed = true;
-            populatePicker?.Invoke(choices);
+            if (includeClosed) loadingClosed = true;
+            try
+            {
+                var fetched = await Bridge.Catalog.ItemsAsync(vm.Store.Todos, onlyBoundBots: false, includeClosed: includeClosed);
+                if (pickerVersion != dialogVersion) return;
+                if (includeClosed)
+                {
+                    closedItems = fetched;
+                    loadedClosed = true;
+                }
+                else
+                {
+                    activeItems = fetched;
+                }
+                PublishMerged();
+            }
+            catch
+            {
+                if (includeClosed && pickerVersion == dialogVersion) PublishMerged();
+                throw;
+            }
+            finally
+            {
+                if (includeClosed) loadingClosed = false;
+            }
         }
 
         ShowPicker(todo, false, [], onIncludeClosedRequested: () =>
         {
             if (loadedClosed) return false;
-            _ = Run(() => LoadItemsAsync(includeClosed: true));
+            if (!loadingClosed) _ = Run(() => LoadItemsAsync(includeClosed: true));
             return true;
         });
         await LoadItemsAsync(includeClosed: false);

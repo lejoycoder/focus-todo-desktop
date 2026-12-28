@@ -235,7 +235,7 @@ public class RuntimeMemoryOptTests
     }
 
     [AvaloniaFact]
-    public void DrawerShellSchedulesHiddenMemoryTrimOnTrayHideAndDrawerCollapseAndCancelsOnRestore()
+    public async Task DrawerShellSchedulesHiddenMemoryTrimOnTrayHideAndDrawerCollapseAndCancelsOnRestore()
     {
         var temp = Directory.CreateTempSubdirectory("focus-trim-shell-");
         try
@@ -245,38 +245,45 @@ public class RuntimeMemoryOptTests
             int trims = 0;
             using var trimmer = new HiddenMemoryTrimmer(clock, () => trims++, scheduleBackground: a => a());
             using var drawer = new DrawerStateMachine(clock);
-            using var shell = new DrawerShell(
+            var shell = new DrawerShell(
                 vm,
                 drawer,
                 clock,
                 new FocusTodo.Desktop.Platform.FixedMotionPreference(false),
                 trimmer);
+            try
+            {
+                shell.Start("desktop");
+                Assert.Equal(0, trims);
 
-            shell.Start("desktop");
-            Assert.Equal(0, trims);
+                // Hide to tray -> cancel before 8s by restoring.
+                drawer.HideToTray();
+                clock.Advance(TimeSpan.FromSeconds(7));
+                Assert.Equal(0, trims);
+                shell.RestoreAndActivate();
+                clock.Advance(TimeSpan.FromSeconds(10));
+                Assert.Equal(0, trims);
 
-            // Hide to tray -> cancel before 8s by restoring.
-            drawer.HideToTray();
-            clock.Advance(TimeSpan.FromSeconds(7));
-            Assert.Equal(0, trims);
-            shell.RestoreAndActivate();
-            clock.Advance(TimeSpan.FromSeconds(10));
-            Assert.Equal(0, trims);
+                // Hide to tray for full 8s -> triggers trim once.
+                drawer.HideToTray();
+                clock.Advance(HiddenMemoryTrimmer.DefaultDebounceDelay);
+                Assert.Equal(1, trims);
 
-            // Hide to tray for full 8s -> triggers trim once.
-            drawer.HideToTray();
-            clock.Advance(HiddenMemoryTrimmer.DefaultDebounceDelay);
-            Assert.Equal(1, trims);
-
-            // Switch to drawer mode, collapse with 200ms slide animation -> trim starts after hide completes.
-            drawer.ShowDrawer();
-            drawer.ToggleVisibility();
-            clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.CollapseDurationMs));
-            shell.StepSlideAnimation();
-            clock.Advance(TimeSpan.FromSeconds(7));
-            Assert.Equal(1, trims);
-            clock.Advance(TimeSpan.FromSeconds(1));
-            Assert.Equal(2, trims);
+                // Switch to drawer mode, collapse with 200ms slide animation -> trim starts after hide completes.
+                drawer.ShowDrawer();
+                drawer.ToggleVisibility();
+                clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.CollapseDurationMs));
+                shell.StepSlideAnimation();
+                clock.Advance(TimeSpan.FromSeconds(7));
+                Assert.Equal(1, trims);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                Assert.Equal(2, trims);
+            }
+            finally
+            {
+                shell.Dispose();
+                await Task.WhenAll(shell.FlushAsync(), shell.View.DrainAsync());
+            }
         }
         finally { temp.Delete(true); }
     }
@@ -290,41 +297,48 @@ public class RuntimeMemoryOptTests
             var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
             var vm = new MainViewModel(new StorePaths(temp.FullName), clock);
             using var drawer = new DrawerStateMachine(clock);
-            using var shell = new DrawerShell(vm, drawer, clock,
+            var shell = new DrawerShell(vm, drawer, clock,
                 new FocusTodo.Desktop.Platform.FixedMotionPreference(false));
+            try
+            {
+                shell.Start("desktop");
+                Assert.True(await Task.Run(() => shell.IsEffectivelyVisible));
 
-            shell.Start("desktop");
-            Assert.True(await Task.Run(() => shell.IsEffectivelyVisible));
+                int syncs = 0;
+                using var scheduler = new OrcaSyncScheduler(
+                    clock,
+                    () => shell.IsEffectivelyVisible,
+                    () => vm.Settings.DueReminders,
+                    () => { syncs++; return Task.CompletedTask; });
+                shell.VisibilityChanged += _ => scheduler.NotifyStateChanged();
+                scheduler.Start();
+                Assert.Equal(1, syncs);
 
-            int syncs = 0;
-            using var scheduler = new OrcaSyncScheduler(
-                clock,
-                () => shell.IsEffectivelyVisible,
-                () => vm.Settings.DueReminders,
-                () => { syncs++; return Task.CompletedTask; });
-            shell.VisibilityChanged += _ => scheduler.NotifyStateChanged();
-            scheduler.Start();
-            Assert.Equal(1, syncs);
+                shell.Main.WindowState = Avalonia.Controls.WindowState.Minimized;
+                Assert.False(await Task.Run(() => shell.IsEffectivelyVisible));
+                // Minimized with reminders enabled -> 60s cadence (no tick at 20s).
+                clock.Advance(TimeSpan.FromSeconds(20));
+                Assert.Equal(1, syncs);
+                clock.Advance(TimeSpan.FromSeconds(40));
+                Assert.Equal(2, syncs);
 
-            shell.Main.WindowState = Avalonia.Controls.WindowState.Minimized;
-            Assert.False(await Task.Run(() => shell.IsEffectivelyVisible));
-            // Minimized with reminders enabled -> 60s cadence (no tick at 20s).
-            clock.Advance(TimeSpan.FromSeconds(20));
-            Assert.Equal(1, syncs);
-            clock.Advance(TimeSpan.FromSeconds(40));
-            Assert.Equal(2, syncs);
+                shell.Main.WindowState = Avalonia.Controls.WindowState.Normal;
+                Assert.True(await Task.Run(() => shell.IsEffectivelyVisible));
+                // Restoring triggers immediate wake sync.
+                Assert.Equal(3, syncs);
 
-            shell.Main.WindowState = Avalonia.Controls.WindowState.Normal;
-            Assert.True(await Task.Run(() => shell.IsEffectivelyVisible));
-            // Restoring triggers immediate wake sync.
-            Assert.Equal(3, syncs);
+                drawer.HideToTray();
+                Assert.False(await Task.Run(() => shell.IsEffectivelyVisible));
 
-            drawer.HideToTray();
-            Assert.False(await Task.Run(() => shell.IsEffectivelyVisible));
-
-            shell.RestoreAndActivate();
-            Assert.True(await Task.Run(() => shell.IsEffectivelyVisible));
-            Assert.Equal(4, syncs);
+                shell.RestoreAndActivate();
+                Assert.True(await Task.Run(() => shell.IsEffectivelyVisible));
+                Assert.Equal(4, syncs);
+            }
+            finally
+            {
+                shell.Dispose();
+                await Task.WhenAll(shell.FlushAsync(), shell.View.DrainAsync());
+            }
         }
         finally { temp.Delete(true); }
     }

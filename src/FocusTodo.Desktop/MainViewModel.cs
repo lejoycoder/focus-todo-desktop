@@ -355,8 +355,8 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     public async Task SaveSettingsAsync(DesktopSettings value)
     {
         Settings = value;
-        await settingWrites.WaitAsync();
-        try { await preferences.SaveAsync(value); }
+        await settingWrites.WaitAsync().ConfigureAwait(false);
+        try { await preferences.SaveAsync(value).ConfigureAwait(false); }
         finally { settingWrites.Release(); }
     }
 

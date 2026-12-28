@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using FocusTodo.Orca;
 
@@ -650,11 +651,11 @@ public class OrcaTests : IDisposable
     [Fact]
     public async Task SyncQueriesOnlyBoundLocalBotsActiveItemsAndSkipsWhenUnbound()
     {
-        List<string> calls = [];
+        ConcurrentQueue<string> calls = new();
         var catalog = new OrcaCatalog(new(new Runner(p =>
         {
             var args = p.ArgumentList.ToArray();
-            calls.Add(string.Join(" ", args));
+            calls.Enqueue(string.Join(" ", args));
             return args switch
             {
                 ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a"},{"name":"B","id":"b"},{"name":"C","id":"c"}]}"""),
@@ -681,17 +682,17 @@ public class OrcaTests : IDisposable
         ];
         var items = await catalog.ItemsAsync(boundTodos, onlyBoundBots: true);
         Assert.Single(items);
-        Assert.Equal(["bot list --json", "bot item list --bot A --json"], calls);
+        Assert.Equal(["bot list --json", "bot item list --bot A --json"], calls.ToArray());
     }
 
     [Fact]
     public async Task ActiveSyncFetchesMissingOpenItemOnceAndSkipsShowForAlreadyClosedItems()
     {
-        List<string> calls = [];
+        ConcurrentQueue<string> calls = new();
         var catalog = new OrcaCatalog(new(new Runner(p =>
         {
             var args = p.ArgumentList.ToArray();
-            calls.Add(string.Join(" ", args));
+            calls.Enqueue(string.Join(" ", args));
             return args switch
             {
                 ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a"}]}"""),
@@ -711,17 +712,17 @@ public class OrcaTests : IDisposable
         var found = Assert.Single(items);
         Assert.Equal("u-open", found.Uid);
         Assert.Equal("done", found.Status);
-        Assert.Equal(["bot list --json", "bot item list --bot A --json", "bot item show u-open --json"], calls);
+        Assert.Equal(["bot list --json", "bot item list --bot A --json", "bot item show u-open --json"], calls.ToArray());
     }
 
     [Fact]
     public async Task PickerQueriesAllLocalBotsActiveFirstAndLoadsClosedOnDemand()
     {
-        List<string> calls = [];
+        ConcurrentQueue<string> calls = new();
         var catalog = new OrcaCatalog(new(new Runner(p =>
         {
             var args = p.ArgumentList.ToArray();
-            calls.Add(string.Join(" ", args));
+            calls.Enqueue(string.Join(" ", args));
             return args switch
             {
                 ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a"},{"name":"B","id":"b"}]}"""),
@@ -735,13 +736,14 @@ public class OrcaTests : IDisposable
 
         var active = await catalog.ItemsAsync([], onlyBoundBots: false, includeClosed: false);
         Assert.Equal(2, active.Length);
-        Assert.DoesNotContain(calls, c => c.Contains("--all"));
+        Assert.DoesNotContain(calls.ToArray(), c => c.Contains("--all"));
 
         var all = await catalog.ItemsAsync([], onlyBoundBots: false, includeClosed: true);
         Assert.Equal(3, all.Length);
         Assert.Contains(all, i => i.Uid == "a2" && i.Status == "done");
-        Assert.Contains("bot item list --bot A --all --limit 100 --json", calls);
-        Assert.Contains("bot item list --bot B --all --limit 100 --json", calls);
+        var recorded = calls.ToArray();
+        Assert.Contains("bot item list --bot A --all --limit 100 --json", recorded);
+        Assert.Contains("bot item list --bot B --all --limit 100 --json", recorded);
     }
 
     sealed class ConcurrencyTrackingRunner : IProcessRunner
@@ -795,10 +797,10 @@ public class OrcaTests : IDisposable
             var args = p.ArgumentList.ToArray();
             if (args is ["bot", "list", "--json"])
             {
-                botCalls++;
+                Interlocked.Increment(ref botCalls);
                 return Ok("""{"bots":[{"name":"A","id":"a"}]}""");
             }
-            itemCalls++;
+            Interlocked.Increment(ref itemCalls);
             return Ok("""{"items":[{"uid":"u1","number":1,"status":"in_progress"}]}""");
         })), clock);
         Todo[] todos = [new("t1", "task") { BotItem = new("A", 1) { Uid = "u1", Status = "in_progress" } }];
@@ -866,5 +868,236 @@ public class OrcaTests : IDisposable
         {
             if (heldLock != null) await heldLock.DisposeAsync();
         }
+    }
+
+    [Fact]
+    public async Task ChatOnlyOpenTodoFindsAlreadyClosedItemOnFirstSyncAndOnlyQueriesItsBotHistory()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new()
+        {
+            Todos =
+            [
+                new("t-chat", "follow up alpha")
+                {
+                    BotChat = new("Alpha", 1) { BotId = "stable-id", ChatId = "same-chat" }
+                },
+                new("t-beta", "already bound beta")
+                {
+                    BotItem = new("Beta", 1) { Uid = "b1", BotId = "beta-id", Status = "in_progress", UpdatedAt = 10 }
+                }
+            ]
+        });
+
+        ConcurrentQueue<string> calls = new();
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Enqueue(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"Alpha","id":"stable-id"},{"name":"Beta","id":"beta-id"}]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--json"] => Ok("""{"items":[]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--all", "--limit", "100", "--json"] => Ok("""
+                    {"items":[{"uid":"u","number":1,"owner":{"name":"Alpha","botId":"stable-id"},"chat":{"id":"same-chat"},"status":"done","title":"Finished work","updatedAt":50}]}
+                    """),
+                ["bot", "item", "list", "--bot", "Beta", "--json"] => Ok("""
+                    {"items":[{"uid":"b1","number":1,"owner":{"name":"Beta","botId":"beta-id"},"status":"in_progress","title":"Beta task","updatedAt":10}]}
+                    """),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        Assert.True(await bridge.SyncAsync(autoTick: true));
+        var saved = (await repo.ReadAsync()).Todos.Single(t => t.Id == "t-chat");
+        Assert.NotNull(saved.BotItem);
+        Assert.Equal("u", saved.BotItem!.Uid);
+        Assert.Equal("done", saved.BotItem.Status);
+        Assert.True(saved.Done);
+        Assert.True(saved.BotItem.AutoTicked);
+
+        var firstCalls = calls.ToArray();
+        Assert.Contains("bot item list --bot Alpha --all --limit 100 --json", firstCalls);
+        Assert.DoesNotContain(firstCalls, c => c.Contains("--bot Beta --all"));
+
+        // Next poll after cache expires: t-chat now has a closed BotItem -> 0 --all calls and 0 show calls.
+        calls.Clear();
+        clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.False(await bridge.SyncAsync(autoTick: true));
+        var secondCalls = calls.ToArray();
+        Assert.DoesNotContain(secondCalls, c => c.Contains("--all"));
+        Assert.DoesNotContain(secondCalls, c => c.Contains("show"));
+    }
+
+    [Fact]
+    public async Task ChatOnlyHistoricalMissIsThrottledAcrossPollsAndClearedOnManualRefresh()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new()
+        {
+            Todos =
+            [
+                new("t-miss", "chat without items yet")
+                {
+                    BotChat = new("Alpha", 1) { BotId = "a-id", ChatId = "chat-empty" }
+                },
+                new("t-active-match", "chat with active item")
+                {
+                    BotChat = new("Beta", 1) { BotId = "b-id", ChatId = "chat-active" }
+                },
+                new("t-already-done", "done chat only")
+                {
+                    Done = true,
+                    BotChat = new("Gamma", 1) { BotId = "g-id", ChatId = "chat-done-todo" }
+                },
+                new("t-suppressed", "suppressed chat only")
+                {
+                    BotChat = new("Delta", 1) { BotId = "d-id", ChatId = "chat-suppressed", AutoBindSuppressed = true }
+                }
+            ]
+        });
+
+        bool alphaNowHasClosedItem = false;
+        ConcurrentQueue<string> calls = new();
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Enqueue(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"Alpha","id":"a-id"},{"name":"Beta","id":"b-id"},{"name":"Gamma","id":"g-id"},{"name":"Delta","id":"d-id"}]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--json"] => Ok("""{"items":[]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--all", "--limit", "100", "--json"] => Ok(alphaNowHasClosedItem
+                    ? """{"items":[{"uid":"u-late","number":7,"owner":{"name":"Alpha","botId":"a-id"},"chat":{"id":"chat-empty"},"status":"done","title":"Late closed","updatedAt":90}]}"""
+                    : """{"items":[]}"""),
+                ["bot", "item", "list", "--bot", "Beta", "--json"] => Ok("""{"items":[{"uid":"b-active","number":1,"owner":{"name":"Beta","botId":"b-id"},"chat":{"id":"chat-active"},"status":"in_progress","updatedAt":10}]}"""),
+                ["bot", "item", "list", "--bot", "Gamma", "--json"] => Ok("""{"items":[]}"""),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        // First sync: Beta matches active (0 --all), Gamma is Done (0 --all), Delta is suppressed (0 calls),
+        // Alpha is unmatched open chat-only -> 1 --all query, confirmed miss.
+        Assert.True(await bridge.SyncAsync(autoTick: true)); // Beta auto-binds
+        var round1 = calls.ToArray();
+        Assert.Equal(1, round1.Count(c => c == "bot item list --bot Alpha --all --limit 100 --json"));
+        Assert.DoesNotContain(round1, c => c.Contains("--bot Beta --all"));
+        Assert.DoesNotContain(round1, c => c.Contains("--bot Gamma --all"));
+        Assert.DoesNotContain(round1, c => c.Contains("--bot Delta"));
+
+        // Subsequent 20s polls: Alpha miss is throttled -> 0 --all queries!
+        calls.Clear();
+        clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.False(await bridge.SyncAsync(autoTick: true));
+        clock.Advance(TimeSpan.FromSeconds(20));
+        Assert.False(await bridge.SyncAsync(autoTick: true));
+        Assert.DoesNotContain(calls.ToArray(), c => c.Contains("--all"));
+
+        // Manual refresh (ExpireAll) clears the miss throttle -> re-checks Alpha history and binds/auto-ticks!
+        alphaNowHasClosedItem = true;
+        calls.Clear();
+        bridge.Catalog.ExpireAll();
+        Assert.True(await bridge.SyncAsync(autoTick: true));
+        Assert.Equal(1, calls.ToArray().Count(c => c == "bot item list --bot Alpha --all --limit 100 --json"));
+        var boundAlpha = (await repo.ReadAsync()).Todos.Single(t => t.Id == "t-miss");
+        Assert.Equal("u-late", boundAlpha.BotItem?.Uid);
+        Assert.True(boundAlpha.Done);
+    }
+
+    [Fact]
+    public async Task RenamedBotStillAutoBindsExistingChatByStableBotId()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new()
+        {
+            Todos =
+            [
+                new("t-renamed", "follow up renamed bot")
+                {
+                    BotChat = new("Alpha", 1) { BotId = "stable-id", ChatId = "same-chat" }
+                }
+            ]
+        });
+
+        ConcurrentQueue<string> calls = new();
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Enqueue(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"Renamed","id":"stable-id"},{"name":"Other","id":"other-id"}]}"""),
+                ["bot", "item", "list", "--bot", "Renamed", "--json"] => Ok("""
+                    {"items":[{"uid":"u-renamed","number":5,"owner":{"name":"Renamed","botId":"stable-id"},"chat":{"id":"same-chat"},"status":"in_progress","title":"Active after rename","updatedAt":30}]}
+                    """),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        Assert.True(await bridge.SyncAsync(autoTick: false));
+        var saved = (await repo.ReadAsync()).Todos.Single();
+        Assert.NotNull(saved.BotItem);
+        Assert.Equal("u-renamed", saved.BotItem!.Uid);
+        Assert.Equal("Renamed", saved.BotItem.BotName);
+        Assert.Equal("in_progress", saved.BotItem.Status);
+
+        var recorded = calls.ToArray();
+        Assert.Contains("bot item list --bot Renamed --json", recorded);
+        Assert.DoesNotContain(recorded, c => c.Contains("--bot Alpha"));
+        Assert.DoesNotContain(recorded, c => c.Contains("--bot Other"));
+    }
+
+    [Fact]
+    public async Task BoundBotSelectionPrefersStableBotIdOverRecycledNameAndFallsBackToNameWhenBotIdMissing()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new()
+        {
+            Todos =
+            [
+                new("t-item-renamed", "bound item renamed")
+                {
+                    BotItem = new("OldName", 1) { Uid = "u1", BotId = "id-1", Status = "in_progress", UpdatedAt = 10 }
+                },
+                new("t-legacy", "legacy chat without botId")
+                {
+                    BotChat = new("LegacyBot", 1) { BotId = null, ChatId = "c-legacy" }
+                }
+            ]
+        });
+
+        ConcurrentQueue<string> calls = new();
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Enqueue(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""
+                    {"bots":[{"name":"NewName","id":"id-1"},{"name":"OldName","id":"id-collision"},{"name":"LegacyBot","id":"id-legacy"}]}
+                    """),
+                ["bot", "item", "list", "--bot", "NewName", "--json"] => Ok("""
+                    {"items":[{"uid":"u1","number":1,"owner":{"name":"NewName","botId":"id-1"},"status":"needs_you","title":"Updated","updatedAt":25,"question":{"gist":"Review"}}]}
+                    """),
+                ["bot", "item", "list", "--bot", "LegacyBot", "--json"] => Ok("""
+                    {"items":[{"uid":"u-leg","number":2,"owner":{"name":"LegacyBot","botId":"id-legacy"},"chat":{"id":"c-legacy"},"status":"in_progress","title":"Legacy active","updatedAt":15}]}
+                    """),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        Assert.True(await bridge.SyncAsync(autoTick: false));
+        var todos = (await repo.ReadAsync()).Todos;
+        var renamed = todos.Single(t => t.Id == "t-item-renamed");
+        Assert.Equal("NewName", renamed.BotItem!.BotName);
+        Assert.Equal("needs_you", renamed.BotItem.Status);
+
+        var legacy = todos.Single(t => t.Id == "t-legacy");
+        Assert.Equal("u-leg", legacy.BotItem?.Uid);
+
+        var recorded = calls.ToArray();
+        Assert.Contains("bot item list --bot NewName --json", recorded);
+        Assert.Contains("bot item list --bot LegacyBot --json", recorded);
+        Assert.DoesNotContain(recorded, c => c.Contains("--bot OldName"));
     }
 }

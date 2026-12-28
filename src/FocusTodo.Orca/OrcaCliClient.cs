@@ -93,29 +93,32 @@ public sealed class ProcessRunner : IProcessRunner
         return builder.ToString();
     }
 
-    private static async Task<(JsonDocument? Doc, JsonException? Error)> ParseStdoutAsync(
+    private static async Task<JsonDocument?> ParseStdoutAsync(
         BoundedUtf8Stream stdoutStream, CancellationToken token)
     {
         try
         {
-            return (await JsonDocument.ParseAsync(stdoutStream, cancellationToken: token), null);
+            return await JsonDocument.ParseAsync(stdoutStream, cancellationToken: token);
         }
-        catch (JsonException ex)
+        catch (JsonException)
         {
             // Drain any remaining stdout within the cap so the child process does not block on a full pipe.
             var discard = new byte[4096];
             while (await stdoutStream.ReadAsync(discard.AsMemory(), token) > 0) { }
-            return (null, ex);
+            return null;
         }
     }
 
     public async Task<string> RunAsync(ProcessStartInfo info, CancellationToken token)
     {
         using var process = Process.Start(info) ?? throw new OrcaException("无法启动 Orca CLI");
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        Task<string>? stdout = null;
+        Task<string>? stderr = null;
         try
         {
-            var stdout = ReadTextAsync(process.StandardOutput.BaseStream, MaxOutputBytes, MaxOutputBytes, token);
-            var stderr = ReadTextAsync(process.StandardError.BaseStream, MaxOutputBytes, MaxStderrChars, token);
+            stdout = ReadTextAsync(process.StandardOutput.BaseStream, MaxOutputBytes, MaxOutputBytes, readCts.Token);
+            stderr = ReadTextAsync(process.StandardError.BaseStream, MaxOutputBytes, MaxStderrChars, readCts.Token);
             // Fail immediately on overflow even if the other pipe is still open.
             var first = await Task.WhenAny(stdout, stderr);
             await first;
@@ -127,10 +130,21 @@ public sealed class ProcessRunner : IProcessRunner
         }
         finally
         {
+            readCts.Cancel();
             if (!process.HasExited)
             {
                 process.Kill(true);
                 await process.WaitForExitAsync();
+            }
+            if (stdout != null)
+            {
+                try { await stdout; }
+                catch { /* Observe canceled/faulted read task before disposing process pipes. */ }
+            }
+            if (stderr != null)
+            {
+                try { await stderr; }
+                catch { /* Observe canceled/faulted read task before disposing process pipes. */ }
             }
         }
     }
@@ -138,17 +152,20 @@ public sealed class ProcessRunner : IProcessRunner
     public async Task<JsonDocument> RunJsonAsync(ProcessStartInfo info, CancellationToken token)
     {
         using var process = Process.Start(info) ?? throw new OrcaException("无法启动 Orca CLI");
+        using var readCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+        using var stdoutStream = new BoundedUtf8Stream(process.StandardOutput.BaseStream, MaxOutputBytes);
+        Task<JsonDocument?>? stdoutTask = null;
+        Task<string>? stderrTask = null;
         JsonDocument? doc = null;
+        bool transferred = false;
         try
         {
-            using var stdoutStream = new BoundedUtf8Stream(process.StandardOutput.BaseStream, MaxOutputBytes);
-            var stdoutTask = ParseStdoutAsync(stdoutStream, token);
-            var stderrTask = ReadTextAsync(process.StandardError.BaseStream, MaxOutputBytes, MaxStderrChars, token);
+            stdoutTask = ParseStdoutAsync(stdoutStream, readCts.Token);
+            stderrTask = ReadTextAsync(process.StandardError.BaseStream, MaxOutputBytes, MaxStderrChars, readCts.Token);
             // Fail immediately on overflow or cancellation even if the other pipe is still open.
             var first = await Task.WhenAny(stdoutTask, stderrTask);
             await first;
-            var parsed = await stdoutTask;
-            doc = parsed.Doc;
+            doc = await stdoutTask;
             var err = (await stderrTask).Trim();
             await process.WaitForExitAsync(token);
             var exitCode = process.ExitCode;
@@ -179,21 +196,33 @@ public sealed class ProcessRunner : IProcessRunner
                 }
             }
 
-            var owned = doc;
-            doc = null;
-            return owned;
-        }
-        catch
-        {
-            doc?.Dispose();
-            throw;
+            transferred = true;
+            return doc;
         }
         finally
         {
+            if (!transferred)
+                readCts.Cancel();
             if (!process.HasExited)
             {
                 process.Kill(true);
                 await process.WaitForExitAsync();
+            }
+            if (stdoutTask != null)
+            {
+                try
+                {
+                    var lingeringDoc = await stdoutTask;
+                    if (!transferred) lingeringDoc?.Dispose();
+                }
+                catch { /* Observe canceled/faulted read task before disposing stdoutStream. */ }
+            }
+            if (!transferred)
+                doc?.Dispose();
+            if (stderrTask != null)
+            {
+                try { await stderrTask; }
+                catch { /* Observe canceled/faulted read task before disposing process pipes. */ }
             }
         }
     }

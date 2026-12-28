@@ -47,6 +47,8 @@ public sealed class DrawerShell : IDisposable
     private readonly HiddenMemoryTrimmer memoryTrimmer;
     private readonly bool ownsMemoryTrimmer;
     private readonly DispatcherTimer slideTimer = new() { Interval = TimeSpan.FromMilliseconds(8) };
+    private readonly object saveLock = new();
+    private readonly HashSet<Task> pendingSaves = [];
     private readonly TranslateTransform drawerTranslate = new();
     private readonly Grid contentGrid;
     private readonly Grid drawerHost;
@@ -763,11 +765,42 @@ public sealed class DrawerShell : IDisposable
         save.Start();
     }
 
-    public Task FlushAsync() => RememberAsync(force: true);
+    public async Task FlushAsync()
+    {
+        if (!disposed)
+            await RememberAsync(force: true);
+        while (true)
+        {
+            Task[] snapshot;
+            lock (saveLock)
+            {
+                if (pendingSaves.Count == 0) return;
+                snapshot = [.. pendingSaves];
+            }
+            await Task.WhenAll(snapshot);
+        }
+    }
 
-    private async Task RememberAsync(bool force = false)
+    private Task RememberAsync(bool force = false)
+    {
+        if (disposed) return Task.CompletedTask;
+        var task = RememberCoreAsync(force);
+        if (!task.IsCompleted)
+        {
+            lock (saveLock) pendingSaves.Add(task);
+            _ = task.ContinueWith(static (t, state) =>
+            {
+                var shell = (DrawerShell)state!;
+                lock (shell.saveLock) shell.pendingSaves.Remove(t);
+            }, this, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        }
+        return task;
+    }
+
+    private async Task RememberCoreAsync(bool force = false)
     {
         save.Stop();
+        if (disposed) return;
         var settings = vm.Settings with { Pinned = drawer.Pinned };
         if (previous == DrawerState.WideWindow && Main.IsVisible && Main.WindowState == WindowState.Normal &&
             double.IsFinite(Main.Width) && double.IsFinite(Main.Height) &&
@@ -787,8 +820,11 @@ public sealed class DrawerShell : IDisposable
             draggedDrawerWidth = null;
         }
         if (!force && settings == vm.Settings) return;
-        try { await vm.SaveSettingsAsync(settings); }
-        catch (Exception e) { View.Report(e); }
+        try { await vm.SaveSettingsAsync(settings).ConfigureAwait(false); }
+        catch (Exception e)
+        {
+            if (!disposed) Dispatcher.UIThread.Post(() => View.Report(e));
+        }
     }
 
     private Screen Screen => Main.Screens.Primary ?? Main.Screens.All.First();
@@ -1036,5 +1072,26 @@ public sealed class DrawerShell : IDisposable
         edgeWin32Hook?.Dispose();
         Edge.Close();
         Main.Close();
+        DrainPendingSavesSync();
+    }
+
+    private void DrainPendingSavesSync()
+    {
+        var deadline = Environment.TickCount64 + 5000;
+        while (true)
+        {
+            Task[] snapshot;
+            lock (saveLock)
+            {
+                if (pendingSaves.Count == 0) return;
+                snapshot = [.. pendingSaves];
+            }
+            var remaining = (int)Math.Max(1, deadline - Environment.TickCount64);
+            try
+            {
+                if (!Task.WhenAll(snapshot).Wait(remaining)) return;
+            }
+            catch (Exception e) { System.Diagnostics.Trace.WriteLine(e); return; }
+        }
     }
 }

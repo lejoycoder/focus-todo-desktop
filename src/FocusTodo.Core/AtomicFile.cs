@@ -12,7 +12,7 @@ internal static class AtomicFile
         var temp = Path.Combine(directory, $".{Path.GetFileName(target)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            await File.WriteAllTextAsync(temp, content);
+            await File.WriteAllTextAsync(temp, content).ConfigureAwait(false);
             for (int attempt = 0; ; attempt++)
             {
                 try
@@ -22,7 +22,7 @@ internal static class AtomicFile
                 }
                 catch (Exception e) when (attempt < 5 && Transient(e))
                 {
-                    await Task.Delay(15 + attempt * 20);
+                    await Task.Delay(15 + attempt * 20).ConfigureAwait(false);
                 }
             }
         }

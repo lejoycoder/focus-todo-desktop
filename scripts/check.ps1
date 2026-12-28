@@ -31,7 +31,44 @@ try {
     Write-Host 'Headless desktop smoke test passed (10 PNGs).'
 
     $publishDir = Join-Path $temp.FullName 'publish'
+    $staleLinuxDir = Join-Path $publishDir 'runtimes\linux-x64\native'
+    New-Item -ItemType Directory -Path $staleLinuxDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $staleLinuxDir 'stale.so') -Value 'stale'
     & (Join-Path $PSScriptRoot 'publish.ps1') -OutputDir $publishDir
+    if (Test-Path -LiteralPath (Join-Path $publishDir 'runtimes\linux-x64')) {
+        throw 'Expected stale non-win-x64 runtime directory to be removed during publish.'
+    }
+
+    $junctionPublishDir = Join-Path $temp.FullName 'publish-junction'
+    $junctionTargetDir = Join-Path $temp.FullName 'junction-target'
+    New-Item -ItemType Directory -Path $junctionPublishDir -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $junctionTargetDir 'linux-x64') -Force | Out-Null
+    $outsideMarker = Join-Path $junctionTargetDir 'linux-x64\outside-publish-marker.txt'
+    Set-Content -LiteralPath $outsideMarker -Value 'preserve'
+    $runtimesJunction = Join-Path $junctionPublishDir 'runtimes'
+    New-Item -ItemType Junction -Path $runtimesJunction -Target $junctionTargetDir | Out-Null
+    try {
+        $prevEap = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = 'Continue'
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'publish.ps1') -OutputDir $junctionPublishDir *> $null
+            $junctionExit = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prevEap
+        }
+        if ($junctionExit -eq 0) {
+            throw 'Expected publish.ps1 to reject a runtimes junction pointing outside output directory.'
+        }
+        if (-not (Test-Path -LiteralPath $outsideMarker)) {
+            throw 'Expected external marker outside publish directory to remain intact.'
+        }
+    }
+    finally {
+        if (Test-Path -LiteralPath $runtimesJunction) {
+            [IO.Directory]::Delete($runtimesJunction, $false)
+        }
+    }
     foreach ($artifact in 'FocusTodo.Desktop.exe','focus-todo.exe','FocusTodo.Core.dll','FocusTodo.Desktop.runtimeconfig.json') {
         $item = Get-Item -LiteralPath (Join-Path $publishDir $artifact)
         if ($item.Length -eq 0) { throw "Empty published artifact $artifact" }

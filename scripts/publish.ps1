@@ -3,32 +3,161 @@ param(
     [string]$OutputDir = (Join-Path $env:LOCALAPPDATA 'FocusTodoDesktop')
 )
 $ErrorActionPreference = 'Stop'
-$solution = Join-Path $PSScriptRoot '../FocusTodo.sln'
-$desktopProject = Join-Path $PSScriptRoot '../src/FocusTodo.Desktop/FocusTodo.Desktop.csproj'
-$cliProject = Join-Path $PSScriptRoot '../src/FocusTodo.Cli/FocusTodo.Cli.csproj'
-$destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir)
 
-dotnet build $solution -c Release
-if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)." }
+function Test-IsReparsePoint {
+    param([Parameter(Mandatory)] [IO.FileSystemInfo]$Item)
+    return (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+}
 
-dotnet publish $desktopProject -c Release -r win-x64 --no-self-contained -o $destination
-if ($LASTEXITCODE -ne 0) { throw "Desktop Release publish failed ($LASTEXITCODE)." }
+function Resolve-PublishFullPath {
+    param([Parameter(Mandatory)] [string]$Path)
+    return [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+}
 
-dotnet publish $cliProject -c Release -r win-x64 --no-self-contained -o $destination
-if ($LASTEXITCODE -ne 0) { throw "CLI Release publish failed ($LASTEXITCODE)." }
+function Get-NormalizedDirectoryPrefix {
+    param([Parameter(Mandatory)] [string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    if ([IO.Path]::EndsInDirectorySeparator($full)) { return $full }
+    return $full + [IO.Path]::DirectorySeparatorChar
+}
 
-# Remove stale cross-platform runtimes left by older RID-agnostic publishes into the same folder.
-$runtimesDir = Join-Path $destination 'runtimes'
-if (Test-Path -LiteralPath $runtimesDir) {
-    Get-ChildItem -LiteralPath $runtimesDir -Directory | Where-Object { $_.Name -ne 'win-x64' } | Remove-Item -Recurse -Force
-    if ((Get-ChildItem -LiteralPath $runtimesDir -Force).Count -eq 0) {
+function Assert-PathStrictlyUnderRoot {
+    param(
+        [Parameter(Mandatory)] [string]$RootPath,
+        [Parameter(Mandatory)] [string]$CandidatePath,
+        [Parameter(Mandatory)] [string]$Label
+    )
+    $rootPrefix = Get-NormalizedDirectoryPrefix -Path $RootPath
+    $fullCandidate = [IO.Path]::GetFullPath($CandidatePath)
+    if (-not $fullCandidate.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to clean ${Label} '$CandidatePath' because resolved path '$fullCandidate' is outside output directory '$RootPath'."
+    }
+}
+
+function Assert-SafeNoReparseTree {
+    param(
+        [Parameter(Mandatory)] [string]$RootPath,
+        [Parameter(Mandatory)] [string]$TargetPath,
+        [Parameter(Mandatory)] [string]$Label
+    )
+    if (-not (Test-Path -LiteralPath $TargetPath)) { return }
+    $rootItem = Get-Item -LiteralPath $TargetPath -Force
+    if (Test-IsReparsePoint -Item $rootItem) {
+        throw "Refusing to clean ${Label} '$TargetPath' because it is a reparse point (junction/symlink)."
+    }
+    $resolvedTarget = $rootItem.ResolveLinkTarget($true)
+    $effectivePath = if ($null -ne $resolvedTarget) { $resolvedTarget.FullName } else { $rootItem.FullName }
+    Assert-PathStrictlyUnderRoot -RootPath $RootPath -CandidatePath $effectivePath -Label $Label
+
+    if ($rootItem -isnot [IO.DirectoryInfo]) { return }
+
+    $stack = [System.Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $stack.Push($rootItem)
+    while ($stack.Count -gt 0) {
+        $dir = $stack.Pop()
+        foreach ($entry in $dir.EnumerateFileSystemInfos()) {
+            if (Test-IsReparsePoint -Item $entry) {
+                throw "Refusing to delete ${Label} '$TargetPath' because nested entry '$($entry.FullName)' is a reparse point (junction/symlink)."
+            }
+            $entryResolved = $entry.ResolveLinkTarget($true)
+            $entryEffective = if ($null -ne $entryResolved) { $entryResolved.FullName } else { $entry.FullName }
+            Assert-PathStrictlyUnderRoot -RootPath $RootPath -CandidatePath $entryEffective -Label $Label
+            if ($entry -is [IO.DirectoryInfo]) {
+                $stack.Push($entry)
+            }
+        }
+    }
+}
+
+function Assert-SafePublishOutput {
+    param([Parameter(Mandatory)] [string]$Destination)
+    $fullDest = Resolve-PublishFullPath -Path $Destination
+    if (Test-Path -LiteralPath $fullDest) {
+        $destItem = Get-Item -LiteralPath $fullDest -Force
+        if (Test-IsReparsePoint -Item $destItem) {
+            throw "Refusing to publish into '$fullDest' because output directory is a reparse point (junction/symlink)."
+        }
+        if ($destItem -isnot [IO.DirectoryInfo]) {
+            throw "Refusing to publish into '$fullDest' because it is not a directory."
+        }
+    }
+
+    $runtimesDir = Join-Path $fullDest 'runtimes'
+    if (-not (Test-Path -LiteralPath $runtimesDir)) { return }
+
+    $runtimesItem = Get-Item -LiteralPath $runtimesDir -Force
+    if (Test-IsReparsePoint -Item $runtimesItem) {
+        throw "Refusing to clean runtimes directory '$runtimesDir' because it is a reparse point (junction/symlink)."
+    }
+    $runtimesResolved = $runtimesItem.ResolveLinkTarget($true)
+    $runtimesEffective = if ($null -ne $runtimesResolved) { $runtimesResolved.FullName } else { $runtimesItem.FullName }
+    Assert-PathStrictlyUnderRoot -RootPath $fullDest -CandidatePath $runtimesEffective -Label 'runtimes directory'
+
+    if ($runtimesItem -isnot [IO.DirectoryInfo]) { return }
+
+    foreach ($child in $runtimesItem.EnumerateFileSystemInfos()) {
+        if (Test-IsReparsePoint -Item $child) {
+            throw "Refusing to clean runtimes entry '$($child.FullName)' because it is a reparse point (junction/symlink)."
+        }
+        $childResolved = $child.ResolveLinkTarget($true)
+        $childEffective = if ($null -ne $childResolved) { $childResolved.FullName } else { $child.FullName }
+        Assert-PathStrictlyUnderRoot -RootPath $fullDest -CandidatePath $childEffective -Label "runtimes entry '$($child.Name)'"
+        if ($child -is [IO.DirectoryInfo] -and $child.Name -ne 'win-x64') {
+            Assert-SafeNoReparseTree -RootPath $fullDest -TargetPath $child.FullName -Label "runtime directory '$($child.Name)'"
+        }
+    }
+}
+
+function Remove-StalePublishRuntimes {
+    param([Parameter(Mandatory)] [string]$Destination)
+    $fullDest = Resolve-PublishFullPath -Path $Destination
+    Assert-SafePublishOutput -Destination $fullDest
+
+    $runtimesDir = Join-Path $fullDest 'runtimes'
+    if (-not (Test-Path -LiteralPath $runtimesDir)) { return }
+    $runtimesItem = Get-Item -LiteralPath $runtimesDir -Force
+    if ($runtimesItem -isnot [IO.DirectoryInfo]) { return }
+
+    $staleDirs = @($runtimesItem.EnumerateDirectories() | Where-Object { $_.Name -ne 'win-x64' })
+    foreach ($dir in $staleDirs) {
+        Assert-SafeNoReparseTree -RootPath $fullDest -TargetPath $dir.FullName -Label "runtime directory '$($dir.Name)'"
+        Remove-Item -LiteralPath $dir.FullName -Recurse -Force
+    }
+
+    if (@(Get-ChildItem -LiteralPath $runtimesDir -Force).Count -eq 0) {
+        $runtimesRecheck = Get-Item -LiteralPath $runtimesDir -Force
+        if (Test-IsReparsePoint -Item $runtimesRecheck) {
+            throw "Refusing to remove runtimes directory '$runtimesDir' because it is a reparse point (junction/symlink)."
+        }
+        Assert-PathStrictlyUnderRoot -RootPath $fullDest -CandidatePath $runtimesRecheck.FullName -Label 'runtimes directory'
         Remove-Item -LiteralPath $runtimesDir -Force
     }
 }
 
-$desktopExe = Get-Item -LiteralPath (Join-Path $destination 'FocusTodo.Desktop.exe')
-$cliExe = Get-Item -LiteralPath (Join-Path $destination 'focus-todo.exe')
-$coreDll = Get-Item -LiteralPath (Join-Path $destination 'FocusTodo.Core.dll')
-Write-Host "Published $($desktopExe.FullName)"
-Write-Host "Published $($cliExe.FullName)"
-Write-Host "Shared core $($coreDll.FullName)"
+if ($MyInvocation.InvocationName -ne '.') {
+    $solution = Join-Path $PSScriptRoot '../FocusTodo.sln'
+    $desktopProject = Join-Path $PSScriptRoot '../src/FocusTodo.Desktop/FocusTodo.Desktop.csproj'
+    $cliProject = Join-Path $PSScriptRoot '../src/FocusTodo.Cli/FocusTodo.Cli.csproj'
+    $destination = Resolve-PublishFullPath -Path $OutputDir
+
+    Assert-SafePublishOutput -Destination $destination
+
+    dotnet build $solution -c Release
+    if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)." }
+
+    dotnet publish $desktopProject -c Release -r win-x64 --no-self-contained -o $destination
+    if ($LASTEXITCODE -ne 0) { throw "Desktop Release publish failed ($LASTEXITCODE)." }
+
+    dotnet publish $cliProject -c Release -r win-x64 --no-self-contained -o $destination
+    if ($LASTEXITCODE -ne 0) { throw "CLI Release publish failed ($LASTEXITCODE)." }
+
+    # Remove stale cross-platform runtimes left by older RID-agnostic publishes into the same folder.
+    Remove-StalePublishRuntimes -Destination $destination
+
+    $desktopExe = Get-Item -LiteralPath (Join-Path $destination 'FocusTodo.Desktop.exe')
+    $cliExe = Get-Item -LiteralPath (Join-Path $destination 'focus-todo.exe')
+    $coreDll = Get-Item -LiteralPath (Join-Path $destination 'FocusTodo.Core.dll')
+    Write-Host "Published $($desktopExe.FullName)"
+    Write-Host "Published $($cliExe.FullName)"
+    Write-Host "Shared core $($coreDll.FullName)"
+}
