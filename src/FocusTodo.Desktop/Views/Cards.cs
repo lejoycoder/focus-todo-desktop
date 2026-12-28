@@ -433,8 +433,8 @@ public partial class MainView
                 var chip = new Border
                 {
                     Background = Paint("BgControl"),
-                    CornerRadius = new CornerRadius(4),
-                    Padding = new Thickness(6, 1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(7, 1.5),
                     Margin = new Thickness(0, 0, 5, 2),
                     Child = tagLabel
                 };
@@ -478,10 +478,10 @@ public partial class MainView
             accentGrid.Children.Add(new Border
             {
                 Background = Brush.Parse(hex),
-                Width = 3,
+                Width = 2.5,
                 CornerRadius = new CornerRadius(2),
                 HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(drawerMode ? -6 : -8, 2, 0, 2)
+                Margin = new Thickness(drawerMode ? -5 : -7, 4, 0, 4)
             });
             accentGrid.Children.Add(rowStack);
             inner = accentGrid;
@@ -510,8 +510,10 @@ public partial class MainView
             urgentLabel.FontWeight = FontWeight.Medium;
             controls.Add(new Border
             {
-                Background = Paint("RedBg"),
-                CornerRadius = new CornerRadius(4),
+                Background = Paint("PriUrgentBg"),
+                BorderBrush = Paint("PriUrgentBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(6, 1),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = urgentLabel
@@ -710,7 +712,7 @@ public partial class MainView
     internal static Control BuildItemTooltip(BotItemLink link, string statusText, string toneInk)
     {
         bool needs = link.Status == "needs_you";
-        var panel = new StackPanel { Spacing = 8, MaxWidth = 326 };
+        var panel = new StackPanel { Spacing = 8, MaxWidth = 326, Margin = new Thickness(2, 4) };
 
         var headerLeft = Label(
             needs ? $"需你决策 · {link.BotName} #{link.ItemNumber}"
@@ -727,7 +729,7 @@ public partial class MainView
 
         if (!string.IsNullOrWhiteSpace(questionText))
         {
-            var body = Label(questionText, "InkPrimary", 12.5);
+            var body = Label(questionText, "ToolTipInk", 12.5);
             body.TextWrapping = TextWrapping.Wrap;
             body.LineHeight = 19;
             panel.Children.Add(body);
@@ -735,14 +737,14 @@ public partial class MainView
 
         if (options.Count > 0)
         {
-            var optsStack = new StackPanel { Spacing = 4 };
+            var optsStack = new StackPanel { Spacing = 5 };
             foreach (var opt in options)
             {
                 bool rec = opt.Contains("推荐", StringComparison.Ordinal);
                 var displayOpt = rec
                     ? Regex.Replace(opt, @"\s*[（(]推荐[）)]\s*$", "")
                     : opt;
-                var optText = Label(displayOpt, rec ? "InkPrimary" : "InkSecondary", 11.5);
+                var optText = Label(displayOpt, rec ? "ToolTipInk" : "ToolTipMutedInk", 11.5);
                 optText.TextWrapping = TextWrapping.Wrap;
                 Control rowChild = optText;
                 if (rec)
@@ -754,11 +756,11 @@ public partial class MainView
                 }
                 optsStack.Children.Add(new Border
                 {
-                    Background = Paint("BgControl"),
-                    BorderBrush = Paint(rec ? "AmberBorder" : "BorderHairline"),
+                    Background = Paint("ToolTipCardSurface"),
+                    BorderBrush = Paint(rec ? "AmberBorder" : "BorderLine"),
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(6),
-                    Padding = new Thickness(8, 5),
+                    Padding = new Thickness(9, 6),
                     Child = rowChild
                 });
             }
@@ -774,13 +776,13 @@ public partial class MainView
         panel.Children.Add(new Border
         {
             Height = 1,
-            Background = Paint("BorderHairline"),
+            Background = Paint("BorderLine"),
             Margin = new Thickness(0, 1, 0, 0)
         });
         var footText = needs
             ? $"点击直接切回当前 Orca 窗口回复 · {link.BotName} · Item #{link.ItemNumber}"
             : $"{link.BotName} · Item #{link.ItemNumber} · 点击在 Orca 中打开";
-        panel.Children.Add(Label(footText, "InkMuted", 11));
+        panel.Children.Add(Label(footText, "ToolTipMutedInk", 11));
         return panel;
     }
 

@@ -19,6 +19,11 @@ public sealed class DrawerShell : IDisposable
 {
     public const double DesktopMinWidth = 860;
     public const double DesktopMinHeight = 580;
+    public const double EdgeHandleRestWidth = 6;
+    public const double EdgeHandleHoverWidth = 10;
+    public const double EdgeHandleHeight = 68;
+    public const double EdgeHandleHoverHeight = 76;
+    public const int EdgeHoverExpandDelayMs = 110;
 
     public readonly record struct DrawerGeometry(
         double Width,
@@ -27,12 +32,37 @@ public sealed class DrawerShell : IDisposable
         double MinWidth,
         double MaxWidth);
 
+    public readonly record struct EdgeHandleGeometry(
+        double Width,
+        double Height,
+        PixelPoint Position,
+        int PhysicalWidth,
+        int PhysicalHeight);
+
     private static readonly TimeSpan TrayDoubleClickGuard = TimeSpan.FromMilliseconds(500);
     private readonly MainViewModel vm;
     private readonly DrawerStateMachine drawer;
     private readonly TimeProvider clock;
     private long? lastTrayRestoreStamp;
-    private readonly Ellipse dot = new() { Width = 6, Height = 6, Fill = Brush.Parse("#EBB047") };
+    private readonly Ellipse dot = new()
+    {
+        Width = 4,
+        Height = 4,
+        Fill = Brush.Parse("#FBBF24"),
+        HorizontalAlignment = HorizontalAlignment.Center
+    };
+    private readonly Border edgeGripBar = new()
+    {
+        Width = 2,
+        Height = 20,
+        CornerRadius = new(1),
+        HorizontalAlignment = HorizontalAlignment.Center
+    };
+    private readonly Border edgePill;
+    private readonly IDisposable? edgeWin32Hook;
+    private ITimer? edgeHoverTimer;
+    private bool edgeHovered;
+    private bool applyingEdgeBounds;
     private readonly Border grip = new()
     {
         Width = 6, Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left,
@@ -59,9 +89,19 @@ public sealed class DrawerShell : IDisposable
 
     public Window Edge { get; } = new()
     {
-        Width = 8, Height = 96, ShowInTaskbar = false, Topmost = true, ShowActivated = false,
-        SystemDecorations = SystemDecorations.None, CanResize = false,
-        Background = Brushes.Transparent, TransparencyLevelHint = [WindowTransparencyLevel.Transparent]
+        MinWidth = 1,
+        MinHeight = 1,
+        Width = EdgeHandleRestWidth,
+        MaxWidth = EdgeHandleRestWidth,
+        Height = EdgeHandleHeight,
+        MaxHeight = EdgeHandleHeight,
+        ShowInTaskbar = false,
+        Topmost = true,
+        ShowActivated = false,
+        SystemDecorations = SystemDecorations.None,
+        CanResize = false,
+        Background = Brushes.Transparent,
+        TransparencyLevelHint = [WindowTransparencyLevel.Transparent]
     };
 
     public Window Main { get; } = new() { Title = "Focus Todo", ShowActivated = false };
@@ -72,16 +112,53 @@ public sealed class DrawerShell : IDisposable
         this.vm = vm;
         this.drawer = drawer;
         this.clock = clock ?? drawer.Clock;
-        Edge.Content = new Border
+
+        var indicatorStack = new StackPanel
         {
-            Background = Brush.Parse("#CC4E8CFF"), CornerRadius = new(6, 0, 0, 6),
-            BorderBrush = Brush.Parse("#44FFFFFF"), BorderThickness = new(1, 1, 0, 1),
-            Child = dot
+            Spacing = 4,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children = { dot, edgeGripBar }
         };
+        edgePill = new Border
+        {
+            Name = "EdgeHandlePill",
+            Width = EdgeHandleRestWidth,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            CornerRadius = new(6, 0, 0, 6),
+            BorderThickness = new(1, 1, 0, 1),
+            Cursor = new Cursor(StandardCursorType.Hand),
+            Child = indicatorStack
+        };
+        Edge.Content = edgePill;
+        edgeWin32Hook = Platform.EdgeHandleWin32.Attach(Edge);
         dot.IsVisible = vm.NeedsCount != 0;
+        UpdateEdgeVisual();
+
         vm.PropertyChanged += OnModelChanged;
-        Edge.PointerEntered += (_, _) => drawer.Enter();
-        Edge.PointerPressed += (_, _) => drawer.Enter();
+        Edge.PointerEntered += (_, _) => OnEdgePointerEntered();
+        Edge.PointerExited += (_, _) => OnEdgePointerExited();
+        Edge.PointerPressed += (_, _) =>
+        {
+            CancelEdgeHoverTimer();
+            SetEdgeHovered(false);
+            drawer.Enter();
+        };
+        Edge.ScalingChanged += (_, _) =>
+        {
+            if (Edge.IsVisible && !applyingEdgeBounds) ApplyEdgeGeometry();
+        };
+        Edge.SizeChanged += (_, _) =>
+        {
+            if (Edge.IsVisible && !applyingEdgeBounds)
+            {
+                var expectedW = edgeHovered ? EdgeHandleHoverWidth : EdgeHandleRestWidth;
+                var expectedH = edgeHovered ? EdgeHandleHoverHeight : EdgeHandleHeight;
+                if (Math.Abs(Edge.Width - expectedW) > 0.5 || Math.Abs(Edge.Height - expectedH) > 0.5)
+                    ApplyEdgeGeometry();
+            }
+        };
         try { Main.Icon = Platform.DesktopIntegration.CreateAppIcon(); }
         catch { /* Headless or platform without bitmap icon support. */ }
         View = new MainView(vm, drawer);
@@ -178,10 +255,131 @@ public sealed class DrawerShell : IDisposable
         return new DrawerGeometry(width, availableHeight, position, minWidth, maxWidth);
     }
 
+    public static EdgeHandleGeometry ComputeEdgeHandleGeometry(
+        bool hovered,
+        PixelRect workingArea,
+        double scaling)
+    {
+        var safeScale = scaling > 0 && double.IsFinite(scaling) ? scaling : 1.0;
+        var width = hovered ? EdgeHandleHoverWidth : EdgeHandleRestWidth;
+        var height = hovered ? EdgeHandleHoverHeight : EdgeHandleHeight;
+        var physicalWidth = Math.Max(1, (int)Math.Round(width * safeScale));
+        var physicalHeight = Math.Max(1, (int)Math.Round(height * safeScale));
+        var position = new PixelPoint(
+            workingArea.Right - physicalWidth,
+            workingArea.Y + (workingArea.Height - physicalHeight) / 2);
+        return new EdgeHandleGeometry(width, height, position, physicalWidth, physicalHeight);
+    }
+
+    public void SetEdgeHovered(bool hovered)
+    {
+        if (disposed || edgeHovered == hovered) return;
+        edgeHovered = hovered;
+        UpdateEdgeVisual();
+        ApplyEdgeGeometry();
+    }
+
+    private void OnEdgePointerEntered()
+    {
+        if (disposed || previous != DrawerState.Collapsed || drawer.IsDesktopMode) return;
+        SetEdgeHovered(true);
+        CancelEdgeHoverTimer();
+        ITimer? pending = null;
+        pending = clock.CreateTimer(_ =>
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (disposed || edgeHoverTimer != pending) return;
+                CancelEdgeHoverTimer();
+                if (previous == DrawerState.Collapsed && !drawer.IsDesktopMode)
+                    drawer.Enter();
+            });
+        }, null, TimeSpan.FromMilliseconds(EdgeHoverExpandDelayMs), Timeout.InfiniteTimeSpan);
+        edgeHoverTimer = pending;
+    }
+
+    private void OnEdgePointerExited()
+    {
+        CancelEdgeHoverTimer();
+        SetEdgeHovered(false);
+    }
+
+    private void CancelEdgeHoverTimer()
+    {
+        edgeHoverTimer?.Dispose();
+        edgeHoverTimer = null;
+    }
+
+    private void UpdateEdgeVisual()
+    {
+        bool light = vm.Settings.Theme == "light";
+        edgePill.Width = edgeHovered ? EdgeHandleHoverWidth : EdgeHandleRestWidth;
+        edgeGripBar.Height = edgeHovered ? 26 : 20;
+        if (edgeHovered)
+        {
+            edgePill.Background = Brush.Parse(light ? "#F02563EB" : "#EB4E8CFF");
+            edgePill.BorderBrush = Brush.Parse("#88FFFFFF");
+            edgeGripBar.Background = Brush.Parse("#F5FFFFFF");
+        }
+        else if (light)
+        {
+            edgePill.Background = Brush.Parse("#D62B4570");
+            edgePill.BorderBrush = Brush.Parse("#55FFFFFF");
+            edgeGripBar.Background = Brush.Parse("#D9FFFFFF");
+        }
+        else
+        {
+            edgePill.Background = Brush.Parse("#D91E2A3D");
+            edgePill.BorderBrush = Brush.Parse("#785E9EFF");
+            edgeGripBar.Background = Brush.Parse("#C49FC4FF");
+        }
+    }
+
+    private EdgeHandleGeometry ApplyEdgeGeometry()
+    {
+        var screen = Screen;
+        var geo = ComputeEdgeHandleGeometry(edgeHovered, screen.WorkingArea, screen.Scaling);
+        applyingEdgeBounds = true;
+        try
+        {
+            edgePill.Width = geo.Width;
+            Edge.MinWidth = 1;
+            Edge.MinHeight = 1;
+            Edge.MaxWidth = double.PositiveInfinity;
+            Edge.MaxHeight = double.PositiveInfinity;
+            Edge.Width = geo.Width;
+            Edge.Height = geo.Height;
+            Edge.MaxWidth = geo.Width;
+            Edge.MaxHeight = geo.Height;
+            Edge.Position = geo.Position;
+            Platform.EdgeHandleWin32.EnforceNativeBounds(Edge, geo.Position, geo.PhysicalWidth, geo.PhysicalHeight);
+        }
+        finally
+        {
+            applyingEdgeBounds = false;
+        }
+        return geo;
+    }
+
+    private void HideEdge()
+    {
+        CancelEdgeHoverTimer();
+        if (edgeHovered)
+        {
+            edgeHovered = false;
+            UpdateEdgeVisual();
+        }
+        Edge.Hide();
+    }
+
     private void OnModelChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(vm.NeedsCount)) dot.IsVisible = vm.NeedsCount != 0;
-        else if (e.PropertyName == nameof(vm.Settings)) drawer.CollapseDelayMs = vm.Settings.DrawerCollapseDelayMs;
+        else if (e.PropertyName == nameof(vm.Settings))
+        {
+            drawer.CollapseDelayMs = vm.Settings.DrawerCollapseDelayMs;
+            UpdateEdgeVisual();
+        }
     }
 
     public void Start(string? mode = null)
@@ -358,18 +556,23 @@ public sealed class DrawerShell : IDisposable
             Main.Hide();
             if (drawer.IsDesktopMode)
             {
-                Edge.Hide();
+                HideEdge();
             }
             else
             {
-                Edge.Position = new(area.Right - (int)Math.Round(Edge.Width * scale),
-                    area.Y + (int)((area.Height - Edge.Height * scale) / 2));
+                CancelEdgeHoverTimer();
+                edgeHovered = false;
+                UpdateEdgeVisual();
+                var edgeGeo = ApplyEdgeGeometry();
                 Edge.Show();
+                // Re-assert exact slim Win32 bounds after Show() so SetWindowPlacement cannot stretch or drift Edge.
+                Platform.EdgeHandleWin32.EnforceNativeBounds(
+                    Edge, edgeGeo.Position, edgeGeo.PhysicalWidth, edgeGeo.PhysicalHeight);
             }
         }
         else if (previous == DrawerState.WideWindow)
         {
-            Edge.Hide();
+            HideEdge();
             View.RenderTransform = null;
             Main.MaxWidth = double.PositiveInfinity;
             Main.WindowState = WindowState.Normal;
@@ -396,7 +599,7 @@ public sealed class DrawerShell : IDisposable
         }
         else
         {
-            Edge.Hide();
+            HideEdge();
             // Relax desktop constraints before changing WindowState / decorations so WM_GETMINMAXINFO never clamps to 860.
             Main.MinWidth = 0;
             Main.MinHeight = 0;
@@ -428,6 +631,10 @@ public sealed class DrawerShell : IDisposable
                 var settled = ComputeDrawerGeometry(vm.Settings.DrawerWidth, Screen.WorkingArea, Screen.Scaling);
                 ApplyDrawerGeometry(settled);
             }
+            else if (previous == DrawerState.Collapsed && !drawer.IsDesktopMode && Edge.IsVisible)
+            {
+                ApplyEdgeGeometry();
+            }
             settling = false;
         }, DispatcherPriority.Loaded);
     }
@@ -455,10 +662,12 @@ public sealed class DrawerShell : IDisposable
         disposed = true;
         transitionVersion++;
         draggingGrip = false;
+        CancelEdgeHoverTimer();
         vm.PropertyChanged -= OnModelChanged;
         drawer.Changed -= Apply;
         View.Detach();
         save.Stop();
+        edgeWin32Hook?.Dispose();
         Edge.Close();
         Main.Close();
     }

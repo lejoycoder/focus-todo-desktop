@@ -79,11 +79,13 @@ public class DrawerTests
     public void CaptureRequiresExplicitIsolationAndDisablesDesktopHooks()
     {
         Assert.Throws<ArgumentException>(() => LaunchOptions.Parse(["--capture-dir", "out"]));
+        Assert.Throws<ArgumentException>(() => LaunchOptions.Parse(["--capture-showcase", "--data-dir", "isolated"]));
         Assert.Throws<ArgumentException>(() => LaunchOptions.Parse(["--window-mode", "oops"]));
-        var options = LaunchOptions.Parse(["--data-dir", "isolated", "--capture-dir", "out",
+        var options = LaunchOptions.Parse(["--data-dir", "isolated", "--capture-dir", "out", "--capture-showcase",
             "--window-mode", "wide", "--theme", "light"]);
         Assert.Equal("isolated", options.Paths.Directory);
         Assert.False(options.Tray || options.Hotkey);
+        Assert.True(options.CaptureShowcase);
         Assert.Equal("wide", options.Mode);
         Assert.Equal("light", options.Theme);
         var normal = LaunchOptions.Parse(["--no-tray", "--no-hotkey", "--data-dir", "isolated"]);
@@ -203,5 +205,59 @@ public class DrawerTests
         var area = new Avalonia.PixelRect(0, 0, 1920, 1040);
         Assert.Equal(expectedConfigWidth, DrawerShell.ComputeDrawerGeometry(requested, area, 1.0, fallbackNonPositiveToDefault: true).Width);
         Assert.Equal(expectedInteractiveWidth, DrawerShell.ComputeDrawerGeometry(requested, area, 1.0, fallbackNonPositiveToDefault: false).Width);
+    }
+
+    [Theory]
+    [InlineData(false, 1920, 1040, 1.0, 6, 68, 6, 68, 1914)]
+    [InlineData(false, 1920, 1040, 1.25, 6, 68, 8, 85, 1912)]
+    [InlineData(false, 1920, 1032, 1.5, 6, 68, 9, 102, 1911)]
+    [InlineData(false, 3840, 2080, 2.0, 6, 68, 12, 136, 3828)]
+    [InlineData(true, 1920, 1040, 1.0, 10, 76, 10, 76, 1910)]
+    [InlineData(true, 1920, 1032, 1.5, 10, 76, 15, 114, 1905)]
+    [InlineData(true, 3840, 2080, 2.0, 10, 76, 20, 152, 3820)]
+    public void ComputeEdgeHandleGeometryStaysSlimAndRightFlushAcrossDpiScales(
+        bool hovered, int areaW, int areaH, double scale,
+        double expectedDipW, double expectedDipH, int expectedPhysW, int expectedPhysH, int expectedPosX)
+    {
+        var area = new Avalonia.PixelRect(0, 0, areaW, areaH);
+        var geo = DrawerShell.ComputeEdgeHandleGeometry(hovered, area, scale);
+        Assert.Equal(expectedDipW, geo.Width);
+        Assert.Equal(expectedDipH, geo.Height);
+        Assert.Equal(expectedPhysW, geo.PhysicalWidth);
+        Assert.Equal(expectedPhysH, geo.PhysicalHeight);
+        Assert.Equal(expectedPosX, geo.Position.X);
+        Assert.Equal(area.Right, geo.Position.X + geo.PhysicalWidth);
+        Assert.Equal(area.Y + (area.Height - expectedPhysH) / 2, geo.Position.Y);
+    }
+
+    [Fact]
+    public void EdgeHandleWin32StylesUsePopupToolWindowNoActivateAndClearOverlappedChrome()
+    {
+        const uint wsOverlappedWindow = 0x00CF0000;
+        const uint wsAppWindow = 0x00040000;
+        var (style, exStyle) = FocusTodo.Desktop.Platform.EdgeHandleWin32.ApplyStyles(
+            wsOverlappedWindow, wsAppWindow);
+
+        Assert.True((style & FocusTodo.Desktop.Platform.EdgeHandleWin32.WsPopup) != 0);
+        Assert.Equal(0u, style & FocusTodo.Desktop.Platform.EdgeHandleWin32.WsOverlappedWindow);
+        Assert.True((exStyle & FocusTodo.Desktop.Platform.EdgeHandleWin32.WsExToolWindow) != 0);
+        Assert.True((exStyle & FocusTodo.Desktop.Platform.EdgeHandleWin32.WsExNoActivate) != 0);
+        Assert.True((exStyle & FocusTodo.Desktop.Platform.EdgeHandleWin32.WsExTopmost) != 0);
+        Assert.Equal(0u, exStyle & FocusTodo.Desktop.Platform.EdgeHandleWin32.WsExAppWindow);
+    }
+
+    [Fact]
+    public void EdgeHandleWin32MinMaxInfoOverridesSystemMinTrackWidthDownToOnePixel()
+    {
+        var info = new FocusTodo.Desktop.Platform.EdgeHandleWin32.MinMaxInfo
+        {
+            MinTrackSize = new(136, 39),
+            MaxTrackSize = new(1920, 1080)
+        };
+        FocusTodo.Desktop.Platform.EdgeHandleWin32.PatchMinMaxInfo(ref info);
+        Assert.Equal(1, info.MinTrackSize.X);
+        Assert.Equal(1, info.MinTrackSize.Y);
+        Assert.Equal(1920, info.MaxTrackSize.X);
+        Assert.Equal(1080, info.MaxTrackSize.Y);
     }
 }

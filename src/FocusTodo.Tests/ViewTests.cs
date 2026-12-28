@@ -3138,4 +3138,335 @@ public class ViewTests : IDisposable
             System.Globalization.CultureInfo.CurrentUICulture = originalUiCulture;
         }
     }
+
+    [AvaloniaFact]
+    public async Task EdgeHandleRemainsSlimRightAlignedAndNeverBloatsAcrossRepeatedCycles()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider();
+        var vm = new MainViewModel(paths, clock);
+        await vm.LoadAsync();
+        await vm.AddAsync(new Todo("n1", "待回应") { BotItem = new("Shirley", 1) { Status = "needs_you" } });
+        using var drawer = new DrawerStateMachine(clock);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("drawer");
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        var pill = Assert.IsType<Border>(shell.Edge.Content);
+        Assert.Equal("EdgeHandlePill", pill.Name);
+        Assert.Equal(Avalonia.Layout.HorizontalAlignment.Right, pill.HorizontalAlignment);
+        Assert.Equal(new CornerRadius(6, 0, 0, 6), pill.CornerRadius);
+        Assert.Equal(DrawerShell.EdgeHandleRestWidth, shell.Edge.Width);
+        Assert.Equal(DrawerShell.EdgeHandleRestWidth, pill.Width);
+        Assert.Equal(DrawerShell.EdgeHandleHeight, shell.Edge.Height);
+        Assert.Equal(1, shell.Edge.MinWidth);
+        Assert.Equal(DrawerShell.EdgeHandleRestWidth, shell.Edge.MaxWidth);
+
+        // Hover widens cleanly to hover width and stays flush right.
+        shell.SetEdgeHovered(true);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(DrawerShell.EdgeHandleHoverWidth, shell.Edge.Width);
+        Assert.Equal(DrawerShell.EdgeHandleHoverWidth, pill.Width);
+        Assert.Equal(DrawerShell.EdgeHandleHoverHeight, shell.Edge.Height);
+
+        // Leaving hover shrinks right back to slim resting width.
+        shell.SetEdgeHovered(false);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(DrawerShell.EdgeHandleRestWidth, shell.Edge.Width);
+        Assert.Equal(DrawerShell.EdgeHandleRestWidth, pill.Width);
+
+        // Repeated drawer <-> desktop <-> collapsed transitions keep Edge slim and right-aligned.
+        var area = shell.Edge.Screens.Primary!.WorkingArea;
+        for (int i = 0; i < 4; i++)
+        {
+            drawer.ShowDrawer();
+            Assert.False(shell.Edge.IsVisible);
+            drawer.ShowDesktop();
+            Assert.False(shell.Edge.IsVisible);
+            drawer.ShowDrawer();
+            drawer.ToggleVisibility();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+            Assert.True(shell.Edge.IsVisible);
+            Assert.Equal(DrawerShell.EdgeHandleRestWidth, shell.Edge.Width);
+            Assert.Equal(DrawerShell.EdgeHandleRestWidth, pill.Width);
+            Assert.Equal(DrawerShell.EdgeHandleHeight, shell.Edge.Height);
+            Assert.Equal(area.Right, shell.Edge.Position.X + (int)Math.Round(shell.Edge.Width * shell.Edge.Screens.Primary!.Scaling));
+        }
+
+        // Hover intent: entering edge expands visually immediately and opens drawer after brief intent delay.
+        shell.Edge.MouseMove(new Point(2, 20));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(DrawerShell.EdgeHandleHoverWidth, pill.Width);
+        clock.Advance(TimeSpan.FromMilliseconds(DrawerShell.EdgeHoverExpandDelayMs));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(DrawerState.Expanded, drawer.State);
+        Assert.False(shell.Edge.IsVisible);
+    }
+
+    private static Avalonia.Media.Color CompositeOver(Avalonia.Media.Color fg, Avalonia.Media.Color bg)
+    {
+        double a = fg.A / 255.0;
+        byte Blend(byte f, byte b) => (byte)Math.Round(f * a + b * (1.0 - a));
+        return Avalonia.Media.Color.FromRgb(Blend(fg.R, bg.R), Blend(fg.G, bg.G), Blend(fg.B, bg.B));
+    }
+
+    private static double RelativeLuminance(Avalonia.Media.Color c)
+    {
+        static double Channel(byte v)
+        {
+            double s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        }
+        return 0.2126 * Channel(c.R) + 0.7152 * Channel(c.G) + 0.0722 * Channel(c.B);
+    }
+
+    private static double ContrastRatio(Avalonia.Media.Color fg, Avalonia.Media.Color bg)
+    {
+        var opaqueFg = fg.A < 255 ? CompositeOver(fg, bg) : fg;
+        double l1 = RelativeLuminance(opaqueFg);
+        double l2 = RelativeLuminance(bg);
+        if (l1 < l2) (l1, l2) = (l2, l1);
+        return (l1 + 0.05) / (l2 + 0.05);
+    }
+
+    private static Avalonia.Media.Color EffectiveSurfaceColor(Control control, Avalonia.Media.Color canvasFallback)
+    {
+        var chain = new Stack<Avalonia.Media.Color>();
+        for (Visual? v = control; v != null; v = v.GetVisualParent())
+        {
+            Avalonia.Media.IBrush? bg = v switch
+            {
+                Border b => b.Background,
+                TemplatedControl tc => tc.Background,
+                Panel p => p.Background,
+                _ => null
+            };
+            if (bg is Avalonia.Media.ISolidColorBrush scb && scb.Color.A > 0)
+            {
+                var c = Avalonia.Media.Color.FromArgb(
+                    (byte)Math.Round(scb.Color.A * Math.Clamp(scb.Opacity, 0, 1)),
+                    scb.Color.R, scb.Color.G, scb.Color.B);
+                chain.Push(c);
+                if (c.A == 255) break;
+            }
+        }
+        var resolved = canvasFallback;
+        while (chain.Count > 0) resolved = CompositeOver(chain.Pop(), resolved);
+        return resolved;
+    }
+
+    [AvaloniaTheory]
+    [InlineData("dark")]
+    [InlineData("light")]
+    public async Task PlainAndRichNeedsYouTooltipsMaintainHighWcagContrastInBothThemes(string theme)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.SaveSettingsAsync(vm.Settings with { Theme = theme });
+        await vm.AddAsync(new Todo("t1", "审查 Tooltip 对比度")
+        {
+            Bot = new("Shirley"),
+            BotItem = new("Shirley", 408)
+            {
+                Status = "needs_you",
+                Title = "确认视觉方案",
+                Summary = "确认深浅两套主题的悬浮卡可读性",
+                Detail = "确认深浅两套主题的悬浮卡可读性\n\nA 静墨清单（推荐）\nB 双栏工作台"
+            }
+        });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var canvasColor = theme == "light"
+                ? Avalonia.Media.Color.Parse("#FFFFFF")
+                : Avalonia.Media.Color.Parse("#121419");
+
+            // 1. Plain string ToolTip (toolbar Filter button)
+            var filterBtn = view.FindControl<Button>("Filter")!;
+            Assert.IsType<string>(ToolTip.GetTip(filterBtn));
+            ToolTip.SetIsOpen(filterBtn, true);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            try
+            {
+                var tipHost = window.GetVisualDescendants().OfType<ToolTip>()
+                    .FirstOrDefault(t => t.IsVisible && Equals(t.Content, ToolTip.GetTip(filterBtn)))
+                    ?? throw new InvalidOperationException("Expected live visible ToolTip instance on Filter button.");
+                var tipBg = EffectiveSurfaceColor(tipHost, canvasColor);
+                var tipFgBrush = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(tipHost.Foreground);
+                var tipFg = tipFgBrush.Color;
+                Assert.NotEqual(tipBg, tipFg);
+                double plainRatio = ContrastRatio(tipFg, tipBg);
+                Assert.True(plainRatio >= 4.5,
+                    $"Plain ToolTip ({theme}) contrast {plainRatio:F2}:1 < 4.5:1 (fg={tipFg}, bg={tipBg})");
+
+                // Also verify the actual rendered TextBlock inside the plain ToolTip
+                var innerText = tipHost.GetVisualDescendants().OfType<TextBlock>()
+                    .FirstOrDefault(tb => !string.IsNullOrWhiteSpace(tb.Text));
+                Assert.NotNull(innerText);
+                var textFg = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(innerText.Foreground).Color;
+                var textBg = EffectiveSurfaceColor(innerText, tipBg);
+                double textRatio = ContrastRatio(textFg, textBg);
+                Assert.True(textRatio >= 4.5,
+                    $"Plain ToolTip TextBlock ({theme}) contrast {textRatio:F2}:1 < 4.5:1 (fg={textFg}, bg={textBg})");
+            }
+            finally
+            {
+                ToolTip.SetIsOpen(filterBtn, false);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+
+            // 2. Rich Needs you ToolTip card: every single visible TextBlock must exceed 4.5:1 contrast.
+            var needsBtn = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("needs-you-strip"));
+            var tipContent = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(needsBtn));
+            ToolTip.SetIsOpen(needsBtn, true);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            try
+            {
+                var richHost = Assert.IsType<ToolTip>(tipContent.FindAncestorOfType<ToolTip>());
+                var richBg = EffectiveSurfaceColor(richHost, canvasColor);
+                var allTexts = richHost.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(tb => tb.IsVisible && !string.IsNullOrWhiteSpace(tb.Text))
+                    .ToList();
+                Assert.True(allTexts.Count >= 5, $"Expected rich Needs you tooltip text blocks, got {allTexts.Count}");
+                foreach (var tb in allTexts)
+                {
+                    var fg = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(tb.Foreground).Color;
+                    var bg = EffectiveSurfaceColor(tb, richBg);
+                    double ratio = ContrastRatio(fg, bg);
+                    Assert.True(ratio >= 4.5,
+                        $"Rich ToolTip text '{tb.Text}' ({theme}) contrast {ratio:F2}:1 < 4.5:1 (fg={fg}, bg={bg})");
+                }
+            }
+            finally
+            {
+                ToolTip.SetIsOpen(needsBtn, false);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("dark")]
+    [InlineData("light")]
+    public async Task PrioritySelectorsRenderDistinctSemanticColorsInEditFilterAndCardMenu(string theme)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.SaveSettingsAsync(vm.Settings with { Theme = theme });
+        await vm.AddAsync(new Todo("p-item", "优先级语义测试", 1) { Priority = "low" });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var canvasColor = theme == "light"
+                ? Avalonia.Media.Color.Parse("#FFFFFF")
+                : Avalonia.Media.Color.Parse("#121419");
+
+            // 1. Edit dialog PriorityChoice: 5 distinct semantic colors in dropdown AND retained when closed.
+            Click(window, view.FindControl<Button>("AddButton")!);
+            window.UpdateLayout();
+            var editCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PriorityChoice");
+            editCombo.IsDropDownOpen = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var popup = editCombo.GetVisualDescendants().OfType<Popup>().First(p => p.Name == "PART_Popup");
+            var dropdownItems = popup.Child!.GetVisualDescendants().OfType<ComboBoxItem>().ToList();
+            Assert.Equal(5, dropdownItems.Count);
+
+            var expectedLabels = new[] { "紧急", "高", "中", "低", "无优先级" };
+            var colorsByLabel = new Dictionary<string, Avalonia.Media.Color>();
+            for (int i = 0; i < expectedLabels.Length; i++)
+            {
+                var labelBlock = dropdownItems[i].GetVisualDescendants().OfType<TextBlock>()
+                    .Single(tb => tb.Text == expectedLabels[i]);
+                var indicator = dropdownItems[i].GetVisualDescendants().OfType<Avalonia.Controls.Shapes.Ellipse>().FirstOrDefault();
+                Assert.NotNull(indicator);
+                var fg = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(labelBlock.Foreground).Color;
+                var bg = EffectiveSurfaceColor(labelBlock, canvasColor);
+                double ratio = ContrastRatio(fg, bg);
+                Assert.True(ratio >= 4.5,
+                    $"Priority item '{expectedLabels[i]}' ({theme}) contrast {ratio:F2}:1 < 4.5:1 (fg={fg}, bg={bg})");
+                colorsByLabel[expectedLabels[i]] = fg;
+            }
+            Assert.Equal(5, colorsByLabel.Values.Distinct().Count());
+
+            // Select "高" and close dropdown -> closed selector keeps "高" with its exact semantic color.
+            editCombo.SelectedIndex = 1;
+            editCombo.IsDropDownOpen = false;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var closedLabel = editCombo.GetVisualDescendants().OfType<TextBlock>().Single(tb => tb.Text == "高");
+            var closedFg = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(closedLabel.Foreground).Color;
+            Assert.Equal(colorsByLabel["高"], closedFg);
+
+            // Save todo with "中" priority and verify store.json persistence.
+            editCombo.SelectedIndex = 2; // medium
+            var editorBox = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+            editorBox.Text = "中优新任务";
+            var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) => { if (vm.Store.Todos.Any(t => t.Text == "中优新任务")) saved.TrySetResult(); };
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存")));
+            await saved.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            var diskStore = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.Equal("medium", diskStore.Todos.Single(t => t.Text == "中优新任务").Priority);
+
+            // 2. Filter dialog FilterPriorityChoice: distinct semantic colors + filters cleanly.
+            Click(window, view.FindControl<Button>("Filter")!);
+            window.UpdateLayout();
+            var filterCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "FilterPriorityChoice");
+            filterCombo.IsDropDownOpen = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var filterPopup = filterCombo.GetVisualDescendants().OfType<Popup>().First(p => p.Name == "PART_Popup");
+            var filterItems = filterPopup.Child!.GetVisualDescendants().OfType<ComboBoxItem>().ToList();
+            Assert.Equal(6, filterItems.Count);
+            foreach (var label in new[] { "紧急", "高", "中", "低" })
+            {
+                var tb = filterItems.SelectMany(ci => ci.GetVisualDescendants().OfType<TextBlock>())
+                    .Single(t => t.Text == label);
+                var fg = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(tb.Foreground).Color;
+                Assert.Equal(colorsByLabel[label], fg);
+            }
+            filterCombo.SelectedIndex = 4; // low
+            filterCombo.IsDropDownOpen = false;
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "应用")));
+            window.UpdateLayout();
+            Assert.Equal("low", vm.Query.Priority);
+            Assert.Equal("p-item", Assert.Single(vm.Open).Id);
+
+            // 3. Card "..." menu includes semantic "优先级" submenu and persists updates.
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var priSubmenu = menu.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "优先级"));
+            var subItems = priSubmenu.Items.OfType<MenuItem>().ToList();
+            Assert.Equal(5, subItems.Count);
+            var subColors = subItems.Select(mi => Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(mi.Foreground).Color).ToList();
+            Assert.Equal(5, subColors.Distinct().Count());
+            var highSub = subItems.Single(mi => Equals(mi.Header, "高"));
+            var updated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) => { if (vm.Store.Todos.Single(t => t.Id == "p-item").Priority == "high") updated.TrySetResult(); };
+            highSub.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            await updated.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal("high", (await new FocusTodoStoreRepository(paths).ReadAsync()).Todos.Single(t => t.Id == "p-item").Priority);
+        }
+        finally { window.Close(); }
+    }
 }

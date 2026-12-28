@@ -21,7 +21,8 @@ public static class Program
             if (options.CaptureDir is { } output)
             {
                 Headless().SetupWithoutStarting();
-                Capture.Render(vm, output, dialogs: true);
+                if (options.CaptureShowcase) Capture.RenderShowcase(vm, output);
+                else Capture.Render(vm, output, dialogs: true);
                 return 0;
             }
 

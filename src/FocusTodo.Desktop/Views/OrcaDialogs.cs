@@ -36,7 +36,9 @@ public partial class MainView
             var pill = new Border
             {
                 Background = Paint("AmberBg"),
-                CornerRadius = new CornerRadius(5),
+                BorderBrush = Paint("AmberBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(8, 2),
                 Child = Label("Needs you", "AmberInk", 11.5)
             };
@@ -208,8 +210,8 @@ public partial class MainView
                     var badge = new Border
                     {
                         Background = Paint(toneBg),
-                        CornerRadius = new CornerRadius(5),
-                        Padding = new Thickness(7, 1),
+                        CornerRadius = new CornerRadius(6),
+                        Padding = new Thickness(7, 1.5),
                         Child = Label(stateText, toneInk, 11.5)
                     };
                     ((TextBlock)badge.Child!).FontWeight = FontWeight.SemiBold;
