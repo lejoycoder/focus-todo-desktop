@@ -902,6 +902,11 @@ public class ViewTests : IDisposable
         // Hide after debounce window passes.
         clock.Advance(TimeSpan.FromMilliseconds(500));
         shell.HandleTrayClick();
+        if (mode == "drawer")
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.CollapseDurationMs));
+            shell.StepSlideAnimation();
+        }
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         Assert.Equal(DrawerState.Collapsed, drawer.State);
         Assert.False(shell.Main.IsVisible);
@@ -919,6 +924,11 @@ public class ViewTests : IDisposable
         // After debounce window elapses, an intentional click hides again.
         clock.Advance(TimeSpan.FromMilliseconds(350));
         shell.HandleTrayClick();
+        if (mode == "drawer")
+        {
+            clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.CollapseDurationMs));
+            shell.StepSlideAnimation();
+        }
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         Assert.Equal(DrawerState.Collapsed, drawer.State);
         Assert.False(shell.Main.IsVisible);
@@ -3184,6 +3194,8 @@ public class ViewTests : IDisposable
             Assert.False(shell.Edge.IsVisible);
             drawer.ShowDrawer();
             drawer.ToggleVisibility();
+            clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.CollapseDurationMs));
+            shell.StepSlideAnimation();
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
 
             Assert.True(shell.Edge.IsVisible);

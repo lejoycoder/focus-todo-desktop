@@ -19,6 +19,8 @@ pwsh -NoProfile -File .\scripts\check.ps1
 pwsh -NoProfile -File .\scripts\capture.ps1
 # 导出完成居中斜切动画关键帧（深/浅双主题、连斩与设置开关，输出至 $env:LOCALAPPDATA\Temp\focus-todo-slice-keyframes）
 pwsh -NoProfile -File .\scripts\capture.ps1 -SliceKeyframes
+# 导出右侧抽屉轻快柔和滑出关键帧（深/浅双主题起滑、半展开与停稳，输出至 $env:LOCALAPPDATA\Temp\focus-todo-drawer-keyframes）
+pwsh -NoProfile -File .\scripts\capture.ps1 -DrawerKeyframes
 ```
 
 脚本新建独占临时目录，写入多分类模拟库，运行 `--capture-dir`，退出后删除模拟库。截图留在 `$env:LOCALAPPDATA\Temp\focus-todo-desktop-variant-a-shots`，请勿提交到仓库。只使用已有隔离数据时，可直接运行以下命令。
@@ -39,7 +41,7 @@ dotnet run --no-build --project src/FocusTodo.Desktop -- --data-dir $isolatedDir
 | `--disable-orca` | 不启动 Orca CLI，不同步、发送或聚焦。离屏模式始终禁用联动。 |
 | `--no-tray` | 禁用提醒和托盘，关闭主窗口时直接退出进程。 |
 | `--no-hotkey` | 跳过 Windows 全局热键注册。 |
-| `--capture-dir <目录>` | 必须同时提供独立的 `--data-dir`。使用 Skia 离屏输出深/浅色标准窗口、深/浅色右侧抽屉、展开长正文/子任务与已完成时间筛选、发送到 Orca、应用设置、绑定 Item 选择器、卡片 `...` 菜单及 `Needs you` 悬浮卡共 10 张对照图（对缺失场景的隔离库仅在内存态补充演示条目、绝不改写磁盘文件，结束前强校验全部 10 张契约图均已真实渲染且非空，缺图或场景失败直接返回非 0），完成后退出。配合 `--capture-slice-keyframes` 可额外导出 9 张确定性斜切动画与设置开关关键帧。 |
+| `--capture-dir <目录>` | 必须同时提供独立的 `--data-dir`。使用 Skia 离屏输出深/浅色标准窗口、深/浅色右侧抽屉、展开长正文/子任务与已完成时间筛选、发送到 Orca、应用设置、绑定 Item 选择器、卡片 `...` 菜单及 `Needs you` 悬浮卡共 10 张对照图（对缺失场景的隔离库仅在内存态补充演示条目、绝不改写磁盘文件，结束前强校验全部 10 张契约图均已真实渲染且非空，缺图或场景失败直接返回非 0），完成后退出。配合 `--capture-slice-keyframes` 可额外导出 9 张确定性斜切动画与设置开关关键帧；配合 `--capture-drawer-keyframes` 可额外导出 6 张确定性右侧抽屉滑出关键帧（深/浅双主题起滑、半展开与停稳）。 |
 
 ### 常用操作
 

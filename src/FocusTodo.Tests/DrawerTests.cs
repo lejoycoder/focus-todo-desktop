@@ -80,6 +80,7 @@ public class DrawerTests
     {
         Assert.Throws<ArgumentException>(() => LaunchOptions.Parse(["--capture-dir", "out"]));
         Assert.Throws<ArgumentException>(() => LaunchOptions.Parse(["--capture-showcase", "--data-dir", "isolated"]));
+        Assert.Throws<ArgumentException>(() => LaunchOptions.Parse(["--capture-drawer-keyframes", "--data-dir", "isolated"]));
         Assert.Throws<ArgumentException>(() => LaunchOptions.Parse(["--window-mode", "oops"]));
         var options = LaunchOptions.Parse(["--data-dir", "isolated", "--capture-dir", "out", "--capture-showcase",
             "--window-mode", "wide", "--theme", "light"]);
@@ -88,6 +89,9 @@ public class DrawerTests
         Assert.True(options.CaptureShowcase);
         Assert.Equal("wide", options.Mode);
         Assert.Equal("light", options.Theme);
+        var drawerShots = LaunchOptions.Parse(["--data-dir", "isolated", "--capture-dir", "out", "--capture-drawer-keyframes"]);
+        Assert.True(drawerShots.CaptureDrawerKeyframes);
+        Assert.False(drawerShots.Tray || drawerShots.Hotkey);
         var normal = LaunchOptions.Parse(["--no-tray", "--no-hotkey", "--data-dir", "isolated"]);
         Assert.False(normal.Tray || normal.Hotkey);
         Assert.Null(normal.Mode);
@@ -192,6 +196,21 @@ public class DrawerTests
         var third = DrawerShell.ComputeDrawerGeometry(second.Width, area, scale);
         Assert.Equal(first, second);
         Assert.Equal(first, third);
+    }
+
+    [Theory]
+    [InlineData(1920, 40, 2560, 1400, 1.25, 420, 3955, 40, 1120)]
+    [InlineData(-1920, 0, 1920, 1040, 1.0, 420, -420, 0, 1040)]
+    public void ComputeDrawerGeometryAlignsToRightEdgeOfSecondaryMonitorWorkingAreas(
+        int areaX, int areaY, int areaW, int areaH, double scale,
+        double requested, int expectedPosX, int expectedPosY, double expectedDipH)
+    {
+        var area = new Avalonia.PixelRect(areaX, areaY, areaW, areaH);
+        var geo = DrawerShell.ComputeDrawerGeometry(requested, area, scale);
+        Assert.Equal(420, geo.Width);
+        Assert.Equal(expectedDipH, geo.Height);
+        Assert.Equal(new Avalonia.PixelPoint(expectedPosX, expectedPosY), geo.Position);
+        Assert.Equal(area.Right, geo.Position.X + (int)Math.Round(geo.Width * scale));
     }
 
     [Theory]

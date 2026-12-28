@@ -1,15 +1,15 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Avalonia;
-using Avalonia.Animation;
-using Avalonia.Animation.Easings;
 using Avalonia.Controls;
 using Avalonia.Controls.Shapes;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using FocusTodo.Core;
 using FocusTodo.Desktop.Views;
 
@@ -43,6 +43,11 @@ public sealed class DrawerShell : IDisposable
     private readonly MainViewModel vm;
     private readonly DrawerStateMachine drawer;
     private readonly TimeProvider clock;
+    private readonly DrawerSlideController slideController;
+    private readonly DispatcherTimer slideTimer = new() { Interval = TimeSpan.FromMilliseconds(8) };
+    private readonly TranslateTransform drawerTranslate = new();
+    private readonly Border drawerHotZone;
+    private readonly Border drawerSurface;
     private long? lastTrayRestoreStamp;
     private readonly Ellipse dot = new()
     {
@@ -71,6 +76,7 @@ public sealed class DrawerShell : IDisposable
     };
     private readonly DispatcherTimer save = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private DrawerState previous;
+    private bool? configuredForDrawer;
     private bool applying;
     private bool settling;
     private bool draggingGrip;
@@ -107,12 +113,24 @@ public sealed class DrawerShell : IDisposable
 
     public Window Main { get; } = new() { Title = "Focus Todo", ShowActivated = false };
     public MainView View { get; }
+    public Border DrawerSurface => drawerSurface;
+    public Platform.IMotionPreference MotionPreference { get; set; }
+    public DrawerSlidePhase SlidePhase => slideController.Phase;
+    public double SlideProgress => slideController.Progress;
+    public DrawerSlideFrame CurrentSlideFrame => slideController.Evaluate(EffectiveDrawerWidth());
 
-    public DrawerShell(MainViewModel vm, DrawerStateMachine drawer, TimeProvider? clock = null)
+    public DrawerShell(
+        MainViewModel vm,
+        DrawerStateMachine drawer,
+        TimeProvider? clock = null,
+        Platform.IMotionPreference? motionPreference = null)
     {
         this.vm = vm;
         this.drawer = drawer;
         this.clock = clock ?? drawer.Clock;
+        MotionPreference = motionPreference ?? new Platform.WindowsMotionPreference();
+        slideController = new DrawerSlideController(this.clock, OnSlideCollapseCompleted);
+        slideTimer.Tick += (_, _) => StepSlideAnimation();
 
         var indicatorStack = new StackPanel
         {
@@ -167,9 +185,39 @@ public sealed class DrawerShell : IDisposable
         try { Main.Icon = Platform.DesktopIntegration.CreateAppIcon(); }
         catch { /* Headless or platform without bitmap icon support. */ }
         View = new MainView(vm, drawer);
-        Main.Content = new Grid { Children = { View, grip } };
-        Main.PointerEntered += (_, _) => drawer.Enter();
-        Main.PointerExited += (_, _) => drawer.Leave();
+        drawerHotZone = new Border
+        {
+            Name = "DrawerEdgeHotZone",
+            Width = EdgeHandleHoverWidth,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Background = Brushes.Transparent,
+            IsVisible = false
+        };
+        drawerSurface = new Border
+        {
+            Name = "DrawerSurface",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            RenderTransform = drawerTranslate,
+            Child = new Grid { Children = { View, grip } }
+        };
+        drawerSurface.Bind(Border.BackgroundProperty, drawerSurface.GetResourceObservable("BgCanvas"));
+        drawerSurface.Bind(Border.BorderBrushProperty, drawerSurface.GetResourceObservable("PopoverBorder"));
+        Main.Content = new Grid
+        {
+            Name = "DrawerHost",
+            ClipToBounds = true,
+            Background = null,
+            Children = { drawerHotZone, drawerSurface }
+        };
+        drawerSurface.PointerEntered += (_, _) => OnDrawerPointerEntered();
+        drawerSurface.PointerExited += (_, _) => OnDrawerPointerExited();
+        drawerSurface.AddHandler(InputElement.PointerPressedEvent, OnDrawerSurfacePointerPressed,
+            RoutingStrategies.Tunnel, handledEventsToo: true);
+        drawerHotZone.PointerEntered += (_, _) => OnDrawerPointerEntered();
+        drawerHotZone.PointerExited += (_, _) => OnDrawerPointerExited();
+        drawerHotZone.PointerPressed += (_, _) => OnDrawerHotZonePressed();
 
         bool useWin32Cursor = false;
         double grabOffsetPx = 0;
@@ -417,6 +465,83 @@ public sealed class DrawerShell : IDisposable
         Edge.Hide();
     }
 
+    private void ShowEdge()
+    {
+        CancelEdgeHoverTimer();
+        edgeHovered = false;
+        UpdateEdgeVisual();
+        var edgeGeo = ApplyEdgeGeometry();
+        Edge.Show();
+        // Re-assert exact slim Win32 bounds after Show() so SetWindowPlacement cannot stretch or drift Edge.
+        Platform.EdgeHandleWin32.EnforceNativeBounds(
+            Edge, edgeGeo.Position, edgeGeo.PhysicalWidth, edgeGeo.PhysicalHeight);
+    }
+
+    private void OnDrawerPointerEntered()
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        drawer.Enter();
+    }
+
+    private void OnDrawerPointerExited()
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        if (drawerSurface.IsPointerOver || drawerHotZone.IsPointerOver) return;
+        drawer.Leave();
+    }
+
+    private void OnDrawerSurfacePointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        if (drawer.State != DrawerState.Collapsed) return;
+        if (e.Source is Visual v && v.FindAncestorOfType<Button>(true)?.Name == "DrawerHideButton")
+            return;
+        drawer.Enter();
+    }
+
+    private void OnDrawerHotZonePressed()
+    {
+        if (disposed || drawer.IsDesktopMode) return;
+        drawer.Enter();
+    }
+
+    private double EffectiveDrawerWidth() =>
+        double.IsFinite(Main.Width) && Main.Width > 0 ? Main.Width : vm.Settings.DrawerWidth;
+
+    private void EnsureSlideTimerRunning()
+    {
+        if (!disposed && !slideTimer.IsEnabled)
+            slideTimer.Start();
+    }
+
+    private void StopSlideTimer() => slideTimer.Stop();
+
+    private void ApplySlideFrame()
+    {
+        var frame = slideController.Evaluate(EffectiveDrawerWidth());
+        drawerTranslate.X = frame.OffsetX;
+        drawerSurface.Opacity = frame.Opacity;
+    }
+
+    public void StepSlideAnimation()
+    {
+        if (disposed) return;
+        slideController.Tick();
+        if (disposed) return;
+        ApplySlideFrame();
+        if (!slideController.IsAnimating)
+            StopSlideTimer();
+    }
+
+    private void OnSlideCollapseCompleted()
+    {
+        StopSlideTimer();
+        if (disposed || drawer.State != DrawerState.Collapsed || drawer.IsDesktopMode)
+            return;
+        Main.Hide();
+        ShowEdge();
+    }
+
     private void OnModelChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(vm.NeedsCount)) dot.IsVisible = vm.NeedsCount != 0;
@@ -439,7 +564,7 @@ public sealed class DrawerShell : IDisposable
         }
         else drawer.ShowDesktop();
         drawer.Changed += Apply;
-        Apply();
+        ApplyState(isInitial: true);
     }
 
     public void ShowDesktopAndActivate()
@@ -516,6 +641,7 @@ public sealed class DrawerShell : IDisposable
         if (disposed || previous is not (DrawerState.Expanded or DrawerState.Pinned)) return;
         if (!double.IsFinite(width)) return;
         var geo = Dock(width, fallbackNonPositiveToDefault: false);
+        if (slideController.IsAnimating) ApplySlideFrame();
         draggedDrawerWidth = DesktopSettings.ClampInteractiveDrawerWidth(geo.Width);
         ScheduleSave();
     }
@@ -581,7 +707,58 @@ public sealed class DrawerShell : IDisposable
         Main.Position = geo.Position;
     }
 
-    private void Apply()
+    private void ConfigureDesktopWindow()
+    {
+        Main.WindowState = WindowState.Normal;
+        if (configuredForDrawer != false)
+        {
+            Main.TransparencyLevelHint = [WindowTransparencyLevel.None];
+            Main.ClearValue(Window.BackgroundProperty);
+            Main.MaxWidth = double.PositiveInfinity;
+            Main.ExtendClientAreaToDecorationsHint = true;
+            Main.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.NoChrome;
+            Main.ExtendClientAreaTitleBarHeightHint = -1;
+            Main.SystemDecorations = SystemDecorations.Full;
+            Main.CanResize = true;
+            Main.Topmost = false;
+            Main.ShowInTaskbar = true;
+            Main.MinWidth = DesktopMinWidth;
+            Main.MinHeight = DesktopMinHeight;
+            grip.IsVisible = false;
+            drawerHotZone.IsVisible = false;
+            drawerSurface.BorderThickness = new Thickness(0);
+            configuredForDrawer = false;
+        }
+    }
+
+    private void ConfigureDrawerWindow()
+    {
+        Main.WindowState = WindowState.Normal;
+        if (configuredForDrawer != true)
+        {
+            // Relax desktop constraints before changing WindowState / decorations so WM_GETMINMAXINFO never clamps to 860.
+            Main.MinWidth = 0;
+            Main.MinHeight = 0;
+            Main.MaxWidth = double.PositiveInfinity;
+            Main.ExtendClientAreaToDecorationsHint = false;
+            Main.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.Default;
+            Main.ExtendClientAreaTitleBarHeightHint = 0;
+            Main.SystemDecorations = SystemDecorations.None;
+            Main.TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
+            Main.Background = Brushes.Transparent;
+            Main.CanResize = false;
+            Main.Topmost = true;
+            Main.ShowInTaskbar = false;
+            grip.IsVisible = true;
+            drawerHotZone.IsVisible = true;
+            drawerSurface.BorderThickness = new Thickness(1, 0, 0, 0);
+            configuredForDrawer = true;
+        }
+    }
+
+    private void Apply() => ApplyState(isInitial: false);
+
+    private void ApplyState(bool isInitial)
     {
         if (disposed) return;
         var version = ++transitionVersion;
@@ -597,40 +774,39 @@ public sealed class DrawerShell : IDisposable
 
         if (previous == DrawerState.Collapsed)
         {
-            View.RenderTransform = null;
-            Main.Hide();
-            if (drawer.IsDesktopMode)
+            bool animateDrawerCollapse = !isInitial
+                && !drawer.IsDesktopMode
+                && old is DrawerState.Expanded or DrawerState.Pinned;
+            if (animateDrawerCollapse)
             {
-                HideEdge();
+                slideController.BeginCollapse(MotionPreference.PrefersReducedMotion);
+                if (slideController.IsAnimating)
+                {
+                    ApplySlideFrame();
+                    EnsureSlideTimerRunning();
+                }
             }
             else
             {
-                CancelEdgeHoverTimer();
-                edgeHovered = false;
-                UpdateEdgeVisual();
-                var edgeGeo = ApplyEdgeGeometry();
-                Edge.Show();
-                // Re-assert exact slim Win32 bounds after Show() so SetWindowPlacement cannot stretch or drift Edge.
-                Platform.EdgeHandleWin32.EnforceNativeBounds(
-                    Edge, edgeGeo.Position, edgeGeo.PhysicalWidth, edgeGeo.PhysicalHeight);
+                StopSlideTimer();
+                slideController.SnapTo(visible: false);
+                drawerTranslate.X = 0;
+                drawerSurface.Opacity = 1.0;
+                Main.Hide();
+                if (drawer.IsDesktopMode)
+                    HideEdge();
+                else
+                    ShowEdge();
             }
         }
         else if (previous == DrawerState.WideWindow)
         {
+            StopSlideTimer();
+            slideController.SnapTo(visible: true);
+            drawerTranslate.X = 0;
+            drawerSurface.Opacity = 1.0;
             HideEdge();
-            View.RenderTransform = null;
-            Main.MaxWidth = double.PositiveInfinity;
-            Main.WindowState = WindowState.Normal;
-            Main.ExtendClientAreaToDecorationsHint = true;
-            Main.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.NoChrome;
-            Main.ExtendClientAreaTitleBarHeightHint = -1;
-            Main.SystemDecorations = SystemDecorations.Full;
-            Main.CanResize = true;
-            Main.Topmost = false;
-            Main.ShowInTaskbar = true;
-            Main.MinWidth = DesktopMinWidth;
-            Main.MinHeight = DesktopMinHeight;
-            grip.IsVisible = false;
+            ConfigureDesktopWindow();
 
             var settings = vm.Settings;
             Main.Width = Math.Max(DesktopMinWidth, settings.WideWidth);
@@ -645,26 +821,45 @@ public sealed class DrawerShell : IDisposable
         else
         {
             HideEdge();
-            // Relax desktop constraints before changing WindowState / decorations so WM_GETMINMAXINFO never clamps to 860.
-            Main.MinWidth = 0;
-            Main.MinHeight = 0;
-            Main.MaxWidth = double.PositiveInfinity;
-            Main.WindowState = WindowState.Normal;
-            Main.ExtendClientAreaToDecorationsHint = false;
-            Main.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.Default;
-            Main.ExtendClientAreaTitleBarHeightHint = 0;
-            Main.SystemDecorations = SystemDecorations.None;
-            Main.CanResize = false;
-            Main.Topmost = true;
-            Main.ShowInTaskbar = false;
-            grip.IsVisible = true;
+            bool alreadyVisibleDrawer = !isInitial && Main.IsVisible && configuredForDrawer == true &&
+                (old is DrawerState.Expanded or DrawerState.Pinned || slideController.Phase == DrawerSlidePhase.Collapsing);
 
-            var geo = Dock(vm.Settings.DrawerWidth);
-            View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
-            Main.Show();
-            // Re-assert position after Show() in case Win32 SetWindowPlacement restored a stale NormalPosition.
-            Main.Position = geo.Position;
-            if (old == DrawerState.Collapsed) SlideIn();
+            if (!alreadyVisibleDrawer)
+            {
+                ConfigureDrawerWindow();
+                var geo = Dock(vm.Settings.DrawerWidth);
+                View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
+
+                if (!isInitial && old == DrawerState.Collapsed)
+                {
+                    slideController.BeginExpand(MotionPreference.PrefersReducedMotion);
+                }
+                else
+                {
+                    StopSlideTimer();
+                    slideController.SnapTo(visible: true);
+                }
+
+                // Apply initial slide frame BEFORE Main.Show() to prevent any Win32 opaque flash frame.
+                ApplySlideFrame();
+                Main.Show();
+                // Re-assert position after Show() in case Win32 SetWindowPlacement restored a stale NormalPosition.
+                Main.Position = geo.Position;
+                if (slideController.IsAnimating)
+                    EnsureSlideTimerRunning();
+                else
+                    StopSlideTimer();
+            }
+            else if (old == DrawerState.Collapsed)
+            {
+                // Mid-collapse reversal: smoothly reverse from exact current progress without hiding/re-showing Main.
+                slideController.BeginExpand(MotionPreference.PrefersReducedMotion);
+                ApplySlideFrame();
+                if (slideController.IsAnimating)
+                    EnsureSlideTimerRunning();
+                else
+                    StopSlideTimer();
+            }
         }
 
         applying = false;
@@ -675,6 +870,7 @@ public sealed class DrawerShell : IDisposable
             {
                 var settled = ComputeDrawerGeometry(vm.Settings.DrawerWidth, Screen.WorkingArea, Screen.Scaling);
                 ApplyDrawerGeometry(settled);
+                if (slideController.IsAnimating) ApplySlideFrame();
             }
             else if (previous == DrawerState.Collapsed && !drawer.IsDesktopMode && Edge.IsVisible)
             {
@@ -682,17 +878,6 @@ public sealed class DrawerShell : IDisposable
             }
             settling = false;
         }, DispatcherPriority.Loaded);
-    }
-
-    private void SlideIn()
-    {
-        var slide = new TranslateTransform { X = Main.Width };
-        View.RenderTransform = slide;
-        slide.Transitions = [new DoubleTransition
-        {
-            Property = TranslateTransform.XProperty, Duration = TimeSpan.FromMilliseconds(160), Easing = new CubicEaseOut()
-        }];
-        slide.X = 0;
     }
 
     public void QuickAdd()
@@ -707,6 +892,8 @@ public sealed class DrawerShell : IDisposable
         disposed = true;
         transitionVersion++;
         draggingGrip = false;
+        StopSlideTimer();
+        slideController.SnapTo(visible: false);
         CancelEdgeHoverTimer();
         vm.PropertyChanged -= OnModelChanged;
         drawer.Changed -= Apply;

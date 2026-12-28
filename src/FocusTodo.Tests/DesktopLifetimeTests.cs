@@ -43,6 +43,36 @@ public class DesktopLifetimeTests
         finally { temp.Delete(true); }
     }
 
+    [Fact]
+    public async Task NativeDrawerHostSwitchesTransparencyCleanlyBetweenDesktopAndDrawerOnHiddenDesktop()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var temp = Directory.CreateTempSubdirectory("focus-native-drawer-alpha-");
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo("dotnet")
+            {
+                ArgumentList = { typeof(DesktopLifetimeTests).Assembly.Location, "--native-drawer-transparency", temp.FullName },
+                Environment = { ["ORCA_FOCUS_TODO_DIR"] = temp.FullName, ["TEMP"] = temp.FullName,
+                    ["TMP"] = temp.FullName, ["TMPDIR"] = temp.FullName },
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true
+            })!;
+            var stdout = process.StandardOutput.ReadToEndAsync();
+            var stderr = process.StandardError.ReadToEndAsync();
+            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(20)); }
+            finally
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(true);
+                    await process.WaitForExitAsync();
+                }
+            }
+            Assert.True(process.ExitCode == 0, $"Exit={process.ExitCode}\nSTDOUT:\n{await stdout}\nSTDERR:\n{await stderr}");
+        }
+        finally { temp.Delete(true); }
+    }
+
     private const uint WmDpiChanged = 0x02E0u;
     private const uint GenericAll = 0x10000000u;
 
@@ -75,6 +105,113 @@ public class DesktopLifetimeTests
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern nint SendMessageW(nint hwnd, uint msg, nint wParam, nint lParam);
+
+    private static int RunNativeDrawerTransparencyChild(string dataDir)
+    {
+        if (!OperatingSystem.IsWindows()) return 0;
+
+        Exception? workerError = null;
+        var thread = new Thread(() =>
+        {
+            nint originalDesktop = GetThreadDesktop(GetCurrentThreadId());
+            nint hiddenDesktop = CreateDesktopW($"FocusTodoAlpha_{Guid.NewGuid():N}", 0, 0, 0, GenericAll, 0);
+            if (hiddenDesktop == 0)
+                throw new InvalidOperationException($"CreateDesktopW failed: {Marshal.GetLastWin32Error()}");
+            try
+            {
+                if (!SetThreadDesktop(hiddenDesktop))
+                    throw new InvalidOperationException($"SetThreadDesktop failed: {Marshal.GetLastWin32Error()}");
+
+                var paths = new StorePaths(dataDir);
+                var vm = new MainViewModel(paths, TimeProvider.System);
+                vm.LoadAsync().GetAwaiter().GetResult();
+
+                AppBuilder.Configure<App>()
+                    .UseWin32()
+                    .UseSkia()
+                    .SetupWithoutStarting();
+
+                var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+                    new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
+                using var drawer = new DrawerStateMachine(clock);
+                using var shell = new DrawerShell(vm, drawer, clock,
+                    new FocusTodo.Desktop.Platform.FixedMotionPreference(false));
+
+                void DrainUi()
+                {
+                    var frame = new DispatcherFrame();
+                    Dispatcher.UIThread.Post(() => frame.Continue = false, DispatcherPriority.SystemIdle);
+                    Dispatcher.UIThread.PushFrame(frame);
+                }
+
+                // 1. Start in Standard Desktop mode -> opaque window surface, zero drawer border.
+                shell.Start("desktop");
+                DrainUi();
+                if (Equals(shell.Main.Background, Avalonia.Media.Brushes.Transparent) ||
+                    shell.DrawerSurface.BorderThickness != default)
+                    throw new InvalidOperationException(
+                        $"Expected opaque Desktop window without drawer border, got Bg={shell.Main.Background}, Border={shell.DrawerSurface.BorderThickness}");
+
+                // 2. Switch to Right Drawer mode -> real Win32 transparent host window + 1px left border.
+                drawer.ShowDrawer();
+                DrainUi();
+                if (shell.Main.ActualTransparencyLevel != WindowTransparencyLevel.Transparent ||
+                    !Equals(shell.Main.Background, Avalonia.Media.Brushes.Transparent) ||
+                    shell.DrawerSurface.BorderThickness != new Thickness(1, 0, 0, 0))
+                    throw new InvalidOperationException(
+                        $"Expected transparent Drawer host, got Alpha={shell.Main.ActualTransparencyLevel}, Bg={shell.Main.Background}, Border={shell.DrawerSurface.BorderThickness}");
+
+                // 3. Collapse drawer -> stays visible during 200ms slide, hides cleanly at 200ms and shows Edge.
+                drawer.ToggleVisibility();
+                DrainUi();
+                if (!shell.Main.IsVisible || shell.Edge.IsVisible)
+                    throw new InvalidOperationException("Drawer should remain visible while collapsing.");
+                clock.Advance(TimeSpan.FromMilliseconds(DrawerSlideController.CollapseDurationMs));
+                shell.StepSlideAnimation();
+                DrainUi();
+                if (shell.Main.IsVisible || !shell.Edge.IsVisible)
+                    throw new InvalidOperationException("Drawer should hide and show Edge once collapse finishes.");
+
+                // 4. Re-expand from Collapsed -> transparent host window, slides cleanly.
+                drawer.Enter();
+                DrainUi();
+                if (!shell.Main.IsVisible || shell.Main.ActualTransparencyLevel != WindowTransparencyLevel.Transparent)
+                    throw new InvalidOperationException(
+                        $"Expected re-expanded Drawer visible & Transparent, got Visible={shell.Main.IsVisible}, Alpha={shell.Main.ActualTransparencyLevel}");
+
+                // 5. Switch back to Standard Desktop mode -> cleanly restores opaque Desktop surface.
+                drawer.ShowDesktop();
+                DrainUi();
+                if (!shell.Main.IsVisible ||
+                    Equals(shell.Main.Background, Avalonia.Media.Brushes.Transparent) ||
+                    shell.DrawerSurface.BorderThickness != default)
+                    throw new InvalidOperationException(
+                        $"Expected returned opaque Desktop window, got Visible={shell.Main.IsVisible}, Bg={shell.Main.Background}, Border={shell.DrawerSurface.BorderThickness}");
+
+                shell.Dispose();
+                DrainUi();
+            }
+            catch (Exception ex)
+            {
+                workerError = ex;
+            }
+            finally
+            {
+                if (originalDesktop != 0) SetThreadDesktop(originalDesktop);
+                CloseDesktop(hiddenDesktop);
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (workerError != null)
+        {
+            Console.Error.WriteLine(workerError);
+            return 1;
+        }
+        return 0;
+    }
 
     private static int RunNativeEdgeDpiChild(string dataDir)
     {
@@ -293,6 +430,8 @@ public class DesktopLifetimeTests
     {
         if (args[0] == "--native-edge-dpi")
             return RunNativeEdgeDpiChild(args[1]);
+        if (args[0] == "--native-drawer-transparency")
+            return RunNativeDrawerTransparencyChild(args[1]);
         if (args[0] == "--slow-cli")
         {
             var file = args[Array.IndexOf(args, "--body-file") + 1];
