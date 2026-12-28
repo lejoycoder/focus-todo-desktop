@@ -3283,8 +3283,10 @@ public class ViewTests : IDisposable
             Avalonia.Media.IBrush? bg = v switch
             {
                 Border b => b.Background,
-                TemplatedControl tc => tc.Background,
+                Avalonia.Controls.Presenters.ContentPresenter cp => cp.Background,
                 Panel p => p.Background,
+                TextBlock tb => tb.Background,
+                TemplatedControl tc when ReferenceEquals(v, control) => tc.Background,
                 _ => null
             };
             if (bg is Avalonia.Media.ISolidColorBrush scb && scb.Color.A > 0)
@@ -3598,7 +3600,7 @@ public class ViewTests : IDisposable
 
             var darkSpecs = new (string Label, string Ink, string Dot, string? Bg, string? Border, bool Hollow, bool Halo)[]
             {
-                ("紧急", "#FC8181", "#EF4444", "#24EF4444", "#55EF4444", false, true),
+                ("紧急", "#FE9393", "#EF4444", "#24EF4444", "#55EF4444", false, true),
                 ("高", "#FB923C", "#F97316", "#22F97316", "#52F97316", false, false),
                 ("中", "#FBBF24", "#F59E0B", "#20F59E0B", "#4DF59E0B", false, false),
                 ("低", "#75B2FA", "#3B82F6", "#203B82F6", "#4D3B82F6", false, false),
@@ -3607,8 +3609,8 @@ public class ViewTests : IDisposable
             var lightSpecs = new (string Label, string Ink, string Dot, string? Bg, string? Border, bool Hollow, bool Halo)[]
             {
                 ("紧急", "#B91C1C", "#EF4444", "#14DC2626", "#3DDC2626", false, true),
-                ("高", "#B43A09", "#F97316", "#14EA580C", "#3DEA580C", false, false),
-                ("中", "#9A5608", "#EAB308", "#18F59E0B", "#44D97706", false, false),
+                ("高", "#A43106", "#F97316", "#14EA580C", "#3DEA580C", false, false),
+                ("中", "#864904", "#EAB308", "#18F59E0B", "#44D97706", false, false),
                 ("低", "#1D4ED8", "#3B82F6", "#122563EB", "#3A2563EB", false, false),
                 ("无优先级", "#525C70", "#8C95A6", null, null, true, false),
             };
@@ -3626,7 +3628,7 @@ public class ViewTests : IDisposable
 
             await ToggleThemeAndPumpAsync(ThemeVariant.Light);
             Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
-            AssertPriorityChipVisuals(editCombo, "高", "#B43A09", "#F97316", "#14EA580C", "#3DEA580C",
+            AssertPriorityChipVisuals(editCombo, "高", "#A43106", "#F97316", "#14EA580C", "#3DEA580C",
                 false, false, CanvasFor(ThemeVariant.Light), "Edit collapsed (after Dark->Light)");
 
             // Open dropdown in Light, verify all 5 items, then toggle Light -> Dark while dropdown stays open.
@@ -3662,13 +3664,13 @@ public class ViewTests : IDisposable
             DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "实时切换主题测试"));
             Pump();
             var existingPri = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PriorityChoice");
-            AssertPriorityChipVisuals(existingPri, "紧急", "#FC8181", "#EF4444", "#24EF4444", "#55EF4444",
+            AssertPriorityChipVisuals(existingPri, "紧急", "#FE9393", "#EF4444", "#24EF4444", "#55EF4444",
                 false, true, CanvasFor(ThemeVariant.Dark), "Edit existing urgent (Dark)");
             await ToggleThemeAndPumpAsync(ThemeVariant.Light);
             AssertPriorityChipVisuals(existingPri, "紧急", "#B91C1C", "#EF4444", "#14DC2626", "#3DDC2626",
                 false, true, CanvasFor(ThemeVariant.Light), "Edit existing urgent (Dark->Light)");
             await ToggleThemeAndPumpAsync(ThemeVariant.Dark);
-            AssertPriorityChipVisuals(existingPri, "紧急", "#FC8181", "#EF4444", "#24EF4444", "#55EF4444",
+            AssertPriorityChipVisuals(existingPri, "紧急", "#FE9393", "#EF4444", "#24EF4444", "#55EF4444",
                 false, true, CanvasFor(ThemeVariant.Dark), "Edit existing urgent (Light->Dark)");
             Click(window, view.FindControl<Button>("DialogClose")!);
             Pump();
@@ -3680,7 +3682,7 @@ public class ViewTests : IDisposable
             filterCombo.SelectedIndex = 3; // 中
             Pump();
             await ToggleThemeAndPumpAsync(ThemeVariant.Light);
-            AssertPriorityChipVisuals(filterCombo, "中", "#9A5608", "#EAB308", "#18F59E0B", "#44D97706",
+            AssertPriorityChipVisuals(filterCombo, "中", "#864904", "#EAB308", "#18F59E0B", "#44D97706",
                 false, false, CanvasFor(ThemeVariant.Light), "Filter collapsed (Dark->Light)");
 
             filterCombo.IsDropDownOpen = true;
@@ -3765,7 +3767,8 @@ public class ViewTests : IDisposable
             Assert.True(menu.IsOpen, "Menu should remain open on live RequestedThemeVariant switch back");
             AssertSubmenuTheme(darkSpecs, ThemeVariant.Dark, "Card submenu (live Light->Dark)");
 
-            // 4b. ToggleThemeAsync rebuilds cards (closing the previous card menu cleanly); reopening yields new Light colors.
+            // 4b. ToggleThemeAsync triggers a full MainView.Render(), so the transient card MenuFlyout closes
+            // as expected on card rebuild; reopening the card menu renders the new Light theme colors.
             await ToggleThemeAndPumpAsync(ThemeVariant.Light);
             Assert.False(menu.IsOpen);
             var moreLight = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
@@ -3777,6 +3780,189 @@ public class ViewTests : IDisposable
             Pump();
             AssertSubmenuTheme(lightSpecs, ThemeVariant.Light, "Card submenu reopened after ToggleThemeAsync (Dark->Light)");
             menuLight.Hide();
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("dark")]
+    [InlineData("light")]
+    public async Task PriorityDropdownStatesIncludingSelectedAndHoveredMeetWcagContrastInBothThemes(string theme)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.SaveSettingsAsync(vm.Settings with { Theme = theme });
+        await vm.AddAsync(new Todo("p-contrast", "下拉悬停选中对比度测试", 1) { Priority = "high" });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump(TopLevel? top = null)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                top?.UpdateLayout();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+
+            var canvasColor = theme == "light"
+                ? Avalonia.Media.Color.Parse("#FFFFFF")
+                : Avalonia.Media.Color.Parse("#121419");
+            var failures = new List<string>();
+
+            void CheckComboStates(ComboBox combo, string[] expectedLabels, string dialogName)
+            {
+                for (int i = 0; i < expectedLabels.Length; i++)
+                {
+                    var label = expectedLabels[i];
+
+                    // Collapsed selected state
+                    combo.IsDropDownOpen = false;
+                    combo.SelectedIndex = i;
+                    Pump();
+                    var collapsedText = combo.GetVisualDescendants().OfType<TextBlock>().Single(tb => tb.Text == label);
+                    var collapsedFg = SolidColor(collapsedText.Foreground);
+                    var collapsedBg = EffectiveSurfaceColor(collapsedText, canvasColor);
+                    double collapsedRatio = ContrastRatio(collapsedFg, collapsedBg);
+                    if (collapsedRatio < 4.5)
+                        failures.Add($"{dialogName} ({theme}) '{label}' collapsed: {collapsedRatio:F2}:1 < 4.5:1 (fg={collapsedFg}, bg={collapsedBg})");
+
+                    // Open dropdown with item i selected
+                    combo.IsDropDownOpen = true;
+                    Pump();
+                    var popup = combo.GetVisualDescendants().OfType<Popup>().First(p => p.Name == "PART_Popup");
+                    var items = popup.Child!.GetVisualDescendants().OfType<ComboBoxItem>().ToList();
+                    Assert.Equal(expectedLabels.Length, items.Count);
+
+                    var selectedItem = items[i];
+                    var topLevel = TopLevel.GetTopLevel(selectedItem)!;
+                    Pump(topLevel);
+                    Assert.True(selectedItem.IsSelected, $"{dialogName} ({theme}) '{label}' should be selected");
+
+                    // Move pointer away from selectedItem (to a different item) to verify selected (not hovered) and hovered (not selected)
+                    int otherIdx = (i + 1) % items.Count;
+                    var otherItem = items[otherIdx];
+                    var otherPt = otherItem.TranslatePoint(new Point(otherItem.Bounds.Width / 2, otherItem.Bounds.Height / 2), topLevel)!.Value;
+                    topLevel.MouseMove(otherPt);
+                    Pump(topLevel);
+                    Assert.True(selectedItem.IsSelected && !selectedItem.IsPointerOver,
+                        $"{dialogName} ({theme}) '{label}' expected IsSelected && !IsPointerOver");
+                    Assert.True(!otherItem.IsSelected && otherItem.IsPointerOver,
+                        $"{dialogName} ({theme}) '{expectedLabels[otherIdx]}' expected !IsSelected && IsPointerOver");
+
+                    var selText = selectedItem.GetVisualDescendants().OfType<TextBlock>().Single(tb => tb.Text == label);
+                    var selFg = SolidColor(selText.Foreground);
+                    var selBg = EffectiveSurfaceColor(selText, canvasColor);
+                    double selRatio = ContrastRatio(selFg, selBg);
+                    if (selRatio < 4.5)
+                        failures.Add($"{dialogName} ({theme}) '{label}' selected: {selRatio:F2}:1 < 4.5:1 (fg={selFg}, bg={selBg})");
+
+                    var hovText = otherItem.GetVisualDescendants().OfType<TextBlock>().Single(tb => tb.Text == expectedLabels[otherIdx]);
+                    var hovFg = SolidColor(hovText.Foreground);
+                    var hovBg = EffectiveSurfaceColor(hovText, canvasColor);
+                    double hovRatio = ContrastRatio(hovFg, hovBg);
+                    if (hovRatio < 4.5)
+                        failures.Add($"{dialogName} ({theme}) '{expectedLabels[otherIdx]}' hovered: {hovRatio:F2}:1 < 4.5:1 (fg={hovFg}, bg={hovBg})");
+
+                    // Default state (an item that is neither selected nor hovered)
+                    int defaultIdx = (i + 2) % items.Count;
+                    var defItem = items[defaultIdx];
+                    Assert.True(!defItem.IsSelected && !defItem.IsPointerOver);
+                    var defText = defItem.GetVisualDescendants().OfType<TextBlock>().Single(tb => tb.Text == expectedLabels[defaultIdx]);
+                    var defFg = SolidColor(defText.Foreground);
+                    var defBg = EffectiveSurfaceColor(defText, canvasColor);
+                    double defRatio = ContrastRatio(defFg, defBg);
+                    if (defRatio < 4.5)
+                        failures.Add($"{dialogName} ({theme}) '{expectedLabels[defaultIdx]}' default: {defRatio:F2}:1 < 4.5:1 (fg={defFg}, bg={defBg})");
+
+                    // Selected + Hovered state (IsSelected && IsPointerOver)
+                    var selPt = selectedItem.TranslatePoint(new Point(selectedItem.Bounds.Width / 2, selectedItem.Bounds.Height / 2), topLevel)!.Value;
+                    topLevel.MouseMove(selPt);
+                    Pump(topLevel);
+                    Assert.True(selectedItem.IsSelected && selectedItem.IsPointerOver,
+                        $"{dialogName} ({theme}) '{label}' expected IsSelected && IsPointerOver");
+                    var presenter = selectedItem.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.ContentPresenter>().First();
+                    var presenterBg = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(presenter.Background);
+                    Assert.True(presenterBg.Color.A > 0,
+                        $"{dialogName} ({theme}) '{label}' expected Semi ContentPresenter selected+hovered overlay");
+
+                    var shBg = EffectiveSurfaceColor(selText, canvasColor);
+                    double shRatio = ContrastRatio(selFg, shBg);
+                    if (shRatio < 4.5)
+                        failures.Add($"{dialogName} ({theme}) '{label}' selected+hovered: {shRatio:F2}:1 < 4.5:1 (fg={selFg}, bg={shBg})");
+                }
+                combo.IsDropDownOpen = false;
+                Pump();
+            }
+
+            // 1. New/Edit dialog PriorityChoice
+            Pump();
+            Click(window, view.FindControl<Button>("AddButton")!);
+            Pump();
+            var editCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PriorityChoice");
+            CheckComboStates(editCombo, ["紧急", "高", "中", "低", "无优先级"], "EditPriorityChoice");
+            Click(window, view.FindControl<Button>("DialogClose")!);
+            Pump();
+
+            // 2. Filter dialog FilterPriorityChoice
+            Click(window, view.FindControl<Button>("Filter")!);
+            Pump();
+            var filterCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "FilterPriorityChoice");
+            CheckComboStates(filterCombo, ["全部优先级", "紧急", "高", "中", "低", "无优先级"], "FilterPriorityChoice");
+            Click(window, view.FindControl<Button>("DialogClose")!);
+            Pump();
+
+            // 3. Card "..." -> "优先级" submenu (default & pointerover states)
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var menuPresenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var priSubmenu = menuPresenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "优先级"));
+            priSubmenu.IsSubMenuOpen = true;
+            Pump();
+            try
+            {
+                var menuFallback = theme == "light"
+                    ? Avalonia.Media.Color.Parse("#FFFFFF")
+                    : Avalonia.Media.Color.Parse("#1E232E");
+                var subItems = priSubmenu.Items.OfType<MenuItem>().ToList();
+                Assert.Equal(5, subItems.Count);
+                foreach (var sub in subItems)
+                {
+                    var label = sub.Header?.ToString() ?? "";
+                    var subTop = TopLevel.GetTopLevel(sub);
+                    Assert.NotNull(subTop);
+                    Pump(subTop);
+                    Assert.True(sub.Bounds.Width > 0 && sub.Bounds.Height > 0,
+                        $"CardPriorityMenu ({theme}) '{label}' submenu item was not laid out");
+                    var textBlock = sub.GetVisualDescendants().OfType<TextBlock>().Single(tb => tb.Text == label);
+                    var defFg = SolidColor(textBlock.Foreground);
+                    var defBg = EffectiveSurfaceColor(textBlock, menuFallback);
+                    double defRatio = ContrastRatio(defFg, defBg);
+                    if (defRatio < 4.5)
+                        failures.Add($"CardPriorityMenu ({theme}) '{label}' default: {defRatio:F2}:1 < 4.5:1 (fg={defFg}, bg={defBg})");
+
+                    var subPt = sub.TranslatePoint(new Point(sub.Bounds.Width / 2, sub.Bounds.Height / 2), subTop)!.Value;
+                    subTop.MouseMove(subPt);
+                    Pump(subTop);
+                    Assert.True(sub.IsPointerOver, $"CardPriorityMenu ({theme}) '{label}' expected IsPointerOver");
+                    var hovFg = SolidColor(textBlock.Foreground);
+                    var hovBg = EffectiveSurfaceColor(textBlock, menuFallback);
+                    double hovRatio = ContrastRatio(hovFg, hovBg);
+                    if (hovRatio < 4.5)
+                        failures.Add($"CardPriorityMenu ({theme}) '{label}' hovered: {hovRatio:F2}:1 < 4.5:1 (fg={hovFg}, bg={hovBg})");
+                }
+            }
+            finally
+            {
+                menu.Hide();
+                Pump();
+            }
+
+            Assert.True(failures.Count == 0, string.Join(Environment.NewLine, failures));
         }
         finally { window.Close(); }
     }

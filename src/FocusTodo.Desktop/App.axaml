@@ -81,7 +81,7 @@
           <SolidColorBrush x:Key="PurpleInk" Color="#A78BFA"/>
 
           <!-- Priority Semantic Tokens (Dark) -->
-          <SolidColorBrush x:Key="PriUrgentInk" Color="#FC8181"/>
+          <SolidColorBrush x:Key="PriUrgentInk" Color="#FE9393"/>
           <SolidColorBrush x:Key="PriUrgentDot" Color="#EF4444"/>
           <SolidColorBrush x:Key="PriUrgentBg" Color="#24EF4444"/>
           <SolidColorBrush x:Key="PriUrgentBorder" Color="#55EF4444"/>
@@ -233,11 +233,11 @@
           <SolidColorBrush x:Key="PriUrgentDot" Color="#EF4444"/>
           <SolidColorBrush x:Key="PriUrgentBg" Color="#14DC2626"/>
           <SolidColorBrush x:Key="PriUrgentBorder" Color="#3DDC2626"/>
-          <SolidColorBrush x:Key="PriHighInk" Color="#B43A09"/>
+          <SolidColorBrush x:Key="PriHighInk" Color="#A43106"/>
           <SolidColorBrush x:Key="PriHighDot" Color="#F97316"/>
           <SolidColorBrush x:Key="PriHighBg" Color="#14EA580C"/>
           <SolidColorBrush x:Key="PriHighBorder" Color="#3DEA580C"/>
-          <SolidColorBrush x:Key="PriMediumInk" Color="#9A5608"/>
+          <SolidColorBrush x:Key="PriMediumInk" Color="#864904"/>
           <SolidColorBrush x:Key="PriMediumDot" Color="#EAB308"/>
           <SolidColorBrush x:Key="PriMediumBg" Color="#18F59E0B"/>
           <SolidColorBrush x:Key="PriMediumBorder" Color="#44D97706"/>
