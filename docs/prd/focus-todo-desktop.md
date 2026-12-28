@@ -34,7 +34,7 @@
 - 修改已有 Bot、聊天或事项的子字段时，若另一端已解绑或换绑，保留磁盘上的绑定状态。重开待办只清除原事项的自动勾选标记，事项的 Bot 名、编号或 UID 任一变化都视为换绑。
 - `desktop-settings.json` 单独原子保存，使用 `settingsVersion = 2`：
   - 默认值：`defaultWindowMode = "desktop"`、`closeToTray = true`、`theme = "dark"`、`drawerWidth = 420`（限 360–560，非正值回退 420，异常历史值加载时自动夹紧自愈）、`drawerCollapseDelayMs = 350`（限 0–10000）、`wideWidth = 1140`、`wideHeight = 740`、`pinned = false`、`sidebarCollapsed = false`、`globalHotkeysEnabled = true`、`includeArchived = false`、`archiveAfterDays = 14`（限 0–3650）、`dueReminders = true`、`autoTickOnItemDone = false`。
-  - 平滑迁移：读取旧版（无 `settingsVersion` 或 `< 2`）设置时，自动升级到版本 2，将 `defaultWindowMode` 切换为 `"desktop"`、启用 `closeToTray = true`（若窗口仍为旧默认 920 × 780 且未保存坐标则同步升级至 1140 × 740），完整保留用户已配置的主题、抽屉宽度、自定义窗口坐标/尺寸、图钉、热键、开机自启、自动归档天数与提醒开关，并透传未知字段。
+  - 平滑迁移：读取旧版（无 `settingsVersion` 或 `< 2`）设置时，自动升级到版本 2，将 `defaultWindowMode` 切换为 `"desktop"`、启用 `closeToTray = true`（若窗口仍为旧默认 920 × 780 且未保存坐标则同步升级至 1140 × 740），完整保留用户已配置的主题、合法抽屉宽度（越界旧值自动夹紧至 `360–560` DIP）、自定义窗口坐标/尺寸、图钉、热键、开机自启、自动归档天数与提醒开关，并透传未知字段。
   - 自启以当前用户 Run 键下的 `FocusTodoDesktop` 为准，只在用户切换时写入。应用设置弹窗集中管理窗口与启动、提醒与归档、全局热键开关及注册状态。
 
 ### Orca 联动与后台任务

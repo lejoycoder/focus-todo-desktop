@@ -89,15 +89,18 @@ public sealed class DrawerShell : IDisposable
         Main.PointerEntered += (_, _) => drawer.Enter();
         Main.PointerExited += (_, _) => drawer.Leave();
 
-        double dragStartWidth = 0;
-        PixelPoint dragAnchor = default;
         bool useWin32Cursor = false;
-        int grabOffsetPx = 0;
+        double grabOffsetPx = 0;
+        int dragRightEdgePx = 0;
+        double dragScale = 1.0;
 
         grip.PointerPressed += (_, e) =>
         {
             if (previous is not (DrawerState.Expanded or DrawerState.Pinned)) return;
             draggingGrip = true;
+            var screen = Screen;
+            dragRightEdgePx = screen.WorkingArea.Right;
+            dragScale = screen.Scaling > 0 && double.IsFinite(screen.Scaling) ? screen.Scaling : 1.0;
             if (TryGetWin32CursorX(out var cursorX))
             {
                 useWin32Cursor = true;
@@ -106,27 +109,17 @@ public sealed class DrawerShell : IDisposable
             else
             {
                 useWin32Cursor = false;
-                dragStartWidth = double.IsFinite(Main.Width) ? Main.Width : vm.Settings.DrawerWidth;
-                dragAnchor = Main.PointToScreen(e.GetPosition(Main));
+                grabOffsetPx = e.GetPosition(Main).X * dragScale;
             }
             e.Pointer.Capture(grip);
         };
         grip.PointerMoved += (_, e) =>
         {
             if (!draggingGrip || e.Pointer.Captured != grip) return;
-            double desiredWidth;
-            if (useWin32Cursor && TryGetWin32CursorX(out var cursorX))
-            {
-                var area = Screen.WorkingArea;
-                var scale = Screen.Scaling > 0 && double.IsFinite(Screen.Scaling) ? Screen.Scaling : 1.0;
-                desiredWidth = (area.Right - (cursorX - grabOffsetPx)) / scale;
-            }
-            else
-            {
-                var scale = Main.RenderScaling > 0 && double.IsFinite(Main.RenderScaling) ? Main.RenderScaling : 1.0;
-                var delta = dragAnchor.X - Main.PointToScreen(e.GetPosition(Main)).X;
-                desiredWidth = dragStartWidth + delta / scale;
-            }
+            double cursorX = useWin32Cursor && TryGetWin32CursorX(out var win32X)
+                ? win32X
+                : Main.Position.X + e.GetPosition(Main).X * dragScale;
+            var desiredWidth = (dragRightEdgePx - (cursorX - grabOffsetPx)) / dragScale;
             ResizeDrawer(desiredWidth);
         };
         grip.PointerReleased += (_, e) =>
@@ -161,16 +154,24 @@ public sealed class DrawerShell : IDisposable
         return false;
     }
 
-    public static DrawerGeometry ComputeDrawerGeometry(double requestedWidth, PixelRect workingArea, double scaling)
+    public static DrawerGeometry ComputeDrawerGeometry(
+        double requestedWidth,
+        PixelRect workingArea,
+        double scaling,
+        bool fallbackNonPositiveToDefault = true)
     {
         var safeScale = scaling > 0 && double.IsFinite(scaling) ? scaling : 1.0;
         var availableWidth = Math.Max(1, workingArea.Width / safeScale);
         var availableHeight = Math.Max(1, workingArea.Height / safeScale);
         var minWidth = Math.Min(DesktopSettings.MinDrawerWidth, availableWidth);
         var maxWidth = Math.Max(minWidth, Math.Min(DesktopSettings.MaxDrawerWidth, availableWidth));
-        var target = double.IsFinite(requestedWidth) && requestedWidth > 0
-            ? requestedWidth
-            : DesktopSettings.DefaultDrawerWidth;
+        double target;
+        if (!double.IsFinite(requestedWidth))
+            target = DesktopSettings.DefaultDrawerWidth;
+        else if (requestedWidth <= 0 && fallbackNonPositiveToDefault)
+            target = DesktopSettings.DefaultDrawerWidth;
+        else
+            target = requestedWidth;
         var width = Math.Clamp(Math.Round(target), minWidth, maxWidth);
         var physicalWidth = (int)Math.Round(width * safeScale);
         var position = new PixelPoint(workingArea.Right - physicalWidth, workingArea.Y);
@@ -270,8 +271,9 @@ public sealed class DrawerShell : IDisposable
     public void ResizeDrawer(double width)
     {
         if (disposed || previous is not (DrawerState.Expanded or DrawerState.Pinned)) return;
-        var geo = Dock(width);
-        draggedDrawerWidth = DesktopSettings.ClampDrawerWidth((int)Math.Round(geo.Width));
+        if (!double.IsFinite(width)) return;
+        var geo = Dock(width, fallbackNonPositiveToDefault: false);
+        draggedDrawerWidth = DesktopSettings.ClampInteractiveDrawerWidth(geo.Width);
         ScheduleSave();
     }
 
@@ -309,7 +311,7 @@ public sealed class DrawerShell : IDisposable
         }
         if (draggedDrawerWidth is int explicitDrawerWidth)
         {
-            settings = settings with { DrawerWidth = DesktopSettings.ClampDrawerWidth(explicitDrawerWidth) };
+            settings = settings with { DrawerWidth = DesktopSettings.ClampInteractiveDrawerWidth(explicitDrawerWidth) };
             draggedDrawerWidth = null;
         }
         if (!force && settings == vm.Settings) return;
@@ -319,9 +321,9 @@ public sealed class DrawerShell : IDisposable
 
     private Screen Screen => Main.Screens.Primary ?? Main.Screens.All.First();
 
-    private DrawerGeometry Dock(double width)
+    private DrawerGeometry Dock(double width, bool fallbackNonPositiveToDefault = true)
     {
-        var geo = ComputeDrawerGeometry(width, Screen.WorkingArea, Screen.Scaling);
+        var geo = ComputeDrawerGeometry(width, Screen.WorkingArea, Screen.Scaling, fallbackNonPositiveToDefault);
         ApplyDrawerGeometry(geo);
         return geo;
     }

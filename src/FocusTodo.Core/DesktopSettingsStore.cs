@@ -12,6 +12,11 @@ public sealed record DesktopSettings : Extensible
     public static int ClampDrawerWidth(int value) =>
         value <= 0 ? DefaultDrawerWidth : Math.Clamp(value, MinDrawerWidth, MaxDrawerWidth);
 
+    public static int ClampInteractiveDrawerWidth(double value) =>
+        !double.IsFinite(value)
+            ? DefaultDrawerWidth
+            : (int)Math.Clamp(Math.Round(value), MinDrawerWidth, MaxDrawerWidth);
+
     public int SettingsVersion { get; init; } = CurrentVersion;
     public string DefaultWindowMode { get; init; } = "desktop";
     public bool CloseToTray { get; init; } = true;

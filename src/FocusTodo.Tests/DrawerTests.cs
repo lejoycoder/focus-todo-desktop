@@ -191,4 +191,17 @@ public class DrawerTests
         Assert.Equal(first, second);
         Assert.Equal(first, third);
     }
+
+    [Theory]
+    [InlineData(0, 420, 360)]
+    [InlineData(-80, 420, 360)]
+    [InlineData(200, 360, 360)]
+    [InlineData(900, 560, 560)]
+    public void ComputeDrawerGeometryDistinguishesConfigFallbackFromInteractiveDragClamp(
+        double requested, double expectedConfigWidth, double expectedInteractiveWidth)
+    {
+        var area = new Avalonia.PixelRect(0, 0, 1920, 1040);
+        Assert.Equal(expectedConfigWidth, DrawerShell.ComputeDrawerGeometry(requested, area, 1.0, fallbackNonPositiveToDefault: true).Width);
+        Assert.Equal(expectedInteractiveWidth, DrawerShell.ComputeDrawerGeometry(requested, area, 1.0, fallbackNonPositiveToDefault: false).Width);
+    }
 }
