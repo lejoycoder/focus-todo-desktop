@@ -26,11 +26,17 @@ public partial class MainView
 
     public int ActiveSliceCount => sliceCoordinator?.ActiveSlices.Count ?? 0;
 
+    private bool ShouldShowSliceVisuals =>
+        vm.Settings.CompleteSliceAnimationEnabled && !MotionPreference.PrefersReducedMotion;
+
+    private bool HasVisibleOrFadingTrailWork =>
+        ShouldShowSliceVisuals && slashRecognizer?.HasActiveOrFadingTrail == true;
+
     private void SetupSliceEffects()
     {
         sliceCoordinator = new SliceAnimationCoordinator(vm.Clock);
         slashRecognizer = new RightClickSlashRecognizer(vm.Clock);
-        SliceOverlay.Bind(sliceCoordinator, slashRecognizer);
+        SliceOverlay.Bind(sliceCoordinator, slashRecognizer, () => ShouldShowSliceVisuals);
 
         sliceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(8) };
         sliceTimer.Tick += (_, _) => StepSliceAnimations();
@@ -81,6 +87,20 @@ public partial class MainView
             }
         }
 
+        if (anyRemoved)
+        {
+            foreach (var child in Cards.Children)
+            {
+                if (child is Border card && card.Tag is Todo todo &&
+                    !liveIds.Contains(todo.Id) && !completingIds.Contains(todo.Id) &&
+                    (card.Opacity < 1.0 || !card.IsHitTestVisible))
+                {
+                    card.Opacity = 1.0;
+                    card.IsHitTestVisible = true;
+                }
+            }
+        }
+
         UpdateComboBadgeVisual();
         SliceOverlay.InvalidateVisual();
 
@@ -91,7 +111,7 @@ public partial class MainView
             Render();
         }
 
-        if (!sliceCoordinator.HasActiveEffects && !slashRecognizer.HasActiveOrFadingTrail)
+        if (!sliceCoordinator.HasActiveEffects && !HasVisibleOrFadingTrailWork)
             sliceTimer?.Stop();
     }
 
@@ -116,6 +136,34 @@ public partial class MainView
     {
         if (sliceTimer != null && !sliceTimer.IsEnabled)
             sliceTimer.Start();
+    }
+
+    private void CancelSliceForTodo(string todoId)
+    {
+        bool cancelled = sliceCoordinator?.CancelSlice(todoId) == true;
+        if (activeSlotSpacers.Remove(todoId, out var spacer))
+            Cards.Children.Remove(spacer);
+
+        foreach (var child in Cards.Children)
+        {
+            if (child is Border card && card.Tag is Todo todo &&
+                string.Equals(todo.Id, todoId, StringComparison.Ordinal))
+            {
+                card.Opacity = 1.0;
+                card.IsHitTestVisible = true;
+            }
+        }
+
+        if (cancelled)
+        {
+            UpdateComboBadgeVisual();
+            SliceOverlay.InvalidateVisual();
+            if (sliceCoordinator != null &&
+                !sliceCoordinator.HasActiveEffects && !HasVisibleOrFadingTrailWork)
+            {
+                sliceTimer?.Stop();
+            }
+        }
     }
 
     internal void CancelAllSliceEffects()
@@ -145,7 +193,10 @@ public partial class MainView
     private Task OnTodoCheckboxClickedAsync(Border card, Todo item)
     {
         if (item.Done)
+        {
+            CancelSliceForTodo(item.Id);
             return Run(() => vm.ToggleDoneAsync(item));
+        }
         return CompleteTodoWithSliceAsync(card, item, slashHit: null);
     }
 
@@ -159,9 +210,7 @@ public partial class MainView
             // Sound is independently gated by CompleteSliceSoundEnabled (even when animation is off / reduced motion).
             SoundPlayer.PlayIfEnabled(vm.Settings.CompleteSliceSoundEnabled);
 
-            bool shouldAnimate = sliceCoordinator != null &&
-                                 vm.Settings.CompleteSliceAnimationEnabled &&
-                                 !MotionPreference.PrefersReducedMotion;
+            bool shouldAnimate = sliceCoordinator != null && ShouldShowSliceVisuals;
             if (shouldAnimate)
                 TryCaptureAndLaunchSlice(card, item, slashHit);
 
@@ -171,6 +220,8 @@ public partial class MainView
         finally
         {
             completingIds.Remove(item.Id);
+            if (vm.Store.Todos.Any(t => string.Equals(t.Id, item.Id, StringComparison.Ordinal) && !t.Done))
+                CancelSliceForTodo(item.Id);
         }
     }
 
@@ -277,6 +328,24 @@ public partial class MainView
         activeSlotSpacers.Clear();
 
         var openIdSet = new HashSet<string>(openItems.Select(t => t.Id), StringComparer.Ordinal);
+        if (sliceCoordinator != null && sliceCoordinator.ActiveSlices.Count > 0)
+        {
+            var reopenedIds = sliceCoordinator.ActiveSlices
+                .Select(s => s.TodoId)
+                .Where(id => openIdSet.Contains(id) && !completingIds.Contains(id))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (reopenedIds.Count > 0)
+            {
+                foreach (var id in reopenedIds)
+                    sliceCoordinator.CancelSlice(id);
+                UpdateComboBadgeVisual();
+                SliceOverlay.InvalidateVisual();
+                if (!sliceCoordinator.HasActiveEffects && !HasVisibleOrFadingTrailWork)
+                    sliceTimer?.Stop();
+            }
+        }
+
         Dictionary<string, List<ActiveSlice>>? beforeMap = null;
         List<ActiveSlice>? tailSpacers = null;
 
@@ -320,7 +389,7 @@ public partial class MainView
                     Cards.Children.Add(CreateSlotSpacer(slice));
             }
             var card = Card(todo);
-            if (sliceCoordinator?.HasActiveSlice(todo.Id) == true)
+            if (completingIds.Contains(todo.Id) && sliceCoordinator?.HasActiveSlice(todo.Id) == true)
             {
                 card.Opacity = 0;
                 card.IsHitTestVisible = false;
@@ -342,8 +411,13 @@ public partial class MainView
         if (!e.GetCurrentPoint(ListHostGrid).Properties.IsRightButtonPressed) return;
         if (e.Source is TextBox) return;
 
-        ClearCardDrag();
         var pos = e.GetPosition(SliceOverlay);
+        if (!TryGetListViewportRect(out var viewport) ||
+            pos.X < viewport.X || pos.X > viewport.Right ||
+            pos.Y < viewport.Y || pos.Y > viewport.Bottom)
+            return;
+
+        ClearCardDrag();
         slashRecognizer.Begin(new SlicePoint(pos.X, pos.Y));
         rightSlashPointer = e.Pointer;
         e.Pointer.Capture(ListHostGrid);
@@ -359,11 +433,17 @@ public partial class MainView
             return;
         }
 
-        var pos = e.GetPosition(SliceOverlay);
-        var targets = CollectOpenSlashTargets(out var cardById);
-        var hits = slashRecognizer.Move(new SlicePoint(pos.X, pos.Y), targets);
+        if (!TryGetListViewportRect(out var viewport))
+        {
+            CancelRightSlash();
+            return;
+        }
 
-        if (slashRecognizer.HasVisibleTrail)
+        var pos = e.GetPosition(SliceOverlay);
+        var targets = CollectOpenSlashTargets(viewport, out var cardById);
+        var hits = slashRecognizer.Move(new SlicePoint(pos.X, pos.Y), targets, viewport);
+
+        if (ShouldShowSliceVisuals && slashRecognizer.HasVisibleTrail)
         {
             SliceOverlay.InvalidateVisual();
             EnsureSliceTimerRunning();
@@ -396,9 +476,12 @@ public partial class MainView
 
         if (slashRecognizer == null) return;
         slashRecognizer.End();
-        if (slashRecognizer.HasActiveOrFadingTrail)
-            EnsureSliceTimerRunning();
-        SliceOverlay.InvalidateVisual();
+        if (ShouldShowSliceVisuals)
+        {
+            if (slashRecognizer.HasActiveOrFadingTrail)
+                EnsureSliceTimerRunning();
+            SliceOverlay.InvalidateVisual();
+        }
     }
 
     private void CancelRightSlash()
@@ -411,13 +494,41 @@ public partial class MainView
         SliceOverlay.InvalidateVisual();
     }
 
-    private List<SlashRowTarget> CollectOpenSlashTargets(out Dictionary<string, (Border Card, Todo Todo)> cardById)
+    private bool TryGetListViewportRect(out SliceRect viewport)
+    {
+        viewport = default;
+        var overlayBounds = SliceOverlay.Bounds;
+        if (overlayBounds.Width < 1 || overlayBounds.Height < 1) return false;
+
+        var scrollerOrigin = Scroller.TranslatePoint(new Point(0, 0), SliceOverlay);
+        if (scrollerOrigin is not { } origin) return false;
+
+        double vpWidth = Scroller.Viewport.Width > 0
+            ? Math.Min(Scroller.Viewport.Width, Scroller.Bounds.Width)
+            : Scroller.Bounds.Width;
+        double vpHeight = Scroller.Viewport.Height > 0
+            ? Math.Min(Scroller.Viewport.Height, Scroller.Bounds.Height)
+            : Scroller.Bounds.Height;
+        if (vpWidth < 1 || vpHeight < 1) return false;
+
+        var clipped = new Rect(origin.X, origin.Y, vpWidth, vpHeight)
+            .Intersect(new Rect(0, 0, overlayBounds.Width, overlayBounds.Height));
+        if (clipped.Width < 1 || clipped.Height < 1) return false;
+
+        viewport = new SliceRect(clipped.X, clipped.Y, clipped.Width, clipped.Height);
+        return true;
+    }
+
+    private List<SlashRowTarget> CollectOpenSlashTargets(
+        SliceRect viewport,
+        out Dictionary<string, (Border Card, Todo Todo)> cardById)
     {
         var targets = new List<SlashRowTarget>();
         cardById = new Dictionary<string, (Border Card, Todo Todo)>(StringComparer.Ordinal);
         if (vm.ArchivedOnly || vm.ActiveSmartView == SmartView.TodayDone)
             return targets;
 
+        var viewportRect = new Rect(viewport.X, viewport.Y, viewport.Width, viewport.Height);
         foreach (var child in Cards.Children)
         {
             if (child is not Border card || card.Tag is not Todo todo) continue;
@@ -425,11 +536,16 @@ public partial class MainView
             var pt = card.TranslatePoint(new Point(0, 0), SliceOverlay);
             if (pt is not { } origin) continue;
 
+            var fullRect = new Rect(origin.X, origin.Y, card.Bounds.Width, card.Bounds.Height);
+            var visibleRect = fullRect.Intersect(viewportRect);
+            if (visibleRect.Width < 1 || visibleRect.Height < 1) continue;
+
             bool alreadyCompleting = todo.Done || completingIds.Contains(todo.Id);
             targets.Add(new SlashRowTarget(
                 todo.Id,
-                new SliceRect(origin.X, origin.Y, card.Bounds.Width, card.Bounds.Height),
-                IsDone: alreadyCompleting));
+                Bounds: new SliceRect(visibleRect.X, visibleRect.Y, visibleRect.Width, visibleRect.Height),
+                IsDone: alreadyCompleting,
+                RowBounds: new SliceRect(fullRect.X, fullRect.Y, fullRect.Width, fullRect.Height)));
             if (!alreadyCompleting)
                 cardById[todo.Id] = (card, todo);
         }

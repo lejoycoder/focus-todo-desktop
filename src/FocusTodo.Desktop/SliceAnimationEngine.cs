@@ -563,6 +563,32 @@ public sealed class SliceAnimationCoordinator(TimeProvider clock) : IDisposable
         return removedAny;
     }
 
+    public bool CancelSlice(string todoId)
+    {
+        int removed = 0;
+        for (int i = slices.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(slices[i].TodoId, todoId, StringComparison.Ordinal))
+            {
+                slices[i].DisposeResource();
+                slices.RemoveAt(i);
+                removed++;
+            }
+        }
+        if (removed == 0) return false;
+
+        if (comboCount > 0)
+        {
+            comboCount = Math.Max(0, comboCount - removed);
+            if (comboCount < 2)
+            {
+                ComboOpacity = 0.0;
+                if (comboCount == 0) lastComboStamp = null;
+            }
+        }
+        return true;
+    }
+
     public void CancelAll()
     {
         for (int i = slices.Count - 1; i >= 0; i--)

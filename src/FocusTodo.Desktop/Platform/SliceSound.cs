@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading.Channels;
 
 namespace FocusTodo.Desktop.Platform;
 
@@ -144,125 +143,236 @@ public static class SliceSoundSynthesizer
 public sealed class SliceSoundController : IDisposable
 {
     public static readonly SliceSoundController Silent = new(NullSliceSoundBackend.Instance, ownsBackend: false);
+    private const int MaxPendingPlays = 8;
+    private static readonly TimeSpan DefaultDisposeTimeout = TimeSpan.FromMilliseconds(200);
 
     private readonly ISliceSoundBackend backend;
     private readonly bool ownsBackend;
+    private readonly TimeSpan disposeTimeout;
     private readonly ReadOnlyMemory<byte> wavBuffer;
-    private readonly Channel<bool>? queue;
-    private readonly Task? worker;
+    private readonly object signalLock = new();
+    private readonly Thread? workerThread;
+    private int pendingPlays;
+    private bool isPlaying;
+    private bool stopping;
+    private bool exited;
     private int disposed;
 
-    public SliceSoundController(ISliceSoundBackend backend, bool ownsBackend = true)
+    public SliceSoundController(ISliceSoundBackend backend, bool ownsBackend = true, TimeSpan? disposeTimeout = null)
     {
-        this.backend = backend;
+        this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
         this.ownsBackend = ownsBackend;
+        this.disposeTimeout = disposeTimeout is { } t && t >= TimeSpan.Zero ? t : DefaultDisposeTimeout;
         wavBuffer = ReferenceEquals(backend, NullSliceSoundBackend.Instance)
             ? ReadOnlyMemory<byte>.Empty
             : SliceSoundSynthesizer.CreateDefaultWav();
 
         if (!ReferenceEquals(backend, NullSliceSoundBackend.Instance))
         {
-            queue = Channel.CreateBounded<bool>(new BoundedChannelOptions(8)
+            workerThread = new Thread(WorkerLoop)
             {
-                SingleReader = true,
-                SingleWriter = false,
-                FullMode = BoundedChannelFullMode.DropOldest
-            });
-            worker = Task.Run(DrainAsync);
+                IsBackground = true,
+                Name = "FocusTodo.SliceSound"
+            };
+            workerThread.Start();
+        }
+        else
+        {
+            exited = true;
         }
     }
 
     public void PlayIfEnabled(bool soundEnabled)
     {
-        if (!soundEnabled || Volatile.Read(ref disposed) != 0 || queue == null) return;
-        queue.Writer.TryWrite(true);
+        if (!soundEnabled || Volatile.Read(ref disposed) != 0 || workerThread == null) return;
+        lock (signalLock)
+        {
+            if (stopping) return;
+            if (pendingPlays < MaxPendingPlays)
+                pendingPlays++;
+            Monitor.Pulse(signalLock);
+        }
     }
 
-    private async Task DrainAsync()
+    public bool WaitUntilIdle(TimeSpan timeout)
+    {
+        if (workerThread == null) return true;
+        long deadline = Environment.TickCount64 + (long)Math.Max(0, timeout.TotalMilliseconds);
+        lock (signalLock)
+        {
+            while (!exited && (pendingPlays > 0 || isPlaying))
+            {
+                long remaining = deadline - Environment.TickCount64;
+                if (remaining <= 0) return false;
+                Monitor.Wait(signalLock, (int)Math.Min(remaining, int.MaxValue));
+            }
+            return true;
+        }
+    }
+
+    private void WorkerLoop()
     {
         try
         {
-            await foreach (var _ in queue!.Reader.ReadAllAsync())
+            while (true)
             {
-                if (Volatile.Read(ref disposed) != 0) break;
+                lock (signalLock)
+                {
+                    if (isPlaying)
+                    {
+                        isPlaying = false;
+                        Monitor.PulseAll(signalLock);
+                    }
+
+                    while (pendingPlays == 0 && !stopping)
+                        Monitor.Wait(signalLock);
+
+                    if (stopping)
+                        break;
+
+                    pendingPlays--;
+                    isPlaying = true;
+                }
+
                 try { backend.TryPlay(wavBuffer); }
                 catch { /* Silent safe degradation on audio driver errors. */ }
             }
         }
         catch { /* Never crash background audio consumer. */ }
+        finally
+        {
+            if (ownsBackend)
+            {
+                try { backend.Dispose(); }
+                catch { /* Ignore audio cleanup errors on exit. */ }
+            }
+
+            lock (signalLock)
+            {
+                isPlaying = false;
+                exited = true;
+                Monitor.PulseAll(signalLock);
+            }
+        }
     }
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref disposed, 1) != 0) return;
-        queue?.Writer.TryComplete();
-        try { worker?.Wait(TimeSpan.FromMilliseconds(250)); }
-        catch { /* Best-effort drain on shutdown. */ }
-        if (ownsBackend)
+        if (workerThread == null) return;
+
+        lock (signalLock)
         {
-            try { backend.Dispose(); }
-            catch { /* Ignore audio cleanup errors on exit. */ }
+            stopping = true;
+            pendingPlays = 0;
+            Monitor.PulseAll(signalLock);
+        }
+
+        if (!ReferenceEquals(Thread.CurrentThread, workerThread))
+        {
+            try { workerThread.Join(disposeTimeout); }
+            catch { /* Best-effort bounded wait on shutdown; worker owns native cleanup. */ }
         }
     }
 }
 
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct WaveFormatEx
+{
+    public ushort FormatTag;
+    public ushort Channels;
+    public uint SamplesPerSec;
+    public uint AvgBytesPerSec;
+    public ushort BlockAlign;
+    public ushort BitsPerSample;
+    public ushort ExtraSize;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+public struct WaveHdr
+{
+    public nint Data;
+    public uint BufferLength;
+    public uint BytesRecorded;
+    public nint User;
+    public uint Flags;
+    public uint Loops;
+    public nint Next;
+    public nint Reserved;
+}
+
+public interface IWaveOutApi
+{
+    uint GetNumDevs();
+    uint Open(out nint handle, uint deviceId, ref WaveFormatEx format, nint callback, nint instance, uint flags);
+    uint PrepareHeader(nint handle, nint headerPtr, uint headerSize);
+    uint UnprepareHeader(nint handle, nint headerPtr, uint headerSize);
+    uint Write(nint handle, nint headerPtr, uint headerSize);
+    uint Reset(nint handle);
+    uint Close(nint handle);
+}
+
 public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
 {
+    public const uint MmSysErrNoError = 0u;
+    public const uint WaveErrStillPlaying = 33u;
+    public const uint WhdrDone = 0x00000001u;
     private const uint WaveMapper = 0xFFFFFFFFu;
-    private const uint WhdrDone = 0x00000001u;
     private const int SlotCount = 4;
 
-    [StructLayout(LayoutKind.Sequential, Pack = 1)]
-    private struct WaveFormatEx
+    private sealed class NativeWinMmWaveOutApi(Func<uint>? deviceCountOverride = null) : IWaveOutApi
     {
-        public ushort FormatTag;
-        public ushort Channels;
-        public uint SamplesPerSec;
-        public uint AvgBytesPerSec;
-        public ushort BlockAlign;
-        public ushort BitsPerSample;
-        public ushort ExtraSize;
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutGetNumDevs();
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutOpen(
+            out nint phwo,
+            uint uDeviceID,
+            ref WaveFormatEx pwfx,
+            nint dwCallback,
+            nint dwInstance,
+            uint fdwOpen);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutPrepareHeader(nint hwo, nint pwh, uint cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutUnprepareHeader(nint hwo, nint pwh, uint cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutWrite(nint hwo, nint pwh, uint cbwh);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutReset(nint hwo);
+
+        [DllImport("winmm.dll")]
+        private static extern uint waveOutClose(nint hwo);
+
+        public uint GetNumDevs()
+        {
+            if (deviceCountOverride != null) return deviceCountOverride();
+            if (!OperatingSystem.IsWindows()) return 0;
+            try { return waveOutGetNumDevs(); }
+            catch { return 0; }
+        }
+
+        public uint Open(out nint handle, uint deviceId, ref WaveFormatEx format, nint callback, nint instance, uint flags) =>
+            waveOutOpen(out handle, deviceId, ref format, callback, instance, flags);
+
+        public uint PrepareHeader(nint handle, nint headerPtr, uint headerSize) =>
+            waveOutPrepareHeader(handle, headerPtr, headerSize);
+
+        public uint UnprepareHeader(nint handle, nint headerPtr, uint headerSize) =>
+            waveOutUnprepareHeader(handle, headerPtr, headerSize);
+
+        public uint Write(nint handle, nint headerPtr, uint headerSize) =>
+            waveOutWrite(handle, headerPtr, headerSize);
+
+        public uint Reset(nint handle) => waveOutReset(handle);
+
+        public uint Close(nint handle) => waveOutClose(handle);
     }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WaveHdr
-    {
-        public nint Data;
-        public uint BufferLength;
-        public uint BytesRecorded;
-        public nint User;
-        public uint Flags;
-        public uint Loops;
-        public nint Next;
-        public nint Reserved;
-    }
-
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutGetNumDevs();
-
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutOpen(
-        out nint phwo,
-        uint uDeviceID,
-        ref WaveFormatEx pwfx,
-        nint dwCallback,
-        nint dwInstance,
-        uint fdwOpen);
-
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutPrepareHeader(nint hwo, nint pwh, uint cbwh);
-
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutUnprepareHeader(nint hwo, nint pwh, uint cbwh);
-
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutWrite(nint hwo, nint pwh, uint cbwh);
-
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutReset(nint hwo);
-
-    [DllImport("winmm.dll")]
-    private static extern uint waveOutClose(nint hwo);
 
     private sealed class WaveSlot
     {
@@ -271,31 +381,49 @@ public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
         public GCHandle BufferHandle;
         public bool HasBuffer;
         public bool Prepared;
+        public bool PendingClose;
         public long LastUsedSeq;
         public WaveFormatEx Format;
     }
 
     private readonly object gate = new();
-    private readonly Func<uint> deviceCountProvider;
+    private readonly IWaveOutApi api;
     private readonly WaveSlot[] slots = Enumerable.Range(0, SlotCount).Select(_ => new WaveSlot()).ToArray();
     private long useSeq;
     private bool disposed;
 
     public WindowsWaveOutSoundBackend(Func<uint>? deviceCountProvider = null)
+        : this(new NativeWinMmWaveOutApi(deviceCountProvider))
     {
-        this.deviceCountProvider = deviceCountProvider ?? SafeGetDeviceCount;
     }
 
-    private static uint SafeGetDeviceCount()
+    public WindowsWaveOutSoundBackend(IWaveOutApi api)
     {
-        if (!OperatingSystem.IsWindows()) return 0;
-        try { return waveOutGetNumDevs(); }
-        catch { return 0; }
+        this.api = api ?? throw new ArgumentNullException(nameof(api));
+    }
+
+    public int OpenHandleCount
+    {
+        get { lock (gate) return slots.Count(s => s.Handle != 0); }
+    }
+
+    public int PreparedHeaderCount
+    {
+        get { lock (gate) return slots.Count(s => s.Prepared); }
+    }
+
+    public int AllocatedHeaderCount
+    {
+        get { lock (gate) return slots.Count(s => s.HeaderPtr != 0); }
+    }
+
+    public int PinnedBufferCount
+    {
+        get { lock (gate) return slots.Count(s => s.HasBuffer); }
     }
 
     public bool TryPlay(ReadOnlyMemory<byte> wavBuffer)
     {
-        if (!OperatingSystem.IsWindows()) return false;
         if (!TryParsePcmWav(wavBuffer.Span, out var format, out var pcmOffset, out var pcmLength))
             return false;
 
@@ -304,9 +432,10 @@ public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
             if (disposed) return false;
             try
             {
-                if (deviceCountProvider() == 0) return false;
-                var slot = AcquireSlotLocked();
-                return PlayOnSlotLocked(slot, format, wavBuffer.Span.Slice(pcmOffset, pcmLength));
+                if (api.GetNumDevs() == 0) return false;
+                if (!TryAcquireReclaimedSlotLocked(format, out var slot))
+                    return false;
+                return PlayOnSlotLocked(slot!, format, wavBuffer.Span.Slice(pcmOffset, pcmLength));
             }
             catch
             {
@@ -315,23 +444,10 @@ public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
         }
     }
 
-    private WaveSlot AcquireSlotLocked()
-    {
-        // Prefer an unused slot or one whose previous buffer finished playing (enables combo overlap).
-        foreach (var slot in slots)
-        {
-            if (slot.Handle == 0) return slot;
-            if (IsSlotDone(slot)) return slot;
-        }
-        // All slots busy: recycle the oldest slot cleanly.
-        WaveSlot oldest = slots[0];
-        for (int i = 1; i < slots.Length; i++)
-        {
-            if (slots[i].LastUsedSeq < oldest.LastUsedSeq)
-                oldest = slots[i];
-        }
-        return oldest;
-    }
+    private static bool FormatDiffers(WaveFormatEx a, WaveFormatEx b) =>
+        a.SamplesPerSec != b.SamplesPerSec ||
+        a.Channels != b.Channels ||
+        a.BitsPerSample != b.BitsPerSample;
 
     private static bool IsSlotDone(WaveSlot slot)
     {
@@ -340,42 +456,116 @@ public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
         return (hdr.Flags & WhdrDone) != 0;
     }
 
-    private bool PlayOnSlotLocked(WaveSlot slot, WaveFormatEx format, ReadOnlySpan<byte> pcm)
+    private bool TryAcquireReclaimedSlotLocked(WaveFormatEx format, out WaveSlot? acquired)
     {
-        uint headerSize = (uint)Marshal.SizeOf<WaveHdr>();
-
-        // Stop any active playback on this slot before replacing/re-preparing its buffer.
-        if (slot.Handle != 0)
+        // 1. Prefer a completely unused slot.
+        foreach (var slot in slots)
         {
-            if (!IsSlotDone(slot))
-                waveOutReset(slot.Handle);
-            if (slot.Prepared && slot.HeaderPtr != 0)
+            if (slot.Handle == 0 && !slot.Prepared && !slot.HasBuffer && !slot.PendingClose)
             {
-                waveOutUnprepareHeader(slot.Handle, slot.HeaderPtr, headerSize);
-                slot.Prepared = false;
-            }
-            if (slot.Format.SamplesPerSec != format.SamplesPerSec ||
-                slot.Format.Channels != format.Channels ||
-                slot.Format.BitsPerSample != format.BitsPerSample)
-            {
-                waveOutClose(slot.Handle);
-                slot.Handle = 0;
+                acquired = slot;
+                return true;
             }
         }
 
-        if (slot.Handle == 0)
+        // 2. Next prefer open slots whose previous playback already completed (oldest first).
+        foreach (var slot in slots
+                     .Where(s => s.Handle != 0 && !s.PendingClose && IsSlotDone(s))
+                     .OrderBy(s => s.LastUsedSeq))
         {
-            var fmt = format;
-            if (waveOutOpen(out var handle, WaveMapper, ref fmt, 0, 0, 0) != 0 || handle == 0)
-                return false;
-            slot.Handle = handle;
-            slot.Format = format;
+            if (TryReclaimSlotLocked(slot, closeHandle: FormatDiffers(slot.Format, format), allowReset: true))
+            {
+                acquired = slot;
+                return true;
+            }
+        }
+
+        // 3. All slots busy or pending close: try reclaiming oldest-first, skipping any slot the driver refuses to return.
+        foreach (var slot in slots
+                     .Where(s => s.Handle != 0 && (s.PendingClose || !IsSlotDone(s)))
+                     .OrderBy(s => s.LastUsedSeq))
+        {
+            if (TryReclaimSlotLocked(slot, closeHandle: FormatDiffers(slot.Format, format), allowReset: true))
+            {
+                acquired = slot;
+                return true;
+            }
+        }
+
+        acquired = null;
+        return false;
+    }
+
+    // Single ownership-reclaim boundary: only unpin/free memory and reset slot state after WinMM returns MMSYSERR_NOERROR.
+    private bool TryReclaimSlotLocked(WaveSlot slot, bool closeHandle, bool allowReset)
+    {
+        uint headerSize = (uint)Marshal.SizeOf<WaveHdr>();
+        bool shouldClose = closeHandle || slot.PendingClose;
+
+        if (slot.Handle != 0)
+        {
+            if (slot.Prepared)
+            {
+                if (slot.HeaderPtr == 0)
+                    return false;
+
+                if (allowReset && !IsSlotDone(slot))
+                {
+                    if (api.Reset(slot.Handle) != MmSysErrNoError)
+                        return false;
+                }
+
+                if (api.UnprepareHeader(slot.Handle, slot.HeaderPtr, headerSize) != MmSysErrNoError)
+                    return false;
+
+                slot.Prepared = false;
+            }
+            else if (slot.PendingClose && allowReset)
+            {
+                if (api.Reset(slot.Handle) != MmSysErrNoError)
+                    return false;
+            }
+
+            if (shouldClose)
+            {
+                if (api.Close(slot.Handle) != MmSysErrNoError)
+                {
+                    slot.PendingClose = true;
+                    return false;
+                }
+
+                slot.Handle = 0;
+                slot.PendingClose = false;
+                slot.Format = default;
+            }
         }
 
         if (slot.HasBuffer)
         {
             slot.BufferHandle.Free();
             slot.HasBuffer = false;
+        }
+
+        if (shouldClose && slot.HeaderPtr != 0)
+        {
+            Marshal.FreeHGlobal(slot.HeaderPtr);
+            slot.HeaderPtr = 0;
+        }
+
+        return true;
+    }
+
+    private bool PlayOnSlotLocked(WaveSlot slot, WaveFormatEx format, ReadOnlySpan<byte> pcm)
+    {
+        uint headerSize = (uint)Marshal.SizeOf<WaveHdr>();
+
+        if (slot.Handle == 0)
+        {
+            var fmt = format;
+            if (api.Open(out var handle, WaveMapper, ref fmt, 0, 0, 0) != MmSysErrNoError || handle == 0)
+                return false;
+            slot.Handle = handle;
+            slot.Format = format;
         }
 
         var pinnedBytes = pcm.ToArray();
@@ -393,7 +583,7 @@ public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
         };
         Marshal.StructureToPtr(hdr, slot.HeaderPtr, fDeleteOld: false);
 
-        if (waveOutPrepareHeader(slot.Handle, slot.HeaderPtr, headerSize) != 0)
+        if (api.PrepareHeader(slot.Handle, slot.HeaderPtr, headerSize) != MmSysErrNoError)
         {
             slot.BufferHandle.Free();
             slot.HasBuffer = false;
@@ -401,12 +591,10 @@ public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
         }
         slot.Prepared = true;
 
-        if (waveOutWrite(slot.Handle, slot.HeaderPtr, headerSize) != 0)
+        if (api.Write(slot.Handle, slot.HeaderPtr, headerSize) != MmSysErrNoError)
         {
-            waveOutUnprepareHeader(slot.Handle, slot.HeaderPtr, headerSize);
-            slot.Prepared = false;
-            slot.BufferHandle.Free();
-            slot.HasBuffer = false;
+            if (!TryReclaimSlotLocked(slot, closeHandle: false, allowReset: false))
+                slot.LastUsedSeq = ++useSeq;
             return false;
         }
 
@@ -463,34 +651,15 @@ public sealed class WindowsWaveOutSoundBackend : ISliceSoundBackend
         {
             if (disposed) return;
             disposed = true;
-            uint headerSize = (uint)Marshal.SizeOf<WaveHdr>();
             foreach (var slot in slots)
             {
                 try
                 {
-                    if (slot.Handle != 0)
-                    {
-                        waveOutReset(slot.Handle);
-                        if (slot.Prepared && slot.HeaderPtr != 0)
-                        {
-                            waveOutUnprepareHeader(slot.Handle, slot.HeaderPtr, headerSize);
-                            slot.Prepared = false;
-                        }
-                        waveOutClose(slot.Handle);
-                        slot.Handle = 0;
-                    }
+                    TryReclaimSlotLocked(slot, closeHandle: true, allowReset: true);
                 }
-                catch { /* Ignore driver cleanup errors. */ }
-
-                if (slot.HeaderPtr != 0)
+                catch
                 {
-                    Marshal.FreeHGlobal(slot.HeaderPtr);
-                    slot.HeaderPtr = 0;
-                }
-                if (slot.HasBuffer)
-                {
-                    slot.BufferHandle.Free();
-                    slot.HasBuffer = false;
+                    // Retain driver-owned resources if native cleanup throws.
                 }
             }
         }

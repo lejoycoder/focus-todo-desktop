@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Headless.XUnit;
 using Avalonia.Input;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FocusTodo.Desktop;
@@ -112,7 +113,7 @@ public class SliceViewTests : IDisposable
             var reopened = await new FocusTodoStoreRepository(paths).ReadAsync();
             Assert.False(reopened.Todos.Single(t => t.Id == "t1").Done);
             Assert.Equal(0, view.ActiveSliceCount);
-            await Task.Delay(30);
+            Assert.True(soundController.WaitUntilIdle(TimeSpan.FromSeconds(2)));
             Assert.Equal(1, soundBackend.Count);
         }
         finally { window.Close(); }
@@ -256,10 +257,7 @@ public class SliceViewTests : IDisposable
 
             Assert.True(vm.Store.Todos.Single().Done);
             Assert.Equal(expectedActiveSlices, view.ActiveSliceCount);
-            if (expectedSoundCount > 0)
-                await soundBackend.Played.Task.WaitAsync(TimeSpan.FromSeconds(2));
-            else
-                await Task.Delay(30);
+            Assert.True(soundController.WaitUntilIdle(TimeSpan.FromSeconds(2)));
             Assert.Equal(expectedSoundCount, soundBackend.Count);
         }
         finally { window.Close(); }
@@ -415,5 +413,287 @@ public class SliceViewTests : IDisposable
         Assert.Equal(Capture.SliceKeyframeFiles.Count, hashes.Distinct().Count());
         Assert.Equal(originalStore, await File.ReadAllTextAsync(paths.StoreFile));
         Assert.False(File.Exists(paths.SettingsFile));
+    }
+
+    [AvaloniaFact]
+    public async Task RightDragOutsideScrollViewportDoesNotCompleteClippedHiddenRows()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        for (int i = 0; i < 16; i++)
+            await vm.AddAsync(new Todo($"s{i}", $"滚动视口裁剪待办 {i}", 1000 + i * 100));
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 580 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var scroller = view.FindControl<ScrollViewer>("Scroller")!;
+            var overlay = view.FindControl<SliceOverlayControl>("SliceOverlay")!;
+            Assert.True(scroller.ScrollBarMaximum.Y >= 150, $"Expected scrollable list, maxY={scroller.ScrollBarMaximum.Y}");
+
+            scroller.Offset = new Vector(0, 140);
+            Pump(window);
+
+            List<(Border Card, Todo Todo, Point Origin)> SnapshotRows() =>
+                view.FindControl<StackPanel>("Cards")!
+                    .GetVisualDescendants().OfType<Border>()
+                    .Where(b => b.Tag is Todo)
+                    .Select(b => (Card: b, Todo: (Todo)b.Tag!, Origin: b.TranslatePoint(new Point(0, 0), overlay)!.Value))
+                    .ToList();
+
+            var rows = SnapshotRows();
+            var hiddenAbove = rows.First(r => r.Origin.Y + r.Card.Bounds.Height <= -2);
+            var visible = rows.First(r => r.Origin.Y >= 20 && r.Origin.Y + r.Card.Bounds.Height <= overlay.Bounds.Height - 20);
+
+            // 1. Start inside a visible row, drag up out of the list viewport into the toolbar directly over hiddenAbove,
+            // swipe horizontally across hiddenAbove's off-viewport coordinates, and release.
+            var startWin = visible.Card.TranslatePoint(new Point(40, visible.Card.Bounds.Height * 0.5), window)!.Value;
+            var aboveLeftWin = hiddenAbove.Card.TranslatePoint(new Point(40, hiddenAbove.Card.Bounds.Height * 0.5), window)!.Value;
+            var aboveRightWin = hiddenAbove.Card.TranslatePoint(new Point(320, hiddenAbove.Card.Bounds.Height * 0.5), window)!.Value;
+
+            window.MouseDown(startWin, MouseButton.Right);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(aboveLeftWin, RawInputModifiers.RightMouseButton);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(aboveRightWin, RawInputModifiers.RightMouseButton);
+            window.MouseUp(aboveRightWin, MouseButton.Right);
+            await view.DrainAsync();
+            Pump(window);
+
+            // 2. Also drag below the viewport over a row scrolled completely below the viewport.
+            rows = SnapshotRows();
+            var hiddenBelow = rows.First(r => r.Origin.Y >= overlay.Bounds.Height + 2);
+            var visibleBottom = rows.Last(r => r.Origin.Y >= 20 && r.Origin.Y + r.Card.Bounds.Height <= overlay.Bounds.Height - 20);
+            var startBelowWin = visibleBottom.Card.TranslatePoint(new Point(40, visibleBottom.Card.Bounds.Height * 0.5), window)!.Value;
+            var belowLeftWin = hiddenBelow.Card.TranslatePoint(new Point(40, hiddenBelow.Card.Bounds.Height * 0.5), window)!.Value;
+            var belowRightWin = hiddenBelow.Card.TranslatePoint(new Point(320, hiddenBelow.Card.Bounds.Height * 0.5), window)!.Value;
+
+            window.MouseDown(startBelowWin, MouseButton.Right);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(belowLeftWin, RawInputModifiers.RightMouseButton);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(belowRightWin, RawInputModifiers.RightMouseButton);
+            window.MouseUp(belowRightWin, MouseButton.Right);
+            await view.DrainAsync();
+            Pump(window);
+
+            var persisted = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.False(persisted.Todos.Single(t => t.Id == hiddenAbove.Todo.Id).Done);
+            Assert.False(persisted.Todos.Single(t => t.Id == hiddenBelow.Todo.Id).Done);
+
+            // 3. Position a row partially clipped at the top edge: swiping over its clipped top must not hit,
+            // while swiping over its visible bottom portion completes it.
+            rows = SnapshotRows();
+            var targetRow = rows.First(r => !r.Todo.Done && r.Origin.Y > 40);
+            scroller.Offset = new Vector(0, scroller.Offset.Y + targetRow.Origin.Y + targetRow.Card.Bounds.Height * 0.45);
+            Pump(window);
+
+            var partial = SnapshotRows().Single(r => r.Todo.Id == targetRow.Todo.Id);
+            Assert.True(partial.Origin.Y < -4 && partial.Origin.Y + partial.Card.Bounds.Height > 12);
+
+            double visibleY = (-partial.Origin.Y) + (partial.Origin.Y + partial.Card.Bounds.Height) * 0.5;
+            var startInViewport = partial.Card.TranslatePoint(new Point(10, visibleY), window)!.Value;
+            var clippedLeft = partial.Card.TranslatePoint(new Point(60, 4), window)!.Value;
+            var clippedRight = partial.Card.TranslatePoint(new Point(240, 4), window)!.Value;
+            window.MouseDown(startInViewport, MouseButton.Right);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(clippedLeft, RawInputModifiers.RightMouseButton);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(clippedRight, RawInputModifiers.RightMouseButton);
+            window.MouseUp(clippedRight, MouseButton.Right);
+            await view.DrainAsync();
+            Pump(window);
+            persisted = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.False(persisted.Todos.Single(t => t.Id == partial.Todo.Id).Done);
+
+            var partLeft = partial.Card.TranslatePoint(new Point(60, visibleY), window)!.Value;
+            var partRight = partial.Card.TranslatePoint(new Point(240, visibleY), window)!.Value;
+            window.MouseDown(partLeft, MouseButton.Right);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(partRight, RawInputModifiers.RightMouseButton);
+            window.MouseUp(partRight, MouseButton.Right);
+            await view.DrainAsync();
+            Pump(window);
+            persisted = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.True(persisted.Todos.Single(t => t.Id == partial.Todo.Id).Done);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ReopeningTodoMidSliceAnimationCancelsStaleSliceAndKeepsRowVisibleAndClickable()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("t1", "动画期间重开待办一", 1000));
+        await vm.AddAsync(new Todo("t2", "并发切片待办二", 2000));
+        vm.ShowCompleted = true;
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            Border RowOf(string id) => view.FindControl<StackPanel>("Cards")!
+                .GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is Todo t && t.Id == id);
+            CheckBox CheckOf(string id) => RowOf(id)
+                .GetVisualDescendants().OfType<CheckBox>()
+                .Single(c => c.Name == "Complete");
+
+            // 1. Complete t1 and t2 concurrently so both have live slices.
+            Click(window, CheckOf("t1"));
+            await view.DrainAsync();
+            Pump(window);
+            clock.Advance(TimeSpan.FromMilliseconds(40));
+            Click(window, CheckOf("t2"));
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(2, view.ActiveSliceCount);
+
+            // 2. At 100ms (mid-animation), reopen t1 from the expanded completed section.
+            clock.Advance(TimeSpan.FromMilliseconds(60));
+            view.StepSliceAnimations();
+            Pump(window);
+            Click(window, CheckOf("t1"));
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.False(vm.Store.Todos.Single(t => t.Id == "t1").Done);
+            Assert.Equal(1, view.ActiveSliceCount); // t1 cancelled; t2 still animating
+            var reopenedRow = RowOf("t1");
+            Assert.Equal(1.0, reopenedRow.Opacity, precision: 3);
+            Assert.True(reopenedRow.IsHitTestVisible);
+
+            // 3. Advance past 550ms until t2 finishes: t1 must stay visible and clickable.
+            clock.Advance(TimeSpan.FromMilliseconds(500));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            reopenedRow = RowOf("t1");
+            Assert.Equal(1.0, reopenedRow.Opacity, precision: 3);
+            Assert.True(reopenedRow.IsHitTestVisible);
+
+            // Clicking t1 again works immediately (and starts a fresh slice).
+            Click(window, CheckOf("t1"));
+            await view.DrainAsync();
+            Pump(window);
+            Assert.True(vm.Store.Todos.Single(t => t.Id == "t1").Done);
+            Assert.Equal(1, view.ActiveSliceCount);
+
+            // 4. External file refresh reopening t1 mid-slice also cancels its stale slice and restores visibility.
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+            view.StepSliceAnimations();
+            var repo = new FocusTodoStoreRepository(paths);
+            var snap = await repo.ReadAsync();
+            await repo.SaveAsync(snap, snap with
+            {
+                Todos = snap.Todos.Select(t => t.Id == "t1" ? t.WithDone(false, 9999) : t).ToList()
+            });
+            await vm.RefreshAsync();
+            Pump(window);
+
+            Assert.Equal(0, view.ActiveSliceCount);
+            var externallyReopened = RowOf("t1");
+            Assert.Equal(1.0, externallyReopened.Opacity, precision: 3);
+            Assert.True(externallyReopened.IsHitTestVisible);
+        }
+        finally { window.Close(); }
+    }
+
+    private static byte[] RenderOverlayPngBytes(SliceOverlayControl overlay)
+    {
+        var px = PixelSize.FromSize(overlay.Bounds.Size, 1.0);
+        using var bmp = new RenderTargetBitmap(px, new Vector(96, 96));
+        bmp.Render(overlay);
+        using var ms = new MemoryStream();
+        bmp.Save(ms);
+        return ms.ToArray();
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false, false, false)] // CompleteSliceAnimationEnabled = false
+    [InlineData(true, true, false)]   // PrefersReducedMotion = true
+    [InlineData(true, false, true)]   // Control case: both enabled -> trail visibly renders
+    public async Task RightDragSlashTrailObeysAnimationGateWhileKeepingGestureCompletionAndSound(
+        bool animationEnabled,
+        bool prefersReducedMotion,
+        bool expectVisualEffects)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.SaveSettingsAsync(vm.Settings with
+        {
+            CompleteSliceAnimationEnabled = animationEnabled,
+            CompleteSliceSoundEnabled = true
+        });
+        await vm.AddAsync(new Todo("g1", "刃光门控测试待办", 1000));
+
+        var soundBackend = new CountingSoundBackend();
+        using var soundController = new SliceSoundController(soundBackend, ownsBackend: false);
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+
+        var view = new MainView(vm, drawer)
+        {
+            MotionPreference = new FixedMotionPreference(prefersReducedMotion),
+            SoundPlayer = soundController
+        };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var overlay = view.FindControl<SliceOverlayControl>("SliceOverlay")!;
+            var row = view.FindControl<StackPanel>("Cards")!
+                .GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is Todo t && t.Id == "g1");
+
+            var baselineOverlay = RenderOverlayPngBytes(overlay);
+
+            // 1. Move 24 DIP horizontally with right button held (>= 8px trail activation, < 42px completion).
+            var p0 = row.TranslatePoint(new Point(80, row.Bounds.Height * 0.5), window)!.Value;
+            var pMid = row.TranslatePoint(new Point(104, row.Bounds.Height * 0.5), window)!.Value;
+            var pEnd = row.TranslatePoint(new Point(220, row.Bounds.Height * 0.5), window)!.Value;
+
+            window.MouseDown(p0, MouseButton.Right);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(pMid, RawInputModifiers.RightMouseButton);
+            Pump(window);
+
+            var midDragOverlay = RenderOverlayPngBytes(overlay);
+            if (expectVisualEffects)
+                Assert.False(baselineOverlay.AsSpan().SequenceEqual(midDragOverlay));
+            else
+                Assert.True(baselineOverlay.AsSpan().SequenceEqual(midDragOverlay), "Expected zero overlay pixel change when trail is gated off.");
+
+            // 2. Continue drag past completion threshold, release, and step into fade window.
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(pEnd, RawInputModifiers.RightMouseButton);
+            window.MouseUp(pEnd, MouseButton.Right);
+            await view.DrainAsync();
+            clock.Advance(TimeSpan.FromMilliseconds(40));
+            view.StepSliceAnimations();
+            Pump(window);
+
+            var afterReleaseOverlay = RenderOverlayPngBytes(overlay);
+            if (!expectVisualEffects)
+                Assert.True(baselineOverlay.AsSpan().SequenceEqual(afterReleaseOverlay), "Expected zero overlay pixel change during fade when trail is gated off.");
+
+            // Gesture completion and independent sound must still work regardless of visual animation gate.
+            var persisted = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.True(persisted.Todos.Single(t => t.Id == "g1").Done);
+            Assert.Equal(expectVisualEffects ? 1 : 0, view.ActiveSliceCount);
+            Assert.True(soundController.WaitUntilIdle(TimeSpan.FromSeconds(2)));
+            Assert.Equal(1, soundBackend.Count);
+        }
+        finally { window.Close(); }
     }
 }

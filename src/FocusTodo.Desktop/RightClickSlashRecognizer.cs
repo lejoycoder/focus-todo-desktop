@@ -1,6 +1,13 @@
 namespace FocusTodo.Desktop;
 
-public readonly record struct SlashRowTarget(string TodoId, SliceRect Bounds, bool IsDone);
+public readonly record struct SlashRowTarget(
+    string TodoId,
+    SliceRect Bounds,
+    bool IsDone,
+    SliceRect? RowBounds = null)
+{
+    public SliceRect EffectiveRowBounds => RowBounds ?? Bounds;
+}
 
 public readonly record struct SlashHit(
     string TodoId,
@@ -27,7 +34,6 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
         public double TotalDistance;
         public BoxEdge EntryEdge;
         public BoxEdge ExitEdge;
-        public bool HasEntry;
     }
 
     private readonly Dictionary<string, RowAccumulation> rowStates = new(StringComparer.Ordinal);
@@ -53,13 +59,18 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
         trail.Clear();
     }
 
-    public IReadOnlyList<SlashHit> Move(SlicePoint current, IReadOnlyList<SlashRowTarget> targets)
+    public IReadOnlyList<SlashHit> Move(
+        SlicePoint current,
+        IReadOnlyList<SlashRowTarget> targets,
+        SliceRect? viewportBounds = null)
     {
         if (!IsTracking) return [];
 
         var now = clock.GetTimestamp();
         var previous = lastPoint;
         lastPoint = current;
+
+        PruneTrailCore(now);
 
         if (!trailActivated)
         {
@@ -71,15 +82,28 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
                 trail.Add((current, now));
             }
         }
-        else if (Distance(trail[^1].Point, current) >= 1.5)
+        else
         {
-            trail.Add((current, now));
+            if (trail.Count == 0)
+                trail.Add((previous, now));
+            if (Distance(trail[^1].Point, current) >= 1.5)
+                trail.Add((current, now));
         }
-
-        PruneTrailCore(now);
 
         if (Distance(previous, current) < 1e-3 || targets.Count == 0)
             return [];
+
+        var segStart = previous;
+        var segEnd = current;
+        if (viewportBounds is { } vp)
+        {
+            if (vp.Width <= 0 || vp.Height <= 0 ||
+                !TryIntersectSegmentWithRect(previous, current, vp, out _, out _, out segStart, out segEnd, out _, out _) ||
+                Distance(segStart, segEnd) < 1e-3)
+            {
+                return [];
+            }
+        }
 
         List<(double TOrder, SlashHit Hit)>? newlyHit = null;
 
@@ -89,14 +113,14 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
             if (target.IsDone || triggeredIds.Contains(target.TodoId))
                 continue;
 
-            if (!TryIntersectSegmentWithRect(previous, current, target.Bounds,
+            if (!TryIntersectSegmentWithRect(segStart, segEnd, target.Bounds,
                     out double tEnter, out _, out var entry, out var exit, out var enterEdge, out var exitEdge))
                 continue;
 
             double segDist = Distance(entry, exit);
             if (!rowStates.TryGetValue(target.TodoId, out var acc))
             {
-                acc = new RowAccumulation { FirstEntry = entry, LastExit = exit, HasEntry = true };
+                acc = new RowAccumulation { FirstEntry = entry, LastExit = exit };
                 rowStates[target.TodoId] = acc;
             }
             else
@@ -124,13 +148,14 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
             double vy = acc.LastExit.Y - acc.FirstEntry.Y;
             if (double.Hypot(vx, vy) < 1e-2)
             {
-                vx = current.X - previous.X;
-                vy = current.Y - previous.Y;
+                vx = segEnd.X - segStart.X;
+                vy = segEnd.Y - segStart.Y;
             }
             int dir = vx < -1e-4 ? -1 : 1;
+            var rowBounds = target.EffectiveRowBounds;
             var localAnchor = new SlicePoint(
-                ((acc.FirstEntry.X + acc.LastExit.X) * 0.5) - target.Bounds.X,
-                ((acc.FirstEntry.Y + acc.LastExit.Y) * 0.5) - target.Bounds.Y);
+                ((acc.FirstEntry.X + acc.LastExit.X) * 0.5) - rowBounds.X,
+                ((acc.FirstEntry.Y + acc.LastExit.Y) * 0.5) - rowBounds.Y);
 
             newlyHit ??= [];
             newlyHit.Add((tEnter, new SlashHit(target.TodoId, localAnchor, vx, vy, dir)));

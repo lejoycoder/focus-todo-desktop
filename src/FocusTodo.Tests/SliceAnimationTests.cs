@@ -267,4 +267,30 @@ public class SliceAnimationTests
         Assert.Equal(1, res1.DisposeCount);
         Assert.Equal(1, res2.DisposeCount);
     }
+
+    [Fact]
+    public void CancelSliceByIdDisposesOnlyMatchingSliceAndKeepsOtherActiveSlicesIntact()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.Zero));
+        using var coordinator = new SliceAnimationCoordinator(clock);
+        var resA = new DisposableTracker();
+        var resB = new DisposableTracker();
+
+        coordinator.TryStartSlice("a", new SliceRect(0, 0, 600, 56), ["b"], 0,
+            SliceAnimationEngine.CreateCenterCut(600, 56, 0), resA, true, false);
+        coordinator.TryStartSlice("b", new SliceRect(0, 56, 600, 56), [], 0,
+            SliceAnimationEngine.CreateCenterCut(600, 56, 1), resB, true, false);
+        Assert.Equal(2, coordinator.ActiveSlices.Count);
+        Assert.True(coordinator.ComboVisible);
+
+        Assert.True(coordinator.CancelSlice("a"));
+        Assert.False(coordinator.CancelSlice("missing"));
+        Assert.False(coordinator.HasActiveSlice("a"));
+        Assert.True(coordinator.HasActiveSlice("b"));
+        Assert.Single(coordinator.ActiveSlices);
+        Assert.Equal(1, resA.DisposeCount);
+        Assert.Equal(0, resB.DisposeCount);
+        Assert.False(coordinator.ComboVisible);
+        Assert.Equal(1, coordinator.ComboCount);
+    }
 }

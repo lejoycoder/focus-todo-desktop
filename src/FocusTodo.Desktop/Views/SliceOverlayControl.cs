@@ -46,19 +46,25 @@ public sealed class SliceOverlayControl : Control
 {
     private SliceAnimationCoordinator? coordinator;
     private RightClickSlashRecognizer? slashRecognizer;
+    private Func<bool>? isVisualAnimationEnabled;
 
     public double ScrollOffsetY { get; set; }
 
-    internal void Bind(SliceAnimationCoordinator sliceCoordinator, RightClickSlashRecognizer recognizer)
+    internal void Bind(
+        SliceAnimationCoordinator sliceCoordinator,
+        RightClickSlashRecognizer recognizer,
+        Func<bool>? visualAnimationEnabled = null)
     {
         coordinator = sliceCoordinator;
         slashRecognizer = recognizer;
+        isVisualAnimationEnabled = visualAnimationEnabled;
     }
 
     public override void Render(DrawingContext context)
     {
         base.Render(context);
         if (coordinator == null && slashRecognizer == null) return;
+        if (isVisualAnimationEnabled != null && !isVisualAnimationEnabled()) return;
 
         bool isLight = ActualThemeVariant == ThemeVariant.Light;
         var accent = isLight ? Color.Parse("#2563EB") : Color.Parse("#4E8CFF");
