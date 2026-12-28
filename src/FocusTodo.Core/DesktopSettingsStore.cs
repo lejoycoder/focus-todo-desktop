@@ -5,12 +5,18 @@ namespace FocusTodo.Core;
 public sealed record DesktopSettings : Extensible
 {
     public const int CurrentVersion = 2;
+    public const int DefaultDrawerWidth = 420;
+    public const int MinDrawerWidth = 360;
+    public const int MaxDrawerWidth = 560;
+
+    public static int ClampDrawerWidth(int value) =>
+        value <= 0 ? DefaultDrawerWidth : Math.Clamp(value, MinDrawerWidth, MaxDrawerWidth);
 
     public int SettingsVersion { get; init; } = CurrentVersion;
     public string DefaultWindowMode { get; init; } = "desktop";
     public bool CloseToTray { get; init; } = true;
     public string Theme { get; init; } = "dark";
-    public int DrawerWidth { get; init; } = 420;
+    public int DrawerWidth { get; init => field = ClampDrawerWidth(value); } = DefaultDrawerWidth;
     public int DrawerCollapseDelayMs { get; init => field = Math.Clamp(value, 0, 10000); } = 350;
     public int WideWidth { get; init; } = 1140;
     public int WideHeight { get; init; } = 740;

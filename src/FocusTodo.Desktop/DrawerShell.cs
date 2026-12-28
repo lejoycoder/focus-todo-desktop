@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
@@ -9,12 +10,23 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
 using Avalonia.Threading;
+using FocusTodo.Core;
 using FocusTodo.Desktop.Views;
 
 namespace FocusTodo.Desktop;
 
 public sealed class DrawerShell : IDisposable
 {
+    public const double DesktopMinWidth = 860;
+    public const double DesktopMinHeight = 580;
+
+    public readonly record struct DrawerGeometry(
+        double Width,
+        double Height,
+        PixelPoint Position,
+        double MinWidth,
+        double MaxWidth);
+
     private static readonly TimeSpan TrayDoubleClickGuard = TimeSpan.FromMilliseconds(500);
     private readonly MainViewModel vm;
     private readonly DrawerStateMachine drawer;
@@ -29,7 +41,21 @@ public sealed class DrawerShell : IDisposable
     private readonly DispatcherTimer save = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private DrawerState previous;
     private bool applying;
+    private bool settling;
+    private bool draggingGrip;
+    private int? draggedDrawerWidth;
+    private int transitionVersion;
     private bool disposed;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint pt);
 
     public Window Edge { get; } = new()
     {
@@ -62,29 +88,93 @@ public sealed class DrawerShell : IDisposable
         Main.Content = new Grid { Children = { View, grip } };
         Main.PointerEntered += (_, _) => drawer.Enter();
         Main.PointerExited += (_, _) => drawer.Leave();
-        double width = 0;
-        PixelPoint anchor = default;
+
+        double dragStartWidth = 0;
+        PixelPoint dragAnchor = default;
+        bool useWin32Cursor = false;
+        int grabOffsetPx = 0;
+
         grip.PointerPressed += (_, e) =>
         {
-            width = Main.Width;
-            anchor = Main.PointToScreen(e.GetPosition(Main));
+            if (previous is not (DrawerState.Expanded or DrawerState.Pinned)) return;
+            draggingGrip = true;
+            if (TryGetWin32CursorX(out var cursorX))
+            {
+                useWin32Cursor = true;
+                grabOffsetPx = cursorX - Main.Position.X;
+            }
+            else
+            {
+                useWin32Cursor = false;
+                dragStartWidth = double.IsFinite(Main.Width) ? Main.Width : vm.Settings.DrawerWidth;
+                dragAnchor = Main.PointToScreen(e.GetPosition(Main));
+            }
             e.Pointer.Capture(grip);
         };
         grip.PointerMoved += (_, e) =>
         {
-            if (e.Pointer.Captured != grip) return;
-            var delta = anchor.X - Main.PointToScreen(e.GetPosition(Main)).X;
-            Dock(width + delta / Main.RenderScaling);
+            if (!draggingGrip || e.Pointer.Captured != grip) return;
+            double desiredWidth;
+            if (useWin32Cursor && TryGetWin32CursorX(out var cursorX))
+            {
+                var area = Screen.WorkingArea;
+                var scale = Screen.Scaling > 0 && double.IsFinite(Screen.Scaling) ? Screen.Scaling : 1.0;
+                desiredWidth = (area.Right - (cursorX - grabOffsetPx)) / scale;
+            }
+            else
+            {
+                var scale = Main.RenderScaling > 0 && double.IsFinite(Main.RenderScaling) ? Main.RenderScaling : 1.0;
+                var delta = dragAnchor.X - Main.PointToScreen(e.GetPosition(Main)).X;
+                desiredWidth = dragStartWidth + delta / scale;
+            }
+            ResizeDrawer(desiredWidth);
         };
-        grip.PointerReleased += (_, e) => e.Pointer.Capture(null);
-        Main.SizeChanged += (_, _) => ScheduleSave();
-        Main.PositionChanged += (_, _) => ScheduleSave();
+        grip.PointerReleased += (_, e) =>
+        {
+            draggingGrip = false;
+            if (e.Pointer.Captured == grip) e.Pointer.Capture(null);
+            if (draggedDrawerWidth != null) ScheduleSave();
+        };
+        grip.PointerCaptureLost += (_, _) => draggingGrip = false;
+
+        Main.SizeChanged += (_, _) => ScheduleDesktopGeometrySave();
+        Main.PositionChanged += (_, _) => ScheduleDesktopGeometrySave();
         Main.PropertyChanged += (_, e) =>
         {
             if (e.Property == Window.WindowStateProperty || e.Property == Window.OffScreenMarginProperty)
                 View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
         };
         save.Tick += async (_, _) => await RememberAsync();
+    }
+
+    private bool TryGetWin32CursorX(out int x)
+    {
+        if (OperatingSystem.IsWindows() &&
+            Main.TryGetPlatformHandle() is { HandleDescriptor: "HWND" } handle &&
+            handle.Handle != 0 &&
+            GetCursorPos(out var pt))
+        {
+            x = pt.X;
+            return true;
+        }
+        x = 0;
+        return false;
+    }
+
+    public static DrawerGeometry ComputeDrawerGeometry(double requestedWidth, PixelRect workingArea, double scaling)
+    {
+        var safeScale = scaling > 0 && double.IsFinite(scaling) ? scaling : 1.0;
+        var availableWidth = Math.Max(1, workingArea.Width / safeScale);
+        var availableHeight = Math.Max(1, workingArea.Height / safeScale);
+        var minWidth = Math.Min(DesktopSettings.MinDrawerWidth, availableWidth);
+        var maxWidth = Math.Max(minWidth, Math.Min(DesktopSettings.MaxDrawerWidth, availableWidth));
+        var target = double.IsFinite(requestedWidth) && requestedWidth > 0
+            ? requestedWidth
+            : DesktopSettings.DefaultDrawerWidth;
+        var width = Math.Clamp(Math.Round(target), minWidth, maxWidth);
+        var physicalWidth = (int)Math.Round(width * safeScale);
+        var position = new PixelPoint(workingArea.Right - physicalWidth, workingArea.Y);
+        return new DrawerGeometry(width, availableHeight, position, minWidth, maxWidth);
     }
 
     private void OnModelChanged(object? sender, PropertyChangedEventArgs e)
@@ -177,9 +267,24 @@ public sealed class DrawerShell : IDisposable
             drawer.ToggleVisibility();
     }
 
+    public void ResizeDrawer(double width)
+    {
+        if (disposed || previous is not (DrawerState.Expanded or DrawerState.Pinned)) return;
+        var geo = Dock(width);
+        draggedDrawerWidth = DesktopSettings.ClampDrawerWidth((int)Math.Round(geo.Width));
+        ScheduleSave();
+    }
+
+    private void ScheduleDesktopGeometrySave()
+    {
+        if (applying || settling || disposed || !Main.IsVisible) return;
+        if (previous != DrawerState.WideWindow || Main.WindowState != WindowState.Normal) return;
+        ScheduleSave();
+    }
+
     private void ScheduleSave()
     {
-        if (applying || !Main.IsVisible || disposed) return;
+        if (disposed) return;
         save.Stop();
         save.Start();
     }
@@ -190,16 +295,22 @@ public sealed class DrawerShell : IDisposable
     {
         save.Stop();
         var settings = vm.Settings with { Pinned = drawer.Pinned };
-        if (Main.WindowState == WindowState.Normal)
+        if (previous == DrawerState.WideWindow && Main.IsVisible && Main.WindowState == WindowState.Normal &&
+            double.IsFinite(Main.Width) && double.IsFinite(Main.Height) &&
+            Main.Width >= DesktopMinWidth && Main.Height >= DesktopMinHeight)
         {
-            if (previous == DrawerState.WideWindow)
-                settings = settings with
-                {
-                    WideX = Main.Position.X, WideY = Main.Position.Y,
-                    WideWidth = (int)Main.Width, WideHeight = (int)Main.Height
-                };
-            else if (previous is DrawerState.Expanded or DrawerState.Pinned)
-                settings = settings with { DrawerWidth = (int)Main.Width };
+            settings = settings with
+            {
+                WideX = Main.Position.X,
+                WideY = Main.Position.Y,
+                WideWidth = (int)Math.Round(Main.Width),
+                WideHeight = (int)Math.Round(Main.Height)
+            };
+        }
+        if (draggedDrawerWidth is int explicitDrawerWidth)
+        {
+            settings = settings with { DrawerWidth = DesktopSettings.ClampDrawerWidth(explicitDrawerWidth) };
+            draggedDrawerWidth = null;
         }
         if (!force && settings == vm.Settings) return;
         try { await vm.SaveSettingsAsync(settings); }
@@ -208,25 +319,40 @@ public sealed class DrawerShell : IDisposable
 
     private Screen Screen => Main.Screens.Primary ?? Main.Screens.All.First();
 
-    private void Dock(double width)
+    private DrawerGeometry Dock(double width)
     {
-        var area = Screen.WorkingArea;
-        var scale = Screen.Scaling;
-        Main.Width = Math.Clamp(width, 380, Math.Max(380, area.Width / scale));
-        Main.Height = area.Height / scale;
-        Main.Position = new(area.Right - (int)Math.Round(Main.Width * scale), area.Y);
+        var geo = ComputeDrawerGeometry(width, Screen.WorkingArea, Screen.Scaling);
+        ApplyDrawerGeometry(geo);
+        return geo;
+    }
+
+    private void ApplyDrawerGeometry(DrawerGeometry geo)
+    {
+        Main.MinWidth = geo.MinWidth;
+        Main.MaxWidth = geo.MaxWidth;
+        Main.MinHeight = 0;
+        Main.Width = geo.Width;
+        Main.Height = geo.Height;
+        Main.Position = geo.Position;
     }
 
     private void Apply()
     {
         if (disposed) return;
+        var version = ++transitionVersion;
         applying = true;
+        settling = true;
+        draggingGrip = false;
+        save.Stop();
         _ = RememberAsync();
         var old = previous;
         previous = drawer.State;
         var area = Screen.WorkingArea;
+        var scale = Screen.Scaling > 0 && double.IsFinite(Screen.Scaling) ? Screen.Scaling : 1.0;
+
         if (previous == DrawerState.Collapsed)
         {
+            View.RenderTransform = null;
             Main.Hide();
             if (drawer.IsDesktopMode)
             {
@@ -234,42 +360,74 @@ public sealed class DrawerShell : IDisposable
             }
             else
             {
-                Edge.Position = new(area.Right - (int)Math.Round(Edge.Width * Screen.Scaling),
-                    area.Y + (int)((area.Height - Edge.Height * Screen.Scaling) / 2));
+                Edge.Position = new(area.Right - (int)Math.Round(Edge.Width * scale),
+                    area.Y + (int)((area.Height - Edge.Height * scale) / 2));
                 Edge.Show();
             }
+        }
+        else if (previous == DrawerState.WideWindow)
+        {
+            Edge.Hide();
+            View.RenderTransform = null;
+            Main.MaxWidth = double.PositiveInfinity;
+            Main.WindowState = WindowState.Normal;
+            Main.ExtendClientAreaToDecorationsHint = true;
+            Main.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.NoChrome;
+            Main.ExtendClientAreaTitleBarHeightHint = -1;
+            Main.SystemDecorations = SystemDecorations.Full;
+            Main.CanResize = true;
+            Main.Topmost = false;
+            Main.ShowInTaskbar = true;
+            Main.MinWidth = DesktopMinWidth;
+            Main.MinHeight = DesktopMinHeight;
+            grip.IsVisible = false;
+
+            var settings = vm.Settings;
+            Main.Width = Math.Max(DesktopMinWidth, settings.WideWidth);
+            Main.Height = Math.Max(DesktopMinHeight, settings.WideHeight);
+            var saved = settings.WideX is int x && settings.WideY is int y ? new PixelPoint(x, y) : (PixelPoint?)null;
+            Main.Position = saved is { } p && Main.Screens.ScreenFromPoint(p) != null ? p :
+                new(area.X + Math.Max(0, (area.Width - (int)Math.Round(Main.Width * scale)) / 2),
+                    area.Y + Math.Max(0, (area.Height - (int)Math.Round(Main.Height * scale)) / 2));
+            View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
+            Main.Show();
         }
         else
         {
             Edge.Hide();
-            var desktop = previous == DrawerState.WideWindow;
+            // Relax desktop constraints before changing WindowState / decorations so WM_GETMINMAXINFO never clamps to 860.
+            Main.MinWidth = 0;
+            Main.MinHeight = 0;
+            Main.MaxWidth = double.PositiveInfinity;
             Main.WindowState = WindowState.Normal;
-            Main.ExtendClientAreaToDecorationsHint = desktop;
-            Main.ExtendClientAreaChromeHints = desktop ? ExtendClientAreaChromeHints.NoChrome : ExtendClientAreaChromeHints.Default;
-            Main.ExtendClientAreaTitleBarHeightHint = desktop ? -1 : 0;
-            Main.SystemDecorations = desktop ? SystemDecorations.Full : SystemDecorations.None;
-            Main.CanResize = desktop;
-            Main.Topmost = !desktop;
-            Main.ShowInTaskbar = desktop;
-            Main.MinWidth = desktop ? 860 : 380;
-            Main.MinHeight = desktop ? 580 : 0;
-            grip.IsVisible = !desktop;
-            var settings = vm.Settings;
-            if (desktop)
-            {
-                Main.Width = settings.WideWidth;
-                Main.Height = settings.WideHeight;
-                var saved = settings.WideX is int x && settings.WideY is int y ? new PixelPoint(x, y) : (PixelPoint?)null;
-                Main.Position = saved is { } p && Main.Screens.ScreenFromPoint(p) != null ? p :
-                    new(area.X + Math.Max(0, (area.Width - (int)(Main.Width * Screen.Scaling)) / 2),
-                        area.Y + Math.Max(0, (area.Height - (int)(Main.Height * Screen.Scaling)) / 2));
-            }
-            else Dock(settings.DrawerWidth);
+            Main.ExtendClientAreaToDecorationsHint = false;
+            Main.ExtendClientAreaChromeHints = ExtendClientAreaChromeHints.Default;
+            Main.ExtendClientAreaTitleBarHeightHint = 0;
+            Main.SystemDecorations = SystemDecorations.None;
+            Main.CanResize = false;
+            Main.Topmost = true;
+            Main.ShowInTaskbar = false;
+            grip.IsVisible = true;
+
+            var geo = Dock(vm.Settings.DrawerWidth);
             View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
             Main.Show();
-            if (old == DrawerState.Collapsed && !desktop) SlideIn();
+            // Re-assert position after Show() in case Win32 SetWindowPlacement restored a stale NormalPosition.
+            Main.Position = geo.Position;
+            if (old == DrawerState.Collapsed) SlideIn();
         }
+
         applying = false;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (disposed || transitionVersion != version) return;
+            if (previous is DrawerState.Expanded or DrawerState.Pinned && !draggingGrip)
+            {
+                var settled = ComputeDrawerGeometry(vm.Settings.DrawerWidth, Screen.WorkingArea, Screen.Scaling);
+                ApplyDrawerGeometry(settled);
+            }
+            settling = false;
+        }, DispatcherPriority.Loaded);
     }
 
     private void SlideIn()
@@ -293,6 +451,8 @@ public sealed class DrawerShell : IDisposable
     {
         if (disposed) return;
         disposed = true;
+        transitionVersion++;
+        draggingGrip = false;
         vm.PropertyChanged -= OnModelChanged;
         drawer.Changed -= Apply;
         View.Detach();

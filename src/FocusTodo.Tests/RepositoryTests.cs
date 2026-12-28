@@ -353,6 +353,31 @@ public class RepositoryTests : IDisposable
         Assert.Equal(680, loaded.WideHeight);
     }
 
+    [Theory]
+    [InlineData(1140, 560)]
+    [InlineData(860, 560)]
+    [InlineData(200, 360)]
+    [InlineData(0, 420)]
+    [InlineData(-40, 420)]
+    [InlineData(360, 360)]
+    [InlineData(420, 420)]
+    [InlineData(560, 560)]
+    public async Task PollutedOrOutOfRangeDrawerWidthIsClampedSafelyOnRead(int rawWidth, int expectedWidth)
+    {
+        var store = new DesktopSettingsStore(paths);
+        await File.WriteAllTextAsync(paths.SettingsFile, $$"""
+            {
+              "settingsVersion": 2,
+              "defaultWindowMode": "desktop",
+              "theme": "dark",
+              "drawerWidth": {{rawWidth}}
+            }
+            """);
+
+        var loaded = await store.ReadAsync();
+        Assert.Equal(expectedWidth, loaded.DrawerWidth);
+    }
+
     [Fact]
     public async Task FirstSaveAndLaterEditsKeepExtensionDataAndHistoricalCounters()
     {

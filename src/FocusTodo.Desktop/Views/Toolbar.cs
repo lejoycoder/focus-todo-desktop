@@ -658,16 +658,16 @@ public partial class MainView
 
         string[] rangeLabels = ["不限", "今天", "昨天", "近 7 天", "自定义"];
         var completed = Choice(rangeLabels, (int)q.Completed);
-        var fromBox = new TextBox { Watermark = "起 YYYY-MM-DD", Text = q.From?.ToString("yyyy-MM-dd") };
-        var toBox = new TextBox { Watermark = "止 YYYY-MM-DD", Text = q.To?.ToString("yyyy-MM-dd") };
+        var fromField = CreateDatePicker("FilterFrom", q.From, "起 YYYY-MM-DD");
+        var toField = CreateDatePicker("FilterTo", q.To, "止 YYYY-MM-DD");
         var customDates = new Grid { ColumnDefinitions = new("*,Auto,*"), IsVisible = q.Completed == DoneRange.Custom };
-        customDates.Children.Add(fromBox);
+        customDates.Children.Add(fromField.Control);
         var toSep = Label("至", "InkMuted", 12);
         toSep.Margin = new Thickness(8, 0);
         Grid.SetColumn(toSep, 1);
         customDates.Children.Add(toSep);
-        Grid.SetColumn(toBox, 2);
-        customDates.Children.Add(toBox);
+        Grid.SetColumn(toField.Control, 2);
+        customDates.Children.Add(toField.Control);
 
         var includeArchived = new CheckBox
         {
@@ -712,8 +712,8 @@ public partial class MainView
         ShowDialog("筛选待办", LucideIconKind.ListFilter, form, "应用", async () =>
         {
             var range = (DoneRange)completed.SelectedIndex;
-            DateOnly? from = range == DoneRange.Custom ? ParseDate(fromBox.Text) : null;
-            DateOnly? to = range == DoneRange.Custom ? ParseDate(toBox.Text) : null;
+            DateOnly? from = range == DoneRange.Custom ? fromField.ResolveDate() : null;
+            DateOnly? to = range == DoneRange.Custom ? toField.ResolveDate() : null;
             if (includeArchived.IsChecked == true != vm.Settings.IncludeArchived)
                 await vm.SaveSettingsAsync(vm.Settings with { IncludeArchived = includeArchived.IsChecked == true });
             var selectedBot = bots.SelectedIndex >= 2 ? names[bots.SelectedIndex - 2] : null;
@@ -761,16 +761,19 @@ public partial class MainView
                 range == vm.Query.Completed ? "ghost selected" : "ghost"));
         Banner.Children.Add(row);
         if (vm.Query.Completed != DoneRange.Custom) return;
-        var from = new TextBox { Width = 124, Watermark = "起 YYYY-MM-DD", Text = vm.Query.From?.ToString("yyyy-MM-dd") };
-        var to = new TextBox { Width = 124, Watermark = "止 YYYY-MM-DD", Text = vm.Query.To?.ToString("yyyy-MM-dd") };
-        var dates = Row(6);
-        dates.Children.Add(from);
-        dates.Children.Add(to);
-        dates.Children.Add(ActionButton("应用", () => _ = Run(() =>
+        var from = CreateDatePicker("BannerFrom", vm.Query.From, "起 YYYY-MM-DD");
+        var to = CreateDatePicker("BannerTo", vm.Query.To, "止 YYYY-MM-DD");
+        var dates = new Grid { ColumnDefinitions = new("*,6,*,6,Auto") };
+        dates.Children.Add(from.Control);
+        Grid.SetColumn(to.Control, 2);
+        dates.Children.Add(to.Control);
+        var applyBtn = ActionButton("应用", () => _ = Run(() =>
         {
-            vm.Query = vm.Query with { From = ParseDate(from.Text), To = ParseDate(to.Text) };
+            vm.Query = vm.Query with { From = from.ResolveDate(), To = to.ResolveDate() };
             return Task.CompletedTask;
-        }), "toolbar"));
+        }), "toolbar");
+        Grid.SetColumn(applyBtn, 4);
+        dates.Children.Add(applyBtn);
         Banner.Children.Add(dates);
     }
 }

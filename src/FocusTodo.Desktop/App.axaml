@@ -72,6 +72,37 @@
           <SolidColorBrush x:Key="MenuFlyoutBackground" Color="#1B1F28"/>
           <SolidColorBrush x:Key="FlyoutBackground" Color="#1B1F28"/>
           <SolidColorBrush x:Key="ToolTipBackground" Color="#1B1F28"/>
+
+          <!-- Semi.Avalonia CalendarDatePicker & Calendar (Dark) -->
+          <SolidColorBrush x:Key="CalendarDatePickerBackground" Color="#14171E"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderBrush" Color="#1EFFFFFF"/>
+          <SolidColorBrush x:Key="CalendarDatePickerPointeroverBackground" Color="#181B22"/>
+          <SolidColorBrush x:Key="CalendarDatePickerPointeroverBorderBrush" Color="#2EFFFFFF"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedDefaultBackground" Color="#14171E"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedDefaultBorderBrush" Color="#1EFFFFFF"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedPointeroverBackground" Color="#181B22"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedPointeroverBorderBrush" Color="#2EFFFFFF"/>
+          <SolidColorBrush x:Key="CalendarDatePickerFocusBorderBrush" Color="#4E8CFF"/>
+          <SolidColorBrush x:Key="CalendarDatePickerForeground" Color="#ECEFF4"/>
+          <SolidColorBrush x:Key="CalendarDatePickerIconForeground" Color="#9BA3B4"/>
+          <SolidColorBrush x:Key="CalendarDatePickerIconPointeroverForeground" Color="#ECEFF4"/>
+          <SolidColorBrush x:Key="CalendarBackground" Color="#1B1F28"/>
+          <SolidColorBrush x:Key="CalendarBorderBrush" Color="#26FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarForeground" Color="#ECEFF4"/>
+          <SolidColorBrush x:Key="CalendarItemIconForeground" Color="#9BA3B4"/>
+          <SolidColorBrush x:Key="CalendarItemWeekDayNameForeground" Color="#666E80"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonForeground" Color="#ECEFF4"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonInactiveForeground" Color="#666E80"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonPointeroverBackground" Color="#12FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonPressedBackground" Color="#1EFFFFFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonSelectedBackground" Color="#4E8CFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonSelectedForeground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonTodayBackground" Color="#244E8CFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonTodayForeground" Color="#4E8CFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonForeground" Color="#ECEFF4"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonPointeroverBackground" Color="#12FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonSelectedBackground" Color="#4E8CFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonSelectedForeground" Color="#FFFFFF"/>
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Light">
@@ -138,6 +169,37 @@
           <SolidColorBrush x:Key="MenuFlyoutBackground" Color="#FFFFFF"/>
           <SolidColorBrush x:Key="FlyoutBackground" Color="#FFFFFF"/>
           <SolidColorBrush x:Key="ToolTipBackground" Color="#FFFFFF"/>
+
+          <!-- Semi.Avalonia CalendarDatePicker & Calendar (Light) -->
+          <SolidColorBrush x:Key="CalendarDatePickerBackground" Color="#F6F7F9"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderBrush" Color="#1C0F172A"/>
+          <SolidColorBrush x:Key="CalendarDatePickerPointeroverBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarDatePickerPointeroverBorderBrush" Color="#300F172A"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedDefaultBackground" Color="#F6F7F9"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedDefaultBorderBrush" Color="#1C0F172A"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedPointeroverBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarDatePickerBorderedPointeroverBorderBrush" Color="#300F172A"/>
+          <SolidColorBrush x:Key="CalendarDatePickerFocusBorderBrush" Color="#2563EB"/>
+          <SolidColorBrush x:Key="CalendarDatePickerForeground" Color="#14171F"/>
+          <SolidColorBrush x:Key="CalendarDatePickerIconForeground" Color="#525C70"/>
+          <SolidColorBrush x:Key="CalendarDatePickerIconPointeroverForeground" Color="#14171F"/>
+          <SolidColorBrush x:Key="CalendarBackground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarBorderBrush" Color="#2B0F172A"/>
+          <SolidColorBrush x:Key="CalendarForeground" Color="#14171F"/>
+          <SolidColorBrush x:Key="CalendarItemIconForeground" Color="#525C70"/>
+          <SolidColorBrush x:Key="CalendarItemWeekDayNameForeground" Color="#8C95A6"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonForeground" Color="#14171F"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonInactiveForeground" Color="#8C95A6"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonPointeroverBackground" Color="#0F0F172A"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonPressedBackground" Color="#1A0F172A"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonSelectedBackground" Color="#2563EB"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonSelectedForeground" Color="#FFFFFF"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonTodayBackground" Color="#1A2563EB"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarDayButtonTodayForeground" Color="#2563EB"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonForeground" Color="#14171F"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonPointeroverBackground" Color="#0F0F172A"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonSelectedBackground" Color="#2563EB"/>
+          <SolidColorBrush x:Key="CalendarItemCalendarButtonSelectedForeground" Color="#FFFFFF"/>
         </ResourceDictionary>
       </ResourceDictionary.ThemeDictionaries>
     </ResourceDictionary>
@@ -355,6 +417,51 @@
     <Style Selector="Button.range-pill.active:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource BgControl}"/>
       <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+    </Style>
+
+    <!-- Compact Quick Due-Date Preset Pill -->
+    <Style Selector="Button.date-preset">
+      <Setter Property="Height" Value="32"/>
+      <Setter Property="MinHeight" Value="28"/>
+      <Setter Property="Padding" Value="10,0"/>
+      <Setter Property="CornerRadius" Value="6"/>
+      <Setter Property="Background" Value="{DynamicResource BgControl}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="Normal"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.date-preset:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderHover}"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+    </Style>
+    <Style Selector="Button.date-preset.active">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentInk}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+    </Style>
+    <Style Selector="Button.date-preset.active:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentInk}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+    <Style Selector="Button.date-preset.clear">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="Transparent"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkMuted}"/>
+      <Setter Property="Padding" Value="8,0"/>
+    </Style>
+    <Style Selector="Button.date-preset.clear:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+    </Style>
+    <Style Selector="Button.date-preset:disabled">
+      <Setter Property="Opacity" Value="0.42"/>
     </Style>
 
     <!-- Drawer Horizontal Filter Pill -->
