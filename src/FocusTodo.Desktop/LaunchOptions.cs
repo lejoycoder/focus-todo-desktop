@@ -10,12 +10,13 @@ public record LaunchOptions(
     bool Hotkey,
     string? CaptureDir,
     bool DisableOrca = false,
-    bool CaptureShowcase = false)
+    bool CaptureShowcase = false,
+    bool CaptureSliceKeyframes = false)
 {
     public static LaunchOptions Parse(string[] args)
     {
         string? directory = null, theme = null, capture = null, mode = null;
-        bool tray = true, hotkey = true, offline = false, showcase = false;
+        bool tray = true, hotkey = true, offline = false, showcase = false, sliceKeyframes = false;
         for (int i = 0; i < args.Length; i++)
         {
             string Value() => ++i < args.Length && !args[i].StartsWith("--") && !string.IsNullOrWhiteSpace(args[i])
@@ -29,14 +30,15 @@ public record LaunchOptions(
                 case "--theme": theme = Value(); break;
                 case "--capture-dir": capture = Value(); break;
                 case "--capture-showcase": showcase = true; break;
+                case "--capture-slice-keyframes": sliceKeyframes = true; break;
                 case "--window-mode": mode = Value(); break;
                 default: throw new ArgumentException($"未知参数 {args[i]}");
             }
         }
         if (theme is not (null or "dark" or "light") || mode is not (null or "desktop" or "wide" or "drawer" or "expanded"))
             throw new ArgumentException("无效的主题或窗口模式");
-        if (showcase && capture == null)
-            throw new ArgumentException("--capture-showcase 需要配合 --capture-dir 使用");
+        if ((showcase || sliceKeyframes) && capture == null)
+            throw new ArgumentException("--capture-showcase / --capture-slice-keyframes 需要配合 --capture-dir 使用");
         if (capture != null)
         {
             var home = StorePaths.Resolve(environment: "").Directory;
@@ -44,6 +46,6 @@ public record LaunchOptions(
                 throw new ArgumentException("离屏截图需要独立的 --data-dir");
             tray = hotkey = false;
         }
-        return new(StorePaths.Resolve(directory), mode, theme, tray, hotkey, capture, offline || capture != null, showcase);
+        return new(StorePaths.Resolve(directory), mode, theme, tray, hotkey, capture, offline || capture != null, showcase, sliceKeyframes);
     }
 }

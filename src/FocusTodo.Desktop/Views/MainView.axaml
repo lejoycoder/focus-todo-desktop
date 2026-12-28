@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:FocusTodo.Desktop"
+             xmlns:views="using:FocusTodo.Desktop.Views"
              xmlns:lucide="clr-namespace:Lucide.Avalonia;assembly=Lucide.Avalonia"
              x:Class="FocusTodo.Desktop.Views.MainView"
              x:DataType="vm:MainViewModel"
@@ -287,6 +288,17 @@
                        TextTrimming="CharacterEllipsis"/>
             <TextBlock x:Name="ViewCountText" Text="0 项" FontSize="12"
                        Foreground="{DynamicResource InkMuted}" VerticalAlignment="Bottom" Margin="0,0,0,2"/>
+            <Border x:Name="ComboBadge" IsVisible="False" IsHitTestVisible="False"
+                    CornerRadius="999" Padding="8,2" VerticalAlignment="Center" Margin="4,0,0,1"
+                    Background="{DynamicResource AccentSoftBg}"
+                    BorderBrush="{DynamicResource AccentBorder}" BorderThickness="1">
+              <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                <lucide:LucideIcon Kind="Zap" Size="11" StrokeWidth="2.2"
+                                   Foreground="{DynamicResource AccentInk}"/>
+                <TextBlock x:Name="ComboBadgeText" Text="连斩 ×2" FontSize="11" FontWeight="SemiBold"
+                           Foreground="{DynamicResource AccentInk}" VerticalAlignment="Center"/>
+              </StackPanel>
+            </Border>
           </StackPanel>
           <Button Grid.Column="1" x:Name="ClearBotFocusButton" Classes="ghost" IsVisible="False"
                   Content="显示全部 Bot" VerticalAlignment="Center"/>
@@ -325,10 +337,25 @@
           </Grid>
         </Border>
 
-        <!-- Row 4: Scrollable Borderless Hairline Ledger & Completed Section -->
-        <ScrollViewer Grid.Row="4" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-          <StackPanel x:Name="Cards" MaxWidth="760" HorizontalAlignment="Stretch" Margin="28,2,28,24" Spacing="0"/>
-        </ScrollViewer>
+        <!-- Row 4: Scrollable Borderless Hairline Ledger & Completed Section + Slice FX Overlay -->
+        <Grid Grid.Row="4" x:Name="ListHostGrid" ClipToBounds="True" Background="Transparent">
+          <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel x:Name="Cards" MaxWidth="760" HorizontalAlignment="Stretch" Margin="28,2,28,24" Spacing="0"/>
+          </ScrollViewer>
+          <views:SliceOverlayControl x:Name="SliceOverlay" IsHitTestVisible="False"/>
+          <Border x:Name="DrawerComboBadge" IsVisible="False" IsHitTestVisible="False"
+                  HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,6,14,0"
+                  CornerRadius="999" Padding="8,2.5"
+                  Background="{DynamicResource BgModal}"
+                  BorderBrush="{DynamicResource AccentBorder}" BorderThickness="1">
+            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+              <lucide:LucideIcon Kind="Zap" Size="11" StrokeWidth="2.2"
+                                 Foreground="{DynamicResource AccentInk}"/>
+              <TextBlock x:Name="DrawerComboBadgeText" Text="连斩 ×2" FontSize="11" FontWeight="SemiBold"
+                         Foreground="{DynamicResource AccentInk}" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Border>
+        </Grid>
       </Grid>
     </Grid>
 

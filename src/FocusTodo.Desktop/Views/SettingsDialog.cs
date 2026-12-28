@@ -98,7 +98,13 @@ public partial class MainView
         try { login.IsChecked = Startup?.Enabled ?? settings.StartAtLogin; }
         catch (Exception ex) { Report(ex); login.IsEnabled = false; }
 
-        // Section 2: 提醒与归档
+        // Section 2: 完成动效与音效
+        var sliceAnimation = Switch("CompleteSliceAnimation", settings.CompleteSliceAnimationEnabled);
+        ToolTip.SetTip(sliceAnimation, "勾选或按住鼠标右键横划待办时播放居合斜切动画（自动遵循系统减少动画偏好）");
+        var sliceSound = Switch("CompleteSliceSound", settings.CompleteSliceSoundEnabled);
+        ToolTip.SetTip(sliceSound, "完成待办时播放内置轻脆切割音效，可与视觉动画独立开关");
+
+        // Section 3: 提醒与归档
         var reminders = Switch("Reminders", settings.DueReminders);
         var autoTick = Switch("AutoTick", settings.AutoTickOnItemDone);
         var days = new NumericUpDown
@@ -113,7 +119,7 @@ public partial class MainView
         };
         ToolTip.SetTip(days, "0 天表示关闭自动归档，最多 3650 天");
 
-        // Section 3: 全局热键
+        // Section 4: 全局热键
         var hotkeysToggle = Switch("GlobalHotkeys", settings.GlobalHotkeysEnabled);
         var toggleKeyRow = Row(8);
         if (Hotkeys != null) toggleKeyRow.Children.Add(Label(Hotkeys.ToggleStatus, Hotkeys.ToggleRegistered ? "GreenInk" : "InkMuted", 11.5));
@@ -134,6 +140,10 @@ public partial class MainView
                 SettingRow("默认主题", theme),
                 SettingRow("抽屉收起延迟（毫秒）", collapseDelay),
                 SettingRow("Windows 开机自启", login),
+                DividerLine(),
+                SectionHeader("完成动效与音效"),
+                SettingRow("完成待办斜切动画", sliceAnimation),
+                SettingRow("完成待办切割音效", sliceSound),
                 DividerLine(),
                 SectionHeader("提醒与归档"),
                 SettingRow("到期和 Needs you 提醒", reminders),
@@ -166,6 +176,8 @@ public partial class MainView
                     Theme = theme.SelectedIndex == 0 ? "dark" : "light",
                     DrawerCollapseDelayMs = (int)delay,
                     StartAtLogin = enabled,
+                    CompleteSliceAnimationEnabled = sliceAnimation.IsChecked == true,
+                    CompleteSliceSoundEnabled = sliceSound.IsChecked == true,
                     DueReminders = reminders.IsChecked == true,
                     AutoTickOnItemDone = autoTick.IsChecked == true,
                     ArchiveAfterDays = (int)d,

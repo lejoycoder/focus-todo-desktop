@@ -36,6 +36,8 @@ public sealed record DesktopSettings : Extensible
     public bool AutoTickOnItemDone { get; init; }
     public int ArchiveAfterDays { get; init => field = Math.Clamp(value, 0, 3650); } = 14;
     public bool DueReminders { get; init; } = true;
+    public bool CompleteSliceAnimationEnabled { get; init; } = true;
+    public bool CompleteSliceSoundEnabled { get; init; } = true;
 }
 
 public sealed class DesktopSettingsStore(StorePaths paths)

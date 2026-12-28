@@ -442,4 +442,46 @@ public class RepositoryTests : IDisposable
         Assert.True(doc.RootElement.GetProperty("pinned").GetBoolean());
         Assert.Equal(7, doc.RootElement.GetProperty("futureOption").GetProperty("level").GetInt32());
     }
+
+    [Fact]
+    public async Task CompleteSliceSettingsDefaultToTruePersistCleanlyAndNeverPolluteStore()
+    {
+        var store = new DesktopSettingsStore(paths);
+        var fresh = await store.ReadAsync();
+        Assert.True(fresh.CompleteSliceAnimationEnabled);
+        Assert.True(fresh.CompleteSliceSoundEnabled);
+
+        // Legacy v2 config missing the new slice fields falls back smoothly to true and preserves unknown fields.
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {
+              "settingsVersion": 2,
+              "defaultWindowMode": "desktop",
+              "theme": "dark",
+              "unknownFutureToggle": "keep-me"
+            }
+            """);
+        var legacy = await store.ReadAsync();
+        Assert.True(legacy.CompleteSliceAnimationEnabled);
+        Assert.True(legacy.CompleteSliceSoundEnabled);
+        Assert.Equal("keep-me", legacy.Extra!["unknownFutureToggle"].GetString());
+
+        // Independent toggle persistence into desktop-settings.json only (never creates/touches store.json).
+        var updated = legacy with
+        {
+            CompleteSliceAnimationEnabled = false,
+            CompleteSliceSoundEnabled = true
+        };
+        await store.SaveAsync(updated);
+        var reloaded = await store.ReadAsync();
+        Assert.False(reloaded.CompleteSliceAnimationEnabled);
+        Assert.True(reloaded.CompleteSliceSoundEnabled);
+        Assert.Equal("keep-me", reloaded.Extra!["unknownFutureToggle"].GetString());
+        Assert.False(File.Exists(paths.StoreFile));
+
+        var bothOff = reloaded with { CompleteSliceSoundEnabled = false };
+        await store.SaveAsync(bothOff);
+        var reloadedOff = await store.ReadAsync();
+        Assert.False(reloadedOff.CompleteSliceAnimationEnabled);
+        Assert.False(reloadedOff.CompleteSliceSoundEnabled);
+    }
 }

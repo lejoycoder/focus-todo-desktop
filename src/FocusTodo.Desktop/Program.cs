@@ -21,7 +21,8 @@ public static class Program
             if (options.CaptureDir is { } output)
             {
                 Headless().SetupWithoutStarting();
-                if (options.CaptureShowcase) Capture.RenderShowcase(vm, output);
+                if (options.CaptureSliceKeyframes) Capture.RenderSliceKeyframes(vm, output);
+                else if (options.CaptureShowcase) Capture.RenderShowcase(vm, output);
                 else Capture.Render(vm, output, dialogs: true);
                 return 0;
             }

@@ -794,6 +794,10 @@
     <Style Selector="Border.todorow:pointerover">
       <Setter Property="Background" Value="{DynamicResource BgRowHover}"/>
     </Style>
+    <Style Selector="Border.todorow.slice-capture, Border.todorow.slice-capture:pointerover">
+      <Setter Property="Background" Value="{DynamicResource BgCanvas}"/>
+      <Setter Property="CornerRadius" Value="0"/>
+    </Style>
     <Style Selector="StackPanel.row-actions">
       <Setter Property="Opacity" Value="0.34"/>
     </Style>

@@ -215,7 +215,6 @@ public partial class MainView
             else if (item.Priority == "high") doneCheck.Classes.Add("pri-high");
         }
         ToolTip.SetTip(doneCheck, item.Done ? "重开待办" : "完成待办");
-        doneCheck.Click += async (_, _) => await Run(() => vm.ToggleDoneAsync(item));
 
         // Progressive-disclosure actions: Send + More
         var actions = Row(2);
@@ -494,6 +493,7 @@ public partial class MainView
             Child = inner,
             Tag = item
         };
+        doneCheck.Click += async (_, _) => await OnTodoCheckboxClickedAsync(row, item);
         EnableCardInteractions(row, item);
         return row;
     }
