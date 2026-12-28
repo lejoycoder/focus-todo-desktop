@@ -3,7 +3,6 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FocusTodo.Desktop.Platform;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -158,7 +157,7 @@ public partial class MainView
 
         ShowDialog(
             "应用设置",
-            LucideIconKind.Settings,
+            AppIconKind.Settings,
             form,
             "保存",
             async () =>

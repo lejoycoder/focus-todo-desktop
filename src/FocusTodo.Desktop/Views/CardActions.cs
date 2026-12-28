@@ -6,7 +6,6 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using FocusTodo.Core;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -19,19 +18,19 @@ public partial class MainView
 
     private IEnumerable<object> CardOptions(Todo item)
     {
-        yield return MenuOption("编辑", () => Edit(item), LucideIconKind.Pencil);
+        yield return MenuOption("编辑", () => Edit(item), AppIconKind.Pencil);
         yield return MenuOption(item.BotItem == null ? "绑定 Item" : "换绑 Item",
-            () => _ = Run(() => PickAsync(item, false)), LucideIconKind.LinkHorizontal);
+            () => _ = Run(() => PickAsync(item, false)), AppIconKind.LinkHorizontal);
         if (item.BotItem != null)
-            yield return MenuOption("解绑 Item", () => _ = Run(() => BindAsync(item, false, null)), LucideIconKind.LinkOff);
+            yield return MenuOption("解绑 Item", () => _ = Run(() => BindAsync(item, false, null)), AppIconKind.LinkOff);
         yield return MenuOption(item.BotChat == null ? "绑定对话" : "换绑对话",
-            () => _ = Run(() => PickAsync(item, true)), LucideIconKind.MessageSquare);
+            () => _ = Run(() => PickAsync(item, true)), AppIconKind.MessageSquare);
         if (item.BotChat != null)
-            yield return MenuOption("解绑对话", () => _ = Run(() => BindAsync(item, true, null)), LucideIconKind.LinkOff);
+            yield return MenuOption("解绑对话", () => _ = Run(() => BindAsync(item, true, null)), AppIconKind.LinkOff);
 
         yield return new Separator();
 
-        var priorityMenu = new MenuItem { Header = "优先级", Icon = Icons.Create(LucideIconKind.Flag, 14) };
+        var priorityMenu = new MenuItem { Header = "优先级", Icon = Icons.Create(AppIconKind.Flag, 14) };
         var currentPriority = item.Priority ?? "none";
         foreach (var opt in PriorityChoiceOptions)
         {
@@ -45,7 +44,7 @@ public partial class MainView
         }
         yield return priorityMenu;
 
-        var move = new MenuItem { Header = "移至分类", Icon = Icons.Create(LucideIconKind.Folder, 14) };
+        var move = new MenuItem { Header = "移至分类", Icon = Icons.Create(AppIconKind.Folder, 14) };
         foreach (var list in vm.Store.Lists)
         {
             var choice = MenuOption(list.Title, () => _ = Run(() => vm.MoveAsync(item, list.Id)));
@@ -57,8 +56,8 @@ public partial class MainView
         }
         yield return move;
 
-        var colors = new MenuItem { Header = "卡色", Icon = Icons.Create(LucideIconKind.Palette, 14) };
-        colors.Items.Add(MenuOption("清除颜色", () => _ = Run(() => vm.UpdateAsync(item, item with { Color = null })), LucideIconKind.X));
+        var colors = new MenuItem { Header = "卡色", Icon = Icons.Create(AppIconKind.Palette, 14) };
+        colors.Items.Add(MenuOption("清除颜色", () => _ = Run(() => vm.UpdateAsync(item, item with { Color = null })), AppIconKind.X));
         foreach (var (color, hex) in ColorsByName)
         {
             var choice = MenuOption(color, () => _ = Run(() => vm.UpdateAsync(item, item with { Color = color })));
@@ -68,15 +67,15 @@ public partial class MainView
         yield return colors;
 
         if (item.ArchivedAt == null)
-            yield return MenuOption("归档", () => _ = Run(() => vm.ArchiveAsync([item])), LucideIconKind.Archive);
+            yield return MenuOption("归档", () => _ = Run(() => vm.ArchiveAsync([item])), AppIconKind.Archive);
         else
-            yield return MenuOption("移出归档", () => _ = Run(() => vm.UnarchiveAsync(item)), LucideIconKind.ArchiveArrowUp);
+            yield return MenuOption("移出归档", () => _ = Run(() => vm.UnarchiveAsync(item)), AppIconKind.ArchiveArrowUp);
 
         yield return new Separator();
 
         var del = MenuOption("删除",
             () => Confirm("删除待办", $"确认删除「{CleanTitle(item.Text.Split('\n')[0])}」？", () => vm.DeleteAsync([item])),
-            LucideIconKind.Trash);
+            AppIconKind.Trash);
         del.Classes.Add("danger");
         yield return del;
     }

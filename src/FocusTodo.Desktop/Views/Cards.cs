@@ -4,10 +4,10 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Shapes;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using FocusTodo.Core;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -25,6 +25,7 @@ public partial class MainView
         ["PurpleInk", "GreenInk", "AmberInk", "BlueInk", "RedInk", "AccentInk"];
 
     private static readonly Regex OptionLinePattern = new(@"^([A-Z]\s+|[-*•]\s+|\d+[.)、]\s+)(.+)$");
+    private static readonly object LazyItemTooltipPlaceholder = new();
 
     private string CategoryColorKey(string listId)
     {
@@ -63,7 +64,33 @@ public partial class MainView
     }
 
     private static bool IsTextBlockTruncated(TextBlock tb) =>
-        tb.TextLayout.TextLines.Any(line => line.HasCollapsed);
+        tb.Bounds.Width > 0 && tb.TextLayout.TextLines.Any(line => line.HasCollapsed);
+
+    private static void WatchTextOverflow(
+        IReadOnlyList<TextBlock> blocks,
+        Button expand,
+        Control footerRow,
+        bool keepFooterVisible)
+    {
+        void UpdateOverflow()
+        {
+            bool clipped = false;
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                if (IsTextBlockTruncated(blocks[i]))
+                {
+                    clipped = true;
+                    break;
+                }
+            }
+            if (expand.IsVisible != clipped) expand.IsVisible = clipped;
+            bool showFooter = clipped || keepFooterVisible;
+            if (footerRow.IsVisible != showFooter) footerRow.IsVisible = showFooter;
+        }
+
+        for (int i = 0; i < blocks.Count; i++)
+            blocks[i].SizeChanged += (_, _) => UpdateOverflow();
+    }
 
     private StackPanel BuildBodyLines(
         Todo item,
@@ -161,7 +188,7 @@ public partial class MainView
     {
         var triggerContent = Row(4);
         triggerContent.Children.Add(Icons.Create(
-            expanded ? LucideIconKind.ChevronDown : LucideIconKind.ChevronRight,
+            expanded ? AppIconKind.ChevronDown : AppIconKind.ChevronRight,
             12, Paint("InkMuted")));
         var triggerText = expanded
             ? "收起"
@@ -229,13 +256,13 @@ public partial class MainView
             : item.BotChat?.Server is { } remoteServer
                 ? $"发送到 Orca（远程 {remoteServer} 仅支持新建）"
                 : "发送到 Orca";
-        var send = IconActionButton(LucideIconKind.Send, () => Send(item), 13.5, tip: sendTip);
+        var send = IconActionButton(AppIconKind.Send, () => Send(item), 13.5, tip: sendTip);
         send.Name = "Send";
         send.Width = 26;
         send.Height = 26;
         actions.Children.Add(send);
 
-        var more = IconActionButton(LucideIconKind.Ellipsis, () => { }, 14.5, tip: "更多操作");
+        var more = IconActionButton(AppIconKind.Ellipsis, () => { }, 14.5, tip: "更多操作");
         more.Name = "More";
         more.Width = 26;
         more.Height = 26;
@@ -257,21 +284,7 @@ public partial class MainView
             var footerRow = BuildExpandFooter(item, expand, expanded, truncated, totalSteps, doneSteps, hiddenSub);
             footerRow.Margin = new Thickness(indent, 0, 0, 0);
             if (!expanded && !truncated && proseBlocks.Count > 0)
-            {
-                void CheckOverflow()
-                {
-                    if (proseBlocks.Any(IsTextBlockTruncated))
-                    {
-                        expand.IsVisible = true;
-                        footerRow.IsVisible = true;
-                    }
-                }
-                foreach (var tb in proseBlocks)
-                {
-                    tb.SizeChanged += (_, _) => CheckOverflow();
-                    tb.LayoutUpdated += (_, _) => CheckOverflow();
-                }
-            }
+                WatchTextOverflow(proseBlocks, expand, footerRow, keepFooterVisible: totalSteps > 0);
             topContent = preview;
             standaloneFooter = footerRow;
         }
@@ -288,16 +301,7 @@ public partial class MainView
             var footerRow = BuildExpandFooter(item, expand, expanded, initiallyExpandable: false, 0, 0, 0);
             footerRow.Margin = new Thickness(indent, 0, 0, 0);
             if (!expanded)
-            {
-                void CheckTitleOverflow()
-                {
-                    bool clipped = IsTextBlockTruncated(titleBlock);
-                    expand.IsVisible = clipped;
-                    footerRow.IsVisible = clipped;
-                }
-                titleBlock.SizeChanged += (_, _) => CheckTitleOverflow();
-                titleBlock.LayoutUpdated += (_, _) => CheckTitleOverflow();
-            }
+                WatchTextOverflow([titleBlock], expand, footerRow, keepFooterVisible: false);
             topContent = preview;
             standaloneFooter = footerRow;
         }
@@ -342,22 +346,9 @@ public partial class MainView
                 var footerRow = BuildExpandFooter(item, expand, expanded, truncated, totalSteps, doneSteps, hiddenSub);
                 if (!expanded && !truncated)
                 {
-                    void CheckOverflow()
-                    {
-                        bool clipped = IsTextBlockTruncated(titleBlock) || proseBlocks.Any(IsTextBlockTruncated);
-                        if (clipped)
-                        {
-                            expand.IsVisible = true;
-                            footerRow.IsVisible = true;
-                        }
-                    }
-                    titleBlock.SizeChanged += (_, _) => CheckOverflow();
-                    titleBlock.LayoutUpdated += (_, _) => CheckOverflow();
-                    foreach (var tb in proseBlocks)
-                    {
-                        tb.SizeChanged += (_, _) => CheckOverflow();
-                        tb.LayoutUpdated += (_, _) => CheckOverflow();
-                    }
+                    var watched = new List<TextBlock>(proseBlocks.Count + 1) { titleBlock };
+                    watched.AddRange(proseBlocks);
+                    WatchTextOverflow(watched, expand, footerRow, keepFooterVisible: totalSteps > 0);
                 }
                 bodySection = new StackPanel { Margin = new Thickness(indent, 0, 0, 0), Spacing = 3 };
                 bodySection.Children.Add(preview);
@@ -609,13 +600,13 @@ public partial class MainView
     private Button BuildChatLink(Todo item, string label, string tip, bool openChat, bool muted = false)
     {
         var content = Row(6);
-        content.Children.Add(Icons.Create(LucideIconKind.MessageSquare, 12.5, Paint("InkMuted")));
+        content.Children.Add(Icons.Create(AppIconKind.MessageSquare, 12.5, Paint("InkMuted")));
         var text = Label(label, muted ? "InkMuted" : "InkSecondary", 12);
         text.TextTrimming = TextTrimming.CharacterEllipsis;
         text.MaxLines = 1;
         text.MaxWidth = IsDrawerMode ? 240 : 480;
         content.Children.Add(text);
-        content.Children.Add(Icons.Create(LucideIconKind.ArrowUpRight, 11.5, Paint("InkMuted")));
+        content.Children.Add(Icons.Create(AppIconKind.ArrowUpRight, 11.5, Paint("InkMuted")));
 
         var btn = new Button
         {
@@ -685,7 +676,7 @@ public partial class MainView
         Grid.SetColumn(brief, 1);
         grid.Children.Add(brief);
 
-        var arrow = Icons.Create(LucideIconKind.ArrowUpRight, 11.5, Paint("InkMuted"));
+        var arrow = Icons.Create(AppIconKind.ArrowUpRight, 11.5, Paint("InkMuted"));
         Grid.SetColumn(arrow, 2);
         grid.Children.Add(arrow);
 
@@ -703,9 +694,16 @@ public partial class MainView
             await vm.RefreshAsync();
         });
 
-        ToolTip.SetTip(button, BuildItemTooltip(link, statusText, toneInk));
+        ToolTip.SetTip(button, LazyItemTooltipPlaceholder);
         ToolTip.SetPlacement(button, PlacementMode.BottomEdgeAlignedLeft);
         ToolTip.SetVerticalOffset(button, 6);
+        void OnToolTipOpening(object? sender, CancelRoutedEventArgs _)
+        {
+            if (ReferenceEquals(ToolTip.GetTip(button), LazyItemTooltipPlaceholder))
+                ToolTip.SetTip(button, BuildItemTooltip(link, statusText, toneInk));
+            ToolTip.RemoveToolTipOpeningHandler(button, OnToolTipOpening);
+        }
+        ToolTip.AddToolTipOpeningHandler(button, OnToolTipOpening);
         return button;
     }
 

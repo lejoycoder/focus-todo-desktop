@@ -1,8 +1,6 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:semi="https://irihi.tech/semi"
-             xmlns:u-semi="https://irihi.tech/ursa/themes/semi"
-             xmlns:u="https://irihi.tech/ursa"
              x:Class="FocusTodo.Desktop.App"
              RequestedThemeVariant="Dark">
   <Application.Resources>
@@ -332,7 +330,6 @@
 
   <Application.Styles>
     <semi:SemiTheme Locale="zh-CN" />
-    <u-semi:SemiTheme Locale="zh-CN" />
 
     <!-- Borderless Icon Button -->
     <Style Selector="Button.icon">
@@ -458,7 +455,7 @@
     </Style>
 
     <!-- Restrained Cobalt Primary Button (Dialog Accept) -->
-    <Style Selector="Button.primary, u|IconButton.primary">
+    <Style Selector="Button.primary">
       <Setter Property="Height" Value="34"/>
       <Setter Property="MinHeight" Value="30"/>
       <Setter Property="Padding" Value="15,0"/>
@@ -470,11 +467,11 @@
       <Setter Property="FontWeight" Value="SemiBold"/>
       <Setter Property="Cursor" Value="Hand"/>
     </Style>
-    <Style Selector="Button.primary:pointerover /template/ ContentPresenter, u|IconButton.primary:pointerover /template/ ContentPresenter">
+    <Style Selector="Button.primary:pointerover /template/ ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource BrandPrimaryHover}"/>
       <Setter Property="Foreground" Value="White"/>
     </Style>
-    <Style Selector="Button.primary:pressed /template/ ContentPresenter, u|IconButton.primary:pressed /template/ ContentPresenter">
+    <Style Selector="Button.primary:pressed /template/ ContentPresenter">
       <Setter Property="Background" Value="{DynamicResource BrandPrimaryPressed}"/>
       <Setter Property="Foreground" Value="White"/>
     </Style>

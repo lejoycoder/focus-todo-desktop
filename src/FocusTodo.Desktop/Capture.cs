@@ -356,14 +356,6 @@ public static class Capture
                 if (needsBtn == null)
                     throw new InvalidOperationException("Offscreen capture failed: no Needs you trigger available for 10-needs-tooltip-dark.png.");
 
-                if (ToolTip.GetTip(needsBtn) is not Control tipControl)
-                    throw new InvalidOperationException("Offscreen capture failed: Needs you trigger does not carry a structured tooltip card.");
-
-                needsTooltipText = string.Join("\n", tipControl.GetLogicalDescendants()
-                    .OfType<TextBlock>().Select(t => t.Text).Where(s => !string.IsNullOrWhiteSpace(s)));
-                if (!needsTooltipText.Contains("Needs you", StringComparison.Ordinal))
-                    throw new InvalidOperationException("Offscreen capture failed: tooltip content does not represent a Needs you decision card.");
-
                 var beforeTooltip = CaptureCompositorBytes("10-needs-tooltip-dark.png (before)");
                 ToolTip.SetIsOpen(needsBtn, true);
                 try
@@ -371,6 +363,12 @@ public static class Capture
                     Pump();
                     if (!ToolTip.GetIsOpen(needsBtn))
                         throw new InvalidOperationException("Offscreen capture failed: Needs you tooltip did not open.");
+                    if (ToolTip.GetTip(needsBtn) is not Control tipControl)
+                        throw new InvalidOperationException("Offscreen capture failed: Needs you trigger does not carry a structured tooltip card.");
+                    needsTooltipText = string.Join("\n", tipControl.GetLogicalDescendants()
+                        .OfType<TextBlock>().Select(t => t.Text).Where(s => !string.IsNullOrWhiteSpace(s)));
+                    if (!needsTooltipText.Contains("Needs you", StringComparison.Ordinal))
+                        throw new InvalidOperationException("Offscreen capture failed: tooltip content does not represent a Needs you decision card.");
                     var afterTooltip = CaptureCompositorBytes("10-needs-tooltip-dark.png");
                     if (afterTooltip.AsSpan().SequenceEqual(beforeTooltip))
                         throw new InvalidOperationException("Offscreen capture failed: Needs you tooltip did not render visibly.");

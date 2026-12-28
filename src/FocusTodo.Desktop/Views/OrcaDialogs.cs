@@ -4,7 +4,6 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using FocusTodo.Core;
 using FocusTodo.Orca;
-using Lucide.Avalonia;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -27,7 +26,7 @@ public partial class MainView
 
         // Todo Summary Preview Card (matching prototype 10-scheme-a-send-dialog-dark.png)
         var previewHeaderLeft = Row(6);
-        previewHeaderLeft.Children.Add(Icons.Create(LucideIconKind.ListTodo, 14, Paint("InkMuted")));
+        previewHeaderLeft.Children.Add(Icons.Create(AppIconKind.ListTodo, 14, Paint("InkMuted")));
         previewHeaderLeft.Children.Add(Label("待办内容", "InkMuted", 12));
 
         Control previewHeader = previewHeaderLeft;
@@ -125,7 +124,7 @@ public partial class MainView
 
         ShowDialog(
             "发送到 Orca",
-            LucideIconKind.Send,
+            AppIconKind.Send,
             form,
             "确认发送",
             async () =>
@@ -136,7 +135,7 @@ public partial class MainView
                 await vm.RefreshAsync();
             },
             focus: note,
-            acceptIcon: LucideIconKind.Send);
+            acceptIcon: AppIconKind.Send);
 
         sendDialog = true;
         if (vm.Bridge == null) return;
@@ -288,7 +287,7 @@ public partial class MainView
                 }
                 else
                 {
-                    topRow.Children.Add(Icons.Create(LucideIconKind.MessageSquare, 13, Paint("AccentInk")));
+                    topRow.Children.Add(Icons.Create(AppIconKind.MessageSquare, 13, Paint("AccentInk")));
                     topRow.Children.Add(Label(entry.Label, "AccentInk", 12));
                 }
 
@@ -351,7 +350,7 @@ public partial class MainView
 
         ShowDialog(
             chat ? "绑定 Bot 对话" : "绑定 Orca Item",
-            chat ? LucideIconKind.MessageSquare : LucideIconKind.LinkHorizontal,
+            chat ? AppIconKind.MessageSquare : AppIconKind.LinkHorizontal,
             panel,
             "确认绑定",
             () =>

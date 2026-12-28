@@ -162,6 +162,19 @@ function Remove-StalePublishRuntimes {
     }
 }
 
+function Remove-StalePublishArtifacts {
+    param([Parameter(Mandatory)] [string]$Destination)
+    $fullDest = Resolve-PublishFullPath -Path $Destination
+    Assert-SafePublishOutput -Destination $fullDest
+
+    foreach ($staleFile in 'Lucide.Avalonia.dll', 'Ursa.dll', 'Ursa.Themes.Semi.dll', 'Irihi.Avalonia.Shared.Contracts.dll') {
+        $candidate = Join-Path $fullDest $staleFile
+        if (-not (Test-Path -LiteralPath $candidate)) { continue }
+        Assert-SafeNoReparseTree -RootPath $fullDest -TargetPath $candidate -Label "stale dependency '$staleFile'"
+        Remove-Item -LiteralPath $candidate -Force
+    }
+}
+
 if ($MyInvocation.InvocationName -ne '.') {
     $solution = Join-Path $PSScriptRoot '../FocusTodo.sln'
     $desktopProject = Join-Path $PSScriptRoot '../src/FocusTodo.Desktop/FocusTodo.Desktop.csproj'
@@ -179,8 +192,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     dotnet publish $cliProject -c Release -r win-x64 --no-self-contained -o $destination
     if ($LASTEXITCODE -ne 0) { throw "CLI Release publish failed ($LASTEXITCODE)." }
 
-    # Remove stale cross-platform runtimes left by older RID-agnostic publishes into the same folder.
+    # Remove stale cross-platform runtimes and removed UI dependencies left by older publishes into the same folder.
     Remove-StalePublishRuntimes -Destination $destination
+    Remove-StalePublishArtifacts -Destination $destination
 
     $desktopExe = Get-Item -LiteralPath (Join-Path $destination 'FocusTodo.Desktop.exe')
     $cliExe = Get-Item -LiteralPath (Join-Path $destination 'focus-todo.exe')

@@ -229,4 +229,38 @@ public class PublishScriptTests : IDisposable
         Assert.True(exit2 == 0, $"Expected empty-runtimes cleanup to succeed: stdout={stdout2} stderr={stderr2}");
         Assert.False(Directory.Exists(Path.Combine(emptyCaseDir, "runtimes")));
     }
+
+    [Fact]
+    public void PublishScriptRemovesStaleUrsaAndLucideDllsWhilePreservingSemiAndSharedDlls()
+    {
+        var script = ResolvePublishScript();
+        var publishDir = Directory.CreateDirectory(Path.Combine(root.FullName, "publish-stale-deps")).FullName;
+
+        string[] stale =
+        [
+            "Lucide.Avalonia.dll",
+            "Ursa.dll",
+            "Ursa.Themes.Semi.dll",
+            "Irihi.Avalonia.Shared.Contracts.dll"
+        ];
+        string[] keep =
+        [
+            "Semi.Avalonia.dll",
+            "Irihi.Avalonia.Shared.dll",
+            "FocusTodo.Core.dll"
+        ];
+
+        foreach (var name in stale.Concat(keep))
+            File.WriteAllText(Path.Combine(publishDir, name), name);
+
+        var escapedScript = script.Replace("'", "''");
+        var escapedDir = publishDir.Replace("'", "''");
+        var (exit, stdout, stderr) = RunPwsh("-Command", $". '{escapedScript}'; Remove-StalePublishArtifacts -Destination '{escapedDir}'");
+
+        Assert.True(exit == 0, $"Expected stale artifact cleanup to succeed: stdout={stdout} stderr={stderr}");
+        foreach (var name in stale)
+            Assert.False(File.Exists(Path.Combine(publishDir, name)), $"Expected stale {name} to be removed.");
+        foreach (var name in keep)
+            Assert.True(File.Exists(Path.Combine(publishDir, name)), $"Expected {name} to be preserved.");
+    }
 }

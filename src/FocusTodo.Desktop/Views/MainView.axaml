@@ -2,7 +2,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:FocusTodo.Desktop"
              xmlns:views="using:FocusTodo.Desktop.Views"
-             xmlns:lucide="clr-namespace:Lucide.Avalonia;assembly=Lucide.Avalonia"
              x:Class="FocusTodo.Desktop.Views.MainView"
              x:DataType="vm:MainViewModel"
              Background="{DynamicResource BgCanvas}"
@@ -28,18 +27,18 @@
                   <GradientStop Color="#2563EB" Offset="1"/>
                 </LinearGradientBrush>
               </Border.Background>
-              <lucide:LucideIcon Kind="Check" Size="13" StrokeWidth="2.5" Foreground="White"
+              <views:AppIcon Kind="Check" Size="13" StrokeWidth="2.5" Foreground="White"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <TextBlock Text="Focus Todo" FontSize="13.5" FontWeight="SemiBold"
                        Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center"/>
             <Button x:Name="SidebarToggle" Classes="icon" Width="26" Height="26" Margin="2,0,0,0"
                     ToolTip.Tip="收起侧栏">
-              <lucide:LucideIcon x:Name="SidebarToggleIcon" Kind="PanelLeftClose" Size="15" StrokeWidth="1.7"/>
+              <views:AppIcon x:Name="SidebarToggleIcon" Kind="PanelLeftClose" Size="15" StrokeWidth="1.7"/>
             </Button>
             <Button x:Name="CollapsedSettingsButton" Classes="icon" Width="26" Height="26" IsVisible="False"
                     ToolTip.Tip="应用设置">
-              <lucide:LucideIcon Kind="Settings" Size="15" StrokeWidth="1.7"/>
+              <views:AppIcon Kind="Settings" Size="15" StrokeWidth="1.7"/>
             </Button>
           </StackPanel>
 
@@ -50,7 +49,7 @@
           <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
             <Border x:Name="DesktopSearchBorder" Classes="searchbox" Width="210" Height="30" Padding="9,0" Margin="0,0,2,0">
               <Grid ColumnDefinitions="Auto,*,Auto">
-                <lucide:LucideIcon Kind="Search" Size="13" StrokeWidth="1.8"
+                <views:AppIcon Kind="Search" Size="13" StrokeWidth="1.8"
                                    Foreground="{DynamicResource InkMuted}" Margin="0,0,6,0"/>
                 <TextBox Grid.Column="1" x:Name="Search" Classes="inline" FontSize="12"
                          Watermark="搜索待办或 Bot…"/>
@@ -60,31 +59,31 @@
                 </Border>
                 <Button Grid.Column="2" x:Name="ClearSearchButton" Classes="icon" Width="20" Height="20"
                         MinWidth="20" MinHeight="20" IsVisible="False" ToolTip.Tip="清空搜索">
-                  <lucide:LucideIcon Kind="X" Size="12" StrokeWidth="1.8"/>
+                  <views:AppIcon Kind="X" Size="12" StrokeWidth="1.8"/>
                 </Button>
               </Grid>
             </Border>
 
             <Button x:Name="Filter" Classes="icon" ToolTip.Tip="筛选待办">
-              <lucide:LucideIcon Kind="ListFilter" Size="15" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="ListFilter" Size="15" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="Sort" Classes="icon" ToolTip.Tip="排序">
-              <lucide:LucideIcon Kind="ArrowUpDown" Size="15" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="ArrowUpDown" Size="15" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="SwitchToDrawerButton" Classes="icon" ToolTip.Tip="切换为右侧抽屉模式">
-              <lucide:LucideIcon Kind="PanelRightOpen" Size="15" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="PanelRightOpen" Size="15" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="ThemeButton" Classes="icon" ToolTip.Tip="切换深浅主题"/>
 
             <StackPanel Orientation="Horizontal" Spacing="2" Margin="4,0,0,0" VerticalAlignment="Center">
               <Button x:Name="MinimizeButton" Classes="wbtn" ToolTip.Tip="最小化">
-                <lucide:LucideIcon Kind="Minus" Size="13.5" StrokeWidth="1.85"/>
+                <views:AppIcon Kind="Minus" Size="13.5" StrokeWidth="1.85"/>
               </Button>
               <Button x:Name="MaximizeButton" Classes="wbtn" ToolTip.Tip="最大化">
-                <lucide:LucideIcon x:Name="MaximizeIcon" Kind="Square" Size="11.5" StrokeWidth="1.85"/>
+                <views:AppIcon x:Name="MaximizeIcon" Kind="Square" Size="11.5" StrokeWidth="1.85"/>
               </Button>
               <Button x:Name="CloseButton" Classes="wclose" ToolTip.Tip="关闭窗口">
-                <lucide:LucideIcon Kind="X" Size="13.5" StrokeWidth="1.85"/>
+                <views:AppIcon Kind="X" Size="13.5" StrokeWidth="1.85"/>
               </Button>
             </StackPanel>
           </StackPanel>
@@ -100,7 +99,7 @@
                   <GradientStop Color="#2563EB" Offset="1"/>
                 </LinearGradientBrush>
               </Border.Background>
-              <lucide:LucideIcon Kind="Check" Size="13" StrokeWidth="2.5" Foreground="White"
+              <views:AppIcon Kind="Check" Size="13" StrokeWidth="2.5" Foreground="White"
                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
             </Border>
             <TextBlock Text="Focus Todo" FontSize="13.5" FontWeight="SemiBold"
@@ -108,26 +107,26 @@
           </StackPanel>
           <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center">
             <Button x:Name="Pin" Classes="icon" Width="26" Height="26" ToolTip.Tip="锁定抽屉">
-              <lucide:LucideIcon x:Name="PinIcon" Kind="Pin" Size="14" StrokeWidth="1.75"/>
+              <views:AppIcon x:Name="PinIcon" Kind="Pin" Size="14" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="Wide" Classes="icon" Width="26" Height="26" ToolTip.Tip="切回标准桌面窗口">
-              <lucide:LucideIcon Kind="Monitor" Size="15" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="Monitor" Size="15" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="SearchButton" Classes="icon" Width="26" Height="26" ToolTip.Tip="搜索待办">
-              <lucide:LucideIcon Kind="Search" Size="14" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="Search" Size="14" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="DrawerFilter" Classes="icon" Width="26" Height="26" ToolTip.Tip="筛选待办">
-              <lucide:LucideIcon Kind="ListFilter" Size="14" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="ListFilter" Size="14" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="DrawerSort" Classes="icon" Width="26" Height="26" ToolTip.Tip="排序">
-              <lucide:LucideIcon Kind="ArrowUpDown" Size="14" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="ArrowUpDown" Size="14" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="DrawerThemeButton" Classes="icon" Width="26" Height="26" ToolTip.Tip="切换深浅主题"/>
             <Button x:Name="DrawerSettingsButton" Classes="icon" Width="26" Height="26" ToolTip.Tip="应用设置">
-              <lucide:LucideIcon Kind="Settings" Size="14" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="Settings" Size="14" StrokeWidth="1.75"/>
             </Button>
             <Button x:Name="DrawerHideButton" Classes="icon" Width="26" Height="26" ToolTip.Tip="收起抽屉">
-              <lucide:LucideIcon Kind="X" Size="14" StrokeWidth="1.75"/>
+              <views:AppIcon Kind="X" Size="14" StrokeWidth="1.75"/>
             </Button>
           </StackPanel>
         </Grid>
@@ -146,7 +145,7 @@
         </ScrollViewer>
         <Button Grid.Column="1" x:Name="DrawerViewSelector" Classes="icon" Width="26" Height="26"
                 Margin="4,0,0,0" ToolTip.Tip="全部视图与分类">
-          <lucide:LucideIcon Kind="ChevronDown" Size="14" StrokeWidth="1.8"/>
+          <views:AppIcon Kind="ChevronDown" Size="14" StrokeWidth="1.8"/>
         </Button>
       </Grid>
     </Border>
@@ -169,7 +168,7 @@
 
                 <Button x:Name="NavAll" Classes="nav active">
                   <Grid ColumnDefinitions="Auto,*,Auto">
-                    <lucide:LucideIcon Kind="Layers" Size="15" StrokeWidth="1.75" Margin="0,0,8,0"/>
+                    <views:AppIcon Kind="Layers" Size="15" StrokeWidth="1.75" Margin="0,0,8,0"/>
                     <TextBlock Grid.Column="1" Text="全部待办" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="2" x:Name="AllCountText" Text="0" FontSize="11.5"
                                Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center"/>
@@ -178,7 +177,7 @@
 
                 <Button x:Name="NavNeeds" Classes="nav">
                   <Grid ColumnDefinitions="Auto,*,Auto">
-                    <lucide:LucideIcon x:Name="NavNeedsIcon" Kind="MessageCircleQuestionMark" Size="15" StrokeWidth="1.75"
+                    <views:AppIcon x:Name="NavNeedsIcon" Kind="MessageCircleQuestionMark" Size="15" StrokeWidth="1.75"
                                        Foreground="{DynamicResource AmberInk}" Margin="0,0,8,0"/>
                     <TextBlock Grid.Column="1" x:Name="NavNeedsText" Text="需我决策" VerticalAlignment="Center"/>
                     <Border Grid.Column="2" x:Name="NeedsBadge" CornerRadius="999" Padding="6,1"
@@ -193,7 +192,7 @@
 
                 <Button x:Name="NavTodayDone" Classes="nav">
                   <Grid ColumnDefinitions="Auto,*,Auto">
-                    <lucide:LucideIcon Kind="CircleCheck" Size="15" StrokeWidth="1.75" Margin="0,0,8,0"/>
+                    <views:AppIcon Kind="CircleCheck" Size="15" StrokeWidth="1.75" Margin="0,0,8,0"/>
                     <TextBlock Grid.Column="1" Text="今天完成" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="2" x:Name="TodayDoneCountText" Text="0" FontSize="11.5"
                                Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center"/>
@@ -202,7 +201,7 @@
 
                 <Button x:Name="NavArchived" Classes="nav">
                   <Grid ColumnDefinitions="Auto,*,Auto">
-                    <lucide:LucideIcon Kind="Archive" Size="15" StrokeWidth="1.75" Margin="0,0,8,0"/>
+                    <views:AppIcon Kind="Archive" Size="15" StrokeWidth="1.75" Margin="0,0,8,0"/>
                     <TextBlock Grid.Column="1" Text="已归档" VerticalAlignment="Center"/>
                     <TextBlock Grid.Column="2" x:Name="ArchivedCountText" Text="0" FontSize="11.5"
                                Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center"/>
@@ -224,11 +223,11 @@
                              Foreground="{DynamicResource InkMuted}" VerticalAlignment="Center"/>
                   <Button Grid.Column="1" x:Name="AddList" Classes="icon" Width="22" Height="22"
                           MinWidth="22" MinHeight="22" ToolTip.Tip="新建分类">
-                    <lucide:LucideIcon Kind="Plus" Size="13.5" StrokeWidth="1.8"/>
+                    <views:AppIcon Kind="Plus" Size="13.5" StrokeWidth="1.8"/>
                   </Button>
                   <Button Grid.Column="2" x:Name="Manage" Classes="icon" Width="22" Height="22"
                           MinWidth="22" MinHeight="22" ToolTip.Tip="管理分类与导入导出">
-                    <lucide:LucideIcon Kind="Ellipsis" Size="13.5" StrokeWidth="1.8"/>
+                    <views:AppIcon Kind="Ellipsis" Size="13.5" StrokeWidth="1.8"/>
                   </Button>
                 </Grid>
                 <StackPanel x:Name="CategoryListPanel" Spacing="2"/>
@@ -250,11 +249,11 @@
               <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="2">
                 <Button x:Name="Refresh" Classes="icon" Width="26" Height="26" MinWidth="24" MinHeight="24"
                         ToolTip.Tip="同步并刷新">
-                  <lucide:LucideIcon Kind="RefreshCw" Size="13.5" StrokeWidth="1.75"/>
+                  <views:AppIcon Kind="RefreshCw" Size="13.5" StrokeWidth="1.75"/>
                 </Button>
                 <Button x:Name="SettingsButton" Classes="icon" Width="26" Height="26" MinWidth="24" MinHeight="24"
                         ToolTip.Tip="应用设置">
-                  <lucide:LucideIcon Kind="Settings" Size="14.5" StrokeWidth="1.75"/>
+                  <views:AppIcon Kind="Settings" Size="14.5" StrokeWidth="1.75"/>
                 </Button>
               </StackPanel>
             </Grid>
@@ -268,13 +267,13 @@
         <Border Grid.Row="0" x:Name="DrawerSearchBorder" Classes="searchbox" IsVisible="False"
                 Margin="14,10,14,2" Height="30" Padding="9,0">
           <Grid ColumnDefinitions="Auto,*,Auto">
-            <lucide:LucideIcon Kind="Search" Size="13.5" StrokeWidth="1.8"
+            <views:AppIcon Kind="Search" Size="13.5" StrokeWidth="1.8"
                                Foreground="{DynamicResource InkMuted}" Margin="0,0,6,0"/>
             <TextBox Grid.Column="1" x:Name="DrawerSearch" Classes="inline" FontSize="12"
                      Watermark="搜索待办、标签、Bot 或短编号"/>
             <Button Grid.Column="2" x:Name="DrawerClearSearch" Classes="icon" Width="20" Height="20"
                     MinWidth="20" MinHeight="20" ToolTip.Tip="清空搜索">
-              <lucide:LucideIcon Kind="X" Size="12" StrokeWidth="1.8"/>
+              <views:AppIcon Kind="X" Size="12" StrokeWidth="1.8"/>
             </Button>
           </Grid>
         </Border>
@@ -293,7 +292,7 @@
                     Background="{DynamicResource AccentSoftBg}"
                     BorderBrush="{DynamicResource AccentBorder}" BorderThickness="1">
               <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                <lucide:LucideIcon Kind="Zap" Size="11" StrokeWidth="2.2"
+                <views:AppIcon Kind="Zap" Size="11" StrokeWidth="2.2"
                                    Foreground="{DynamicResource AccentInk}"/>
                 <TextBlock x:Name="ComboBadgeText" Text="连斩 ×2" FontSize="11" FontWeight="SemiBold"
                            Foreground="{DynamicResource AccentInk}" VerticalAlignment="Center"/>
@@ -319,7 +318,7 @@
         <Border Grid.Row="3" x:Name="QuickAddBorder" Classes="quickbox" MaxWidth="760" HorizontalAlignment="Stretch"
                 Margin="28,0,28,6" Padding="4,6,2,8">
           <Grid ColumnDefinitions="Auto,*,Auto">
-            <lucide:LucideIcon Kind="Plus" Size="16" StrokeWidth="2"
+            <views:AppIcon Kind="Plus" Size="16" StrokeWidth="2"
                                Foreground="{DynamicResource AccentInk}" Margin="2,0,10,0"/>
             <TextBox Grid.Column="1" x:Name="QuickAddInput" Classes="inline" FontSize="13.5"
                      Watermark="记下一条待办，直接回车保存…"/>
@@ -327,11 +326,11 @@
               <Button x:Name="QuickAddBotButton" Classes="mini-select" ToolTip.Tip="新待办默认绑定的 Bot"/>
               <Button x:Name="QuickAddSubmit" Classes="icon" Width="26" Height="26" MinWidth="24" MinHeight="24"
                       ToolTip.Tip="保存待办（Enter）">
-                <lucide:LucideIcon Kind="CornerDownLeft" Size="13.5" StrokeWidth="1.8"/>
+                <views:AppIcon Kind="CornerDownLeft" Size="13.5" StrokeWidth="1.8"/>
               </Button>
               <Button x:Name="AddButton" Classes="icon" Width="26" Height="26" MinWidth="24" MinHeight="24"
                       ToolTip.Tip="完整弹窗新建待办（分类、标签、到期日）">
-                <lucide:LucideIcon Kind="SquarePen" Size="13.5" StrokeWidth="1.75"/>
+                <views:AppIcon Kind="SquarePen" Size="13.5" StrokeWidth="1.75"/>
               </Button>
             </StackPanel>
           </Grid>
@@ -349,7 +348,7 @@
                   Background="{DynamicResource BgModal}"
                   BorderBrush="{DynamicResource AccentBorder}" BorderThickness="1">
             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-              <lucide:LucideIcon Kind="Zap" Size="11" StrokeWidth="2.2"
+              <views:AppIcon Kind="Zap" Size="11" StrokeWidth="2.2"
                                  Foreground="{DynamicResource AccentInk}"/>
               <TextBlock x:Name="DrawerComboBadgeText" Text="连斩 ×2" FontSize="11" FontWeight="SemiBold"
                          Foreground="{DynamicResource AccentInk}" VerticalAlignment="Center"/>
@@ -359,7 +358,7 @@
       </Grid>
     </Grid>
 
-    <!-- Modal Overlay (Semi + Ursa Styled Dialog Shell) -->
+    <!-- Modal Overlay (Semi Styled Dialog Shell) -->
     <Border Grid.RowSpan="3" x:Name="Overlay" IsVisible="False" Background="{DynamicResource BgOverlay}">
       <Border x:Name="ModalCard" Classes="modal" Margin="16" VerticalAlignment="Center"
               HorizontalAlignment="Center" Width="468" MaxHeight="704">
@@ -376,7 +375,7 @@
               <TextBlock Grid.Column="1" x:Name="DialogTitle" FontSize="15.5" FontWeight="SemiBold"
                          Foreground="{DynamicResource InkPrimary}" VerticalAlignment="Center"/>
               <Button Grid.Column="2" x:Name="DialogClose" Classes="icon" ToolTip.Tip="关闭">
-                <lucide:LucideIcon Kind="X" Size="15" StrokeWidth="1.75"/>
+                <views:AppIcon Kind="X" Size="15" StrokeWidth="1.75"/>
               </Button>
             </Grid>
             <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
@@ -402,7 +401,7 @@
             Background="{DynamicResource BgToast}"
             BorderBrush="{DynamicResource BorderHover}" BorderThickness="1">
       <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <lucide:LucideIcon Kind="CircleCheck" Size="14.5" StrokeWidth="2"
+        <views:AppIcon Kind="CircleCheck" Size="14.5" StrokeWidth="2"
                            Foreground="{DynamicResource InkToast}"/>
         <TextBlock x:Name="ToastText" Foreground="{DynamicResource InkToast}" FontSize="12.5"
                    VerticalAlignment="Center" MaxWidth="360" TextWrapping="Wrap"/>

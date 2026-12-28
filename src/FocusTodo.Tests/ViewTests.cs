@@ -251,10 +251,18 @@ public class ViewTests : IDisposable
         shell.Main.UpdateLayout();
         var line = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == summary);
         var status = line.FindAncestorOfType<Button>()!;
-        var tip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(status));
-        var texts = tip.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
-        Assert.Contains(texts, t => t?.Contains(summary) == true);
-        Assert.Contains(texts, t => t?.Contains("Lee · Item #7") == true);
+        ToolTip.SetIsOpen(status, true);
+        try
+        {
+            var tip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(status));
+            var texts = tip.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains(texts, t => t?.Contains(summary) == true);
+            Assert.Contains(texts, t => t?.Contains("Lee · Item #7") == true);
+        }
+        finally
+        {
+            ToolTip.SetIsOpen(status, false);
+        }
     }
 
     [AvaloniaFact]
@@ -287,9 +295,17 @@ public class ViewTests : IDisposable
             Assert.DoesNotContain("完整标题", cardLabels);
             var statusBtn = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants().OfType<TextBlock>()
                 .Single(t => t.Text == "确认版本").FindAncestorOfType<Button>()!;
-            var tipTexts = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(statusBtn))
-                .GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
-            Assert.Contains(tipTexts, t => t?.Contains("Sam · Item #42") == true);
+            ToolTip.SetIsOpen(statusBtn, true);
+            try
+            {
+                var tipTexts = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(statusBtn))
+                    .GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+                Assert.Contains(tipTexts, t => t?.Contains("Sam · Item #42") == true);
+            }
+            finally
+            {
+                ToolTip.SetIsOpen(statusBtn, false);
+            }
 
             Click(window, Named<Button>("ExpandText"));
             window.UpdateLayout();
@@ -2115,22 +2131,30 @@ public class ViewTests : IDisposable
             window.UpdateLayout();
             var statusBtn = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
                 .OfType<Button>().Single(b => b.Classes.Contains("orca-strip"));
-            var tip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(statusBtn));
-            var texts = tip.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            ToolTip.SetIsOpen(statusBtn, true);
+            try
+            {
+                var tip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(statusBtn));
+                var texts = tip.GetLogicalDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
 
-            Assert.Contains(texts, t => t?.Contains("A 方案一") == true);
-            Assert.Contains(texts, t => t?.Contains("B 方案二") == true);
-            Assert.Contains(texts, t => t?.Contains("C 方案三") == true);
-            Assert.Contains(texts, t => t?.Contains("D 方案四") == true);
-            Assert.Contains(texts, t => t?.Contains("E 方案五") == true);
-            Assert.Contains("推荐", texts);
+                Assert.Contains(texts, t => t?.Contains("A 方案一") == true);
+                Assert.Contains(texts, t => t?.Contains("B 方案二") == true);
+                Assert.Contains(texts, t => t?.Contains("C 方案三") == true);
+                Assert.Contains(texts, t => t?.Contains("D 方案四") == true);
+                Assert.Contains(texts, t => t?.Contains("E 方案五") == true);
+                Assert.Contains("推荐", texts);
 
-            // Verify option E's border actually carries the "推荐" badge
-            var optionEBorders = tip.GetLogicalDescendants().OfType<Border>()
-                .Where(b => b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("E 方案五") == true))
-                .ToList();
-            Assert.Contains(optionEBorders, b =>
-                b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "推荐"));
+                // Verify option E's border actually carries the "推荐" badge
+                var optionEBorders = tip.GetLogicalDescendants().OfType<Border>()
+                    .Where(b => b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("E 方案五") == true))
+                    .ToList();
+                Assert.Contains(optionEBorders, b =>
+                    b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "推荐"));
+            }
+            finally
+            {
+                ToolTip.SetIsOpen(statusBtn, false);
+            }
         }
         finally { window.Close(); }
     }
@@ -2192,10 +2216,10 @@ public class ViewTests : IDisposable
 
             // 1. Six ~100-char options in 380x580 drawer: scrollable, unclipped, all 6 + recommendation present
             var longBtn = FindNeedsButton("six-long");
-            var longTip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(longBtn));
             ToolTip.SetIsOpen(longBtn, true);
             try
             {
+                var longTip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(longBtn));
                 Pump();
                 Assert.True(ToolTip.GetIsOpen(longBtn));
 
@@ -2237,10 +2261,10 @@ public class ViewTests : IDisposable
 
             // 2. Short options still render at natural compact height with no redundant scrollbar
             var shortBtn = FindNeedsButton("three-short");
-            var shortTip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(shortBtn));
             ToolTip.SetIsOpen(shortBtn, true);
             try
             {
+                var shortTip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(shortBtn));
                 Pump();
                 var shortScroller = Assert.Single(shortTip.GetVisualDescendants().OfType<ScrollViewer>());
                 Assert.Equal(0, shortScroller.ScrollBarMaximum.Y);
@@ -2429,10 +2453,10 @@ public class ViewTests : IDisposable
 
             // Distinct icons for sidebar toggle vs drawer switch
             var sidebarIcon = view.FindControl<Button>("SidebarToggle")!
-                .GetVisualDescendants().OfType<Lucide.Avalonia.LucideIcon>().Single();
+                .GetVisualDescendants().OfType<AppIcon>().Single();
             var drawerIcon = view.FindControl<Button>("SwitchToDrawerButton")!
-                .GetVisualDescendants().OfType<Lucide.Avalonia.LucideIcon>().Single();
-            Assert.Equal(Lucide.Avalonia.LucideIconKind.PanelRightOpen, drawerIcon.Kind);
+                .GetVisualDescendants().OfType<AppIcon>().Single();
+            Assert.Equal(AppIconKind.PanelRightOpen, drawerIcon.Kind);
             Assert.NotEqual(sidebarIcon.Kind, drawerIcon.Kind);
 
             // Indented hairline divider exists between consecutive borderless todo rows
@@ -3386,12 +3410,12 @@ public class ViewTests : IDisposable
             // 2. Rich Needs you ToolTip card: every single visible TextBlock must exceed 4.5:1 contrast.
             var needsBtn = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants().OfType<Button>()
                 .Single(b => b.Classes.Contains("needs-you-strip"));
-            var tipContent = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(needsBtn));
             ToolTip.SetIsOpen(needsBtn, true);
             Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
             try
             {
+                var tipContent = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(needsBtn));
                 var richHost = Assert.IsType<ToolTip>(tipContent.FindAncestorOfType<ToolTip>());
                 var richBg = EffectiveSurfaceColor(richHost, canvasColor);
                 var allTexts = richHost.GetVisualDescendants().OfType<TextBlock>()

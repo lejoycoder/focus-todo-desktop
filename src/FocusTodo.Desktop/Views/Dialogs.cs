@@ -3,13 +3,12 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Primitives.PopupPositioning;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using FocusTodo.Core;
-using Lucide.Avalonia;
-using Ursa.Controls;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -125,14 +124,14 @@ public partial class MainView
 
     private void ShowDialog(
         string title,
-        LucideIconKind icon,
+        AppIconKind icon,
         Control content,
         string accept,
         Func<Task> action,
         Control? focus = null,
         bool wide = false,
         Control? footerLeft = null,
-        LucideIconKind? acceptIcon = null,
+        AppIconKind? acceptIcon = null,
         bool showCancel = true)
     {
         dialogVersion++;
@@ -165,10 +164,22 @@ public partial class MainView
         Button ok;
         if (acceptIcon is { } okIcon)
         {
-            ok = new IconButton
+            ok = new Button
             {
                 Content = accept,
-                Icon = Icons.Create(okIcon, 15, Brushes.White),
+                ContentTemplate = new FuncDataTemplate<string>((text, _) =>
+                {
+                    var row = Row(8);
+                    row.HorizontalAlignment = HorizontalAlignment.Center;
+                    row.VerticalAlignment = VerticalAlignment.Center;
+                    row.Children.Add(Icons.Create(okIcon, 15, Brushes.White));
+                    row.Children.Add(new TextBlock
+                    {
+                        Text = text,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                    return row;
+                }),
                 MinWidth = 86
             };
             ok.Classes.Add("primary");
@@ -738,7 +749,7 @@ public partial class MainView
         var shortcutHint = Label("Ctrl + Enter 保存", "InkMuted", 12);
         ShowDialog(
             item == null ? "新建待办" : "编辑待办",
-            item == null ? LucideIconKind.Plus : LucideIconKind.Pencil,
+            item == null ? AppIconKind.Plus : AppIconKind.Pencil,
             form,
             "保存",
             async () =>
