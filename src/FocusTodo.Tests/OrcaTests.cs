@@ -188,26 +188,73 @@ public class OrcaTests : IDisposable
     }
 
     [Fact]
-    public async Task OpenResolvesItemAndFallsBackForWrongOwnerWithoutOpeningRemote()
+    public async Task OpenResolvesItemAndFallsBackToBotHomeChatWithoutNewWindowOrOpeningRemote()
     {
         var repo = new FocusTodoStoreRepository(paths);
         List<string> calls = [];
         int focuses = 0;
         var bridge = new OrcaBridge(repo, new(new Runner(p =>
         {
-            calls.Add(string.Join(" ", p.ArgumentList));
-            return Ok("""{"item":{"uid":"u","number":1,"owner":{"name":"A"},"status":"waiting","chat":{"id":"chat:x"}}}""");
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "item", "show", "1", "--json"] => Ok("""{"item":{"uid":"u","number":1,"owner":{"name":"A"},"status":"waiting","chat":{"id":"chat:x"}}}"""),
+                ["bot", "chats", "--bot", "B", "--json"] => Ok("""{"chats":[{"id":"chat:recent","lastActivityAt":200,"home":false},{"id":"chat:home-b","lastActivityAt":100,"home":true},{"id":"chat:closed","lastActivityAt":999,"home":true,"closed":true}]}"""),
+                _ => Ok("{}")
+            };
         })), clock, () => { focuses++; return Task.CompletedTask; });
+
+        var knownChat = new Todo("known", "direct") { BotChat = new("A", 1) { ChatId = "chat:direct" } };
+        Assert.Equal("已打开 Orca 对话", await bridge.OpenAsync(knownChat, true));
+        Assert.Equal("bot chats open chat:direct --bot A --focus --json", calls.Last());
+
         var t = new Todo("t", "go") { BotItem = new("A", 1) };
         await repo.SaveAsync(new(), new() { Todos = [t] });
-        await bridge.OpenAsync(t, false);
+        Assert.Equal("已打开 Orca 对话", await bridge.OpenAsync(t, false));
         Assert.Equal("chat:x", (await repo.ReadAsync()).Todos.Single().BotItem!.ChatId);
         Assert.Equal("bot chats open chat:x --bot A --focus --json", calls.Last());
-        Assert.Contains("新窗口", await bridge.OpenAsync(t with { BotItem = new("B", 1) }, false));
-        Assert.Equal("open --new-window --bot B --json", calls.Last());
+
+        var fallbackMessage = await bridge.OpenAsync(t with { BotItem = new("B", 1) }, false);
+        Assert.Contains("B", fallbackMessage);
+        Assert.DoesNotContain("新窗口", fallbackMessage);
+        Assert.Equal("bot chats open chat:home-b --bot B --focus --json", calls.Last());
+
         Assert.Contains("lab", await bridge.OpenAsync(t with { BotChat = new("B", 1) { Server = "lab" } }, true));
-        Assert.Equal(4, calls.Count);
-        Assert.Equal(2, focuses);
+        Assert.DoesNotContain(calls, c => c.Contains("--new-window"));
+        Assert.Equal(6, calls.Count);
+        Assert.Equal(3, focuses);
+    }
+
+    [Fact]
+    public async Task OpenBotItemWhenShowFailsFallsBackToHomeChatOrHintsWhenNoActiveChatsExist()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        List<string> calls = [];
+        int focuses = 0;
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "item", "show", ..] => """{"ok":false,"error":{"code":"not_found","message":"item gone"}}""",
+                ["bot", "chats", "--bot", "A", "--json"] => Ok("""{"chats":[{"id":"chat:home-a","lastActivityAt":10,"home":true}]}"""),
+                ["bot", "chats", "--bot", "Empty", "--json"] => Ok("""{"chats":[]}"""),
+                _ => Ok("{}")
+            };
+        })), clock, () => { focuses++; return Task.CompletedTask; });
+
+        var recovered = await bridge.OpenAsync(new Todo("t1", "go") { BotItem = new("A", 9) }, false);
+        Assert.Contains("A", recovered);
+        Assert.DoesNotContain("新窗口", recovered);
+        Assert.Equal("bot chats open chat:home-a --bot A --focus --json", calls.Last());
+        Assert.Equal(1, focuses);
+
+        var none = await bridge.OpenAsync(new Todo("t2", "go") { BotItem = new("Empty", 9) }, false);
+        Assert.Contains("未找到", none);
+        Assert.Equal(1, focuses);
+        Assert.DoesNotContain(calls, c => c.Contains("--new-window"));
     }
 
     [Fact]
@@ -422,27 +469,123 @@ public class OrcaTests : IDisposable
     }
 
     [Fact]
-    public async Task OpenBotOnlyTodoOpensLocalBotWindowAndOnlyHintsRemoteServer()
+    public async Task OpenBotOnlyTodoOpensHomeOrRecentActiveChatInExistingWindowAndOnlyHintsRemoteServer()
     {
         var repo = new FocusTodoStoreRepository(paths);
         List<string> calls = [];
         int focuses = 0;
         var bridge = new OrcaBridge(repo, new(new Runner(p =>
         {
-            calls.Add(string.Join(" ", p.ArgumentList));
-            return Ok("{}");
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "chats", "--bot", "Desk", "--json"] => Ok("""{"chats":[{"id":"chat:newer","lastActivityAt":500,"home":false},{"id":"chat:home","lastActivityAt":100,"home":true},{"id":"chat:gone","lastActivityAt":900,"home":true,"closed":true}]}"""),
+                ["bot", "chats", "--bot", "NoHome", "--json"] => Ok("""{"chats":[{"id":"chat:old","lastActivityAt":100,"home":false},{"id":"chat:latest","lastActivityAt":300,"home":false},{"id":"chat:closed","lastActivityAt":900,"closed":true}]}"""),
+                ["bot", "chats", "--bot", "Empty", "--json"] => Ok("""{"chats":[{"id":"chat:closed","closed":true}]}"""),
+                _ => Ok("{}")
+            };
         })), clock, () => { focuses++; return Task.CompletedTask; });
 
         var local = new Todo("local", "本地 Bot") { Bot = new("Desk") };
         var localResult = await bridge.OpenAsync(local, true);
-        Assert.Equal(["open --new-window --bot Desk --json"], calls);
+        Assert.Equal(["bot chats --bot Desk --json", "bot chats open chat:home --bot Desk --focus --json"], calls);
         Assert.Equal(1, focuses);
-        Assert.DoesNotContain("未绑定", localResult);
+        Assert.Contains("Desk", localResult);
+        Assert.DoesNotContain("新窗口", localResult);
+
+        var noHome = new Todo("nohome", "无 Home 对话") { Bot = new("NoHome") };
+        var noHomeResult = await bridge.OpenAsync(noHome, true);
+        Assert.Equal("bot chats open chat:latest --bot NoHome --focus --json", calls.Last());
+        Assert.Equal(2, focuses);
+        Assert.Contains("NoHome", noHomeResult);
+
+        var empty = new Todo("empty", "无活跃对话") { Bot = new("Empty") };
+        var emptyResult = await bridge.OpenAsync(empty, true);
+        Assert.Contains("未找到", emptyResult);
+        Assert.Equal(2, focuses);
 
         var remote = new Todo("remote", "远程 Bot") { Bot = new("Desk", "d", "lab") };
         var remoteResult = await bridge.OpenAsync(remote, true);
-        Assert.Single(calls);
-        Assert.Equal(1, focuses);
+        Assert.Equal(5, calls.Count);
+        Assert.Equal(2, focuses);
         Assert.Contains("lab", remoteResult);
+        Assert.DoesNotContain(calls, c => c.Contains("--new-window"));
+    }
+
+    [Fact]
+    public async Task SendWithOpenAfterSendAndUnresolvedChatIdOpensExistingWindowWithoutNewWindow()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var todo = new Todo("id", "- generic list task");
+        await repo.SaveAsync(new(), new() { Todos = [todo] });
+        List<string> calls = [];
+        int focuses = 0;
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "chats", "--bot", "A", "--json"] => Ok("""{"chats":[{"id":"chat:home-a","title":"Home","lastActivityAt":50,"home":true}]}"""),
+                ["orchestration", "send", ..] => Ok("""{"message":{"id":"msg"}}"""),
+                _ => Ok("{}")
+            };
+        })), clock, () => { focuses++; return Task.CompletedTask; });
+
+        var sendTask = bridge.SendAsync(todo, new("A"), "", resume: false, open: true);
+        for (int i = 0; i < 40 && !sendTask.IsCompleted; i++)
+        {
+            await Task.Delay(15);
+            clock.Advance(TimeSpan.FromMilliseconds(100));
+        }
+        var result = await sendTask.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Contains("已发送", result);
+        Assert.DoesNotContain("新窗口", result);
+        Assert.Equal("bot chats open chat:home-a --bot A --focus --json", calls.Last());
+        Assert.DoesNotContain(calls, c => c.Contains("--new-window"));
+        Assert.Equal(1, focuses);
+
+        // Clicking the saved BotChat backlink whose ChatId is still null also opens in existing window.
+        var saved = (await repo.ReadAsync()).Todos.Single();
+        Assert.Null(saved.BotChat!.ChatId);
+        var reopen = await bridge.OpenAsync(saved, true);
+        Assert.DoesNotContain("新窗口", reopen);
+        Assert.Equal("bot chats open chat:home-a --bot A --focus --json", calls.Last());
+        Assert.DoesNotContain(calls, c => c.Contains("--new-window"));
+        Assert.Equal(2, focuses);
+    }
+
+    [Fact]
+    public async Task SendWithResolvedNewChatAndResumeOpensExactChatInExistingWindow()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        var todo = new Todo("id", "## Fix window");
+        await repo.SaveAsync(new(), new() { Todos = [todo] });
+        List<string> calls = [];
+        int focuses = 0;
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "chats", "--bot", "A", "--json"] => Ok("""{"chats":[]}"""),
+                ["orchestration", "send", ..] => Ok("""{"chat":{"id":"chat:created-1"},"message":{"id":"m1"}}"""),
+                _ => Ok("{}")
+            };
+        })), clock, () => { focuses++; return Task.CompletedTask; });
+
+        var created = await bridge.SendAsync(todo, new("A"), "", resume: false, open: true);
+        Assert.Equal("已发送，已打开 Orca 对话", created);
+        Assert.Equal("bot chats open chat:created-1 --bot A --focus --json", calls.Last());
+        Assert.Equal(1, focuses);
+
+        var bound = (await repo.ReadAsync()).Todos.Single();
+        var resumed = await bridge.SendAsync(bound, new("A"), "follow-up", resume: true, open: true);
+        Assert.Equal("已发送，已打开 Orca 对话", resumed);
+        Assert.Equal("bot chats open chat:created-1 --bot A --focus --json", calls.Last());
+        Assert.Equal(2, focuses);
+        Assert.DoesNotContain(calls, c => c.Contains("--new-window"));
     }
 }
