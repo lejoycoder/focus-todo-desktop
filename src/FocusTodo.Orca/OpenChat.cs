@@ -46,7 +46,7 @@ public sealed partial class OrcaBridge
         if (bot.Server != null) return $"请在服务器 {bot.Server} 上打开 {bot.Name}";
         var id = await ResolveBotChatIdAsync(bot);
         if (id == null) return $"未找到 {bot.Name} 可打开的对话";
-        await cli.CallAsync("bot", "chats", "open", id, "--bot", bot.Name, "--focus");
+        await cli.CallAsync(_ => 0, "bot", "chats", "open", id, "--bot", bot.Name, "--focus");
         if (focus != null) await focus();
         return $"已打开 {bot.Name} 对话";
     }
@@ -59,7 +59,7 @@ public sealed partial class OrcaBridge
         if (fallback)
             id = await ResolveBotChatIdAsync(new(chat.BotName, chat.BotId));
         if (id == null) return $"未找到 {chat.BotName} 可打开的对话";
-        await cli.CallAsync("bot", "chats", "open", id, "--bot", chat.BotName, "--focus");
+        await cli.CallAsync(_ => 0, "bot", "chats", "open", id, "--bot", chat.BotName, "--focus");
         if (focus != null) await focus();
         return fallback ? $"未定位到原对话，已切换到 {chat.BotName} 对话" : "已打开 Orca 对话";
     }

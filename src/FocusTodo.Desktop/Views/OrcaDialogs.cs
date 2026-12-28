@@ -164,17 +164,40 @@ public partial class MainView
 
     private async Task PickAsync(Todo todo, bool chat)
     {
-        ShowPicker(todo, chat, []);
-        var version = dialogVersion;
-        var choices = chat
-            ? (await Bridge.Catalog.ChatsAsync()).Select(PickerEntry.ForChat)
-            : (await Bridge.Catalog.ItemsAsync(vm.Store.Todos)).Select(PickerEntry.ForItem);
-        if (version == dialogVersion) populatePicker?.Invoke(choices.ToArray());
+        if (chat)
+        {
+            ShowPicker(todo, true, []);
+            var chatVersion = dialogVersion;
+            var choices = (await Bridge.Catalog.ChatsAsync()).Select(PickerEntry.ForChat).ToArray();
+            if (chatVersion == dialogVersion) populatePicker?.Invoke(choices);
+            return;
+        }
+
+        bool loadedClosed = false;
+        int requestSeq = 0;
+        var pickerVersion = dialogVersion + 1;
+        async Task LoadItemsAsync(bool includeClosed)
+        {
+            var seq = Interlocked.Increment(ref requestSeq);
+            var choices = (await Bridge.Catalog.ItemsAsync(vm.Store.Todos, onlyBoundBots: false, includeClosed: includeClosed))
+                .Select(PickerEntry.ForItem).ToArray();
+            if (pickerVersion != dialogVersion || seq != Volatile.Read(ref requestSeq)) return;
+            if (includeClosed) loadedClosed = true;
+            populatePicker?.Invoke(choices);
+        }
+
+        ShowPicker(todo, false, [], onIncludeClosedRequested: () =>
+        {
+            if (loadedClosed) return false;
+            _ = Run(() => LoadItemsAsync(includeClosed: true));
+            return true;
+        });
+        await LoadItemsAsync(includeClosed: false);
     }
 
     private Action<PickerEntry[]>? populatePicker;
 
-    internal void ShowPicker(Todo todo, bool chat, PickerEntry[] choices)
+    internal void ShowPicker(Todo todo, bool chat, PickerEntry[] choices, Func<bool>? onIncludeClosedRequested = null)
     {
         var search = new TextBox
         {
@@ -259,7 +282,15 @@ public partial class MainView
 
         populatePicker = rows => { choices = rows; Filter(); };
         search.TextChanged += (_, _) => Filter();
-        closed.IsCheckedChanged += (_, _) => Filter();
+        closed.IsCheckedChanged += (_, _) =>
+        {
+            if (closed.IsChecked == true && onIncludeClosedRequested?.Invoke() == true)
+            {
+                status.Text = "正在读取…";
+                return;
+            }
+            Filter();
+        };
         if (choices.Length > 0) Filter();
 
         var panel = new StackPanel

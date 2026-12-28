@@ -412,6 +412,82 @@ public class DesktopLifetimeTests
         return 0;
     }
 
+    private static int RunEmitOrcaStreamChild(string mode)
+    {
+        using var stdout = Console.OpenStandardOutput();
+        using var stderr = Console.OpenStandardError();
+        static void WriteUtf8(Stream stream, string text)
+        {
+            var bytes = System.Text.Encoding.UTF8.GetBytes(text);
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush();
+        }
+        switch (mode)
+        {
+            case "large-utf8":
+            {
+                // Place 4-byte supplementary-plane CJK characters across 4KB and 8KB boundaries.
+                var sb = new System.Text.StringBuilder(300_000);
+                sb.Append("""{"ok":true,"result":{"items":[""");
+                const string supplementary = "测试𠀀𠮷𪚥😀边界";
+                for (int i = 0; i < 600; i++)
+                {
+                    if (i > 0) sb.Append(',');
+                    sb.Append("{\"uid\":\"u-").Append(i).Append("\",\"number\":").Append(i + 1)
+                      .Append(",\"owner\":{\"name\":\"A\"},\"status\":\"in_progress\",\"title\":\"")
+                      .Append(supplementary).Append('-').Append(new string('x', 420)).Append('-').Append(i)
+                      .Append("\"}");
+                }
+                sb.Append("]}}");
+                var payload = System.Text.Encoding.UTF8.GetBytes(sb.ToString());
+                // Write in odd chunk sizes (4093 bytes) so 4-byte UTF-8 sequences split across pipe reads.
+                for (int offset = 0; offset < payload.Length;)
+                {
+                    int chunk = Math.Min(4093, payload.Length - offset);
+                    stdout.Write(payload, offset, chunk);
+                    stdout.Flush();
+                    offset += chunk;
+                }
+                return 0;
+            }
+            case "empty-ok":
+                WriteUtf8(stdout, "   \n");
+                return 0;
+            case "empty-err":
+                WriteUtf8(stderr, "daemon unavailable");
+                return 2;
+            case "bad-json-ok":
+                WriteUtf8(stdout, "not-json-payload");
+                return 0;
+            case "bad-json-err":
+                WriteUtf8(stdout, "crash dump");
+                WriteUtf8(stderr, "segfault");
+                return 3;
+            case "orca-error-exit1":
+                WriteUtf8(stdout, """{"ok":false,"error":{"code":"NOT_FOUND","message":"missing item"}}""");
+                return 1;
+            case "nonzero-unexpected-json":
+                WriteUtf8(stdout, """{"ok":true,"result":{"partial":1}}""");
+                WriteUtf8(stderr, "aborted");
+                return 4;
+            case "overflow":
+            {
+                var block = new byte[65536];
+                Array.Fill(block, (byte)'a');
+                WriteUtf8(stdout, """{"ok":true,"result":""");
+                stdout.WriteByte((byte)'"');
+                for (int i = 0; i < 270; i++) // > 16 MB
+                {
+                    try { stdout.Write(block, 0, block.Length); }
+                    catch (IOException) { break; }
+                }
+                return 0;
+            }
+            default:
+                return 99;
+        }
+    }
+
     [Theory]
     [InlineData(false, false, true)]
     [InlineData(true, false, true)]
@@ -481,6 +557,8 @@ public class DesktopLifetimeTests
             return RunNativeEdgeDpiChild(args[1]);
         if (args[0] == "--native-drawer-transparency")
             return RunNativeDrawerTransparencyChild(args[1]);
+        if (args[0] == "--emit-orca-stream")
+            return RunEmitOrcaStreamChild(args[1]);
         if (args[0] == "--slow-cli")
         {
             var file = args[Array.IndexOf(args, "--body-file") + 1];

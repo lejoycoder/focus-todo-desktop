@@ -7,6 +7,13 @@ namespace FocusTodo.Desktop;
 
 public static class Program
 {
+    public const long DesktopSkiaMaxGpuResourceBytes = 16 * 1024 * 1024;
+
+    public static SkiaOptions CreateDesktopSkiaOptions() => new()
+    {
+        MaxGpuResourceSizeBytes = DesktopSkiaMaxGpuResourceBytes
+    };
+
     public static AppBuilder Headless() => AppBuilder.Configure<App>().UseSkia()
         .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
 
@@ -41,6 +48,7 @@ public static class Program
                 NativeDesktop = true,
                 RegisterWakeHandler = wake.Bind
             }).UsePlatformDetect()
+              .With(CreateDesktopSkiaOptions())
               .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
         }
         catch (Exception e)

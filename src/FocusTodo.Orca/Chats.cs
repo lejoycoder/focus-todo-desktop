@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using FocusTodo.Core;
 
@@ -11,15 +10,13 @@ public sealed partial class OrcaCatalog
 {
     private readonly Cache<Chat[]> chats = new(clock, 10);
     public Task<Chat[]> ChatsAsync() => chats.Get(async () =>
-        (await LocalAsync(ReadChatsAsync)).OrderByDescending(c => c.Activity).ToArray());
+        (await LocalAsync(bot => RunThrottledAsync(() => ReadChatsAsync(bot)))).OrderByDescending(c => c.Activity).ToArray());
 
-    internal async Task<Chat[]> ReadChatsAsync(BotRef bot)
-    {
-        var result = await cli.CallAsync("bot", "chats", "--bot", bot.Name);
-        return result.Rows("chats").Where(c => c["id"].Word() != null && !c["closed"].Flag())
-            .Select(c => new Chat(bot, c["id"].Word()!, c["title"].Word(), c["lastActivityAt"].Number(),
-                c["lastAsked"].Word(), c["home"].Flag())).ToArray();
-    }
+    internal Task<Chat[]> ReadChatsAsync(BotRef bot) => cli.CallAsync(result =>
+        result.Rows("chats").Where(c => c.Prop("id").Word() != null && !c.Prop("closed").Flag())
+            .Select(c => new Chat(bot, c.Prop("id").Word()!, c.Prop("title").Word(), c.Prop("lastActivityAt").Number(),
+                c.Prop("lastAsked").Word(), c.Prop("home").Flag())).ToArray(),
+        "bot", "chats", "--bot", bot.Name);
 }
 
 public sealed partial class OrcaBridge
@@ -80,18 +77,17 @@ public sealed partial class OrcaBridge
             var before = !resume && bot.Server == null ? await ProbeAsync(bot) : null;
             var started = Now;
             var result = await SubmitAsync(bot, target, payload);
-            var id = target ?? result?["chatId"].Word() ?? (result?["chat"] as JsonObject)?["id"].Word()
-                ?? result?["newChatId"].Word() ?? result?["targetChatId"].Word();
+            var id = target ?? result.ChatId;
             if (id == null && bot.Server == null) id = await DiscoverAsync(bot, before, started, payload);
             if (!resume && id != null)
             {
                 List<string> args = ["chat", "rename"];
                 if (bot.Server != null) args.AddRange(["--environment", bot.Server]);
                 args.AddRange(["--session", Regex.Replace(id, "^chat:", ""), "--name", payload.Title]);
-                try { await cli.CallAsync(args.ToArray()); }
+                try { await cli.CallAsync(_ => 0, args.ToArray()); }
                 catch (OrcaException ex) { Trace.WriteLine(ex); }
             }
-            var messageId = result?["messageId"].Word() ?? (result?["message"] as JsonObject)?["id"].Word() ?? result?["id"].Word();
+            var messageId = result.MessageId;
             var chat = new BotChatLink(bot.Name, Now)
             {
                 BotId = bot.Id, Server = bot.Server, ChatId = id, Title = payload.Title, MessageId = messageId
@@ -116,7 +112,9 @@ public sealed partial class OrcaBridge
         finally { sending.TryRemove(todo.Id, out _); }
     }
 
-    private async Task<JsonObject?> SubmitAsync(BotRef bot, string? target, SendPayload payload)
+    private readonly record struct SubmitResult(string? ChatId, string? MessageId);
+
+    private async Task<SubmitResult> SubmitAsync(BotRef bot, string? target, SendPayload payload)
     {
         List<string> args = ["orchestration", "send", "--from", "todo"];
         if (bot.Server != null) args.AddRange(["--on", bot.Server]);
@@ -130,7 +128,10 @@ public sealed partial class OrcaBridge
                 await File.WriteAllTextAsync(file, payload.Body, cli.Stopping);
                 args.AddRange(["--body-file", file]);
             }
-            return await cli.CallAsync([.. args, "--full"]) as JsonObject;
+            return await cli.CallAsync(el => new SubmitResult(
+                el.Prop("chatId").Word() ?? el.Prop("chat").Prop("id").Word() ?? el.Prop("newChatId").Word() ?? el.Prop("targetChatId").Word(),
+                el.Prop("messageId").Word() ?? el.Prop("message").Prop("id").Word() ?? el.Prop("id").Word()),
+                [.. args, "--full"]);
         }
         finally
         {

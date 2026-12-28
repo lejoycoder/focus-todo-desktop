@@ -3978,4 +3978,75 @@ public class ViewTests : IDisposable
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public async Task BindItemPickerLoadsActiveItemsFirstAndFetchesClosedWhenChecked()
+    {
+        List<string> calls = [];
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd =>
+        {
+            calls.Add(cmd);
+            return cmd switch
+            {
+                "bot list --json" => """{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a"},{"name":"Beta","id":"b"}]}}""",
+                "bot item list --bot Alpha --json" => """{"ok":true,"result":{"items":[{"uid":"a-open","number":1,"status":"in_progress","title":"活跃事项"}]}}""",
+                "bot item list --bot Beta --json" => """{"ok":true,"result":{"items":[]}}""",
+                "bot item list --bot Alpha --all --limit 100 --json" => """{"ok":true,"result":{"items":[{"uid":"a-open","number":1,"status":"in_progress","title":"活跃事项"},{"uid":"a-done","number":2,"status":"done","title":"已结历史事项"}]}}""",
+                "bot item list --bot Beta --all --limit 100 --json" => """{"ok":true,"result":{"items":[]}}""",
+                _ => """{"ok":true,"result":{}}"""
+            };
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t1", "待绑定任务", 1));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+            Pump();
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var bindItem = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "绑定 Item"));
+            Click(window, bindItem);
+
+            // Wait for initial active-only picker load
+            var deadline = Environment.TickCount64 + 3000;
+            ListBox? results = null;
+            while (Environment.TickCount64 < deadline)
+            {
+                Pump();
+                results = view.FindControl<StackPanel>("Dialog")?.GetVisualDescendants().OfType<ListBox>().FirstOrDefault();
+                if (results != null && results.Items.Count == 1) break;
+                await Task.Delay(15);
+            }
+            Assert.NotNull(results);
+            Assert.Single(results!.Items);
+            Assert.DoesNotContain(calls, c => c.Contains("--all"));
+
+            // Check "显示已完成和已取消的事项" -> triggers on-demand --all --limit 100 load
+            var includeClosed = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<CheckBox>()
+                .Single(cb => Equals(cb.Content, "显示已完成和已取消的事项"));
+            includeClosed.IsChecked = true;
+            deadline = Environment.TickCount64 + 3000;
+            while (Environment.TickCount64 < deadline)
+            {
+                Pump();
+                if (results.Items.Count == 2) break;
+                await Task.Delay(15);
+            }
+            Assert.Equal(2, results.Items.Count);
+            Assert.Contains("bot item list --bot Alpha --all --limit 100 --json", calls);
+            Assert.Contains("bot item list --bot Beta --all --limit 100 --json", calls);
+        }
+        finally { window.Close(); }
+    }
 }

@@ -42,7 +42,7 @@ public class OrcaTests : IDisposable
             return p.ArgumentList.ToArray() switch
             {
                 ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a","paused":true},{"name":"B","id":"b","agent":"x"},{"id":"c","name":"A","server":{"on":"lab"}}]}"""),
-                ["bot", "item", "list", "--bot", "A", "--all", "--limit", "100", "--json"] => Ok("""
+                ["bot", "item", "list", "--bot", "A", "--json"] => Ok("""
                     {"items":[{"number":3,"uid":"u","status":"needs_you","question":{"gist":"ask","decisions":[{},{"prompt":"Which  one?"}],"text":"one  \n\n\n two"}}]}
                     """),
                 _ => throw new IOException()
@@ -319,7 +319,7 @@ public class OrcaTests : IDisposable
     }
 
     [Fact]
-    public async Task MissingItemLookupSharesFifteenSecondCacheAndSkipsArchived()
+    public async Task MissingItemLookupSharesTwentySecondCacheAndSkipsArchived()
     {
         int calls = 0;
         var catalog = new OrcaCatalog(new(new Runner(p =>
@@ -333,12 +333,15 @@ public class OrcaTests : IDisposable
         var item = Assert.Single(await catalog.ItemsAsync(todos));
         Assert.Equal("Need input", item.Summary);
         Assert.Null(item.Detail);
-        clock.Advance(TimeSpan.FromSeconds(14));
+        clock.Advance(TimeSpan.FromSeconds(19));
         await catalog.ItemsAsync(todos);
         Assert.Equal(2, calls);
         clock.Advance(TimeSpan.FromSeconds(1));
         await catalog.ItemsAsync(todos);
-        Assert.Equal(4, calls);
+        Assert.Equal(3, calls); // Item lookup expired at 20s while bot list remains cached for 60s.
+        clock.Advance(TimeSpan.FromSeconds(40));
+        await catalog.ItemsAsync(todos);
+        Assert.Equal(5, calls); // Both bot list (60s) and item lookup (20s) expired.
     }
 
     [Fact]
@@ -587,5 +590,281 @@ public class OrcaTests : IDisposable
         Assert.Equal("bot chats open chat:created-1 --bot A --focus --json", calls.Last());
         Assert.Equal(2, focuses);
         Assert.DoesNotContain(calls, c => c.Contains("--new-window"));
+    }
+
+    private static ProcessStartInfo EmitStreamProcess(string mode) => new("dotnet")
+    {
+        ArgumentList = { typeof(DesktopLifetimeTests).Assembly.Location, "--emit-orca-stream", mode },
+        UseShellExecute = false,
+        CreateNoWindow = true,
+        RedirectStandardOutput = true,
+        RedirectStandardError = true
+    };
+
+    [Fact]
+    public async Task ProcessRunnerStreamsLargeJsonWithSupplementaryUtf8AcrossChunkBoundaries()
+    {
+        IProcessRunner runner = new ProcessRunner();
+        using var doc = await runner.RunJsonAsync(EmitStreamProcess("large-utf8"), CancellationToken.None);
+        var items = doc.RootElement.GetProperty("result").GetProperty("items");
+        Assert.Equal(600, items.GetArrayLength());
+        Assert.StartsWith("测试𠀀𠮷𪚥😀边界-", items[0].GetProperty("title").GetString());
+        Assert.StartsWith("测试𠀀𠮷𪚥😀边界-", items[599].GetProperty("title").GetString());
+        Assert.EndsWith("-599", items[599].GetProperty("title").GetString());
+    }
+
+    [Fact]
+    public async Task ProcessRunnerReportsEmptyOutputNonJsonNonZeroExitAndOverflow()
+    {
+        IProcessRunner runner = new ProcessRunner();
+
+        var emptyOk = await Assert.ThrowsAsync<OrcaException>(() => runner.RunJsonAsync(EmitStreamProcess("empty-ok"), CancellationToken.None));
+        Assert.Contains("无响应", emptyOk.Message);
+
+        var emptyErr = await Assert.ThrowsAsync<OrcaException>(() => runner.RunJsonAsync(EmitStreamProcess("empty-err"), CancellationToken.None));
+        Assert.Contains("2", emptyErr.Message);
+        Assert.Contains("daemon unavailable", emptyErr.Message);
+
+        var badOk = await Assert.ThrowsAsync<OrcaException>(() => runner.RunJsonAsync(EmitStreamProcess("bad-json-ok"), CancellationToken.None));
+        Assert.Contains("JSON", badOk.Message);
+
+        var badErr = await Assert.ThrowsAsync<OrcaException>(() => runner.RunJsonAsync(EmitStreamProcess("bad-json-err"), CancellationToken.None));
+        Assert.Contains("JSON", badErr.Message);
+        Assert.Contains("3", badErr.Message);
+        Assert.Contains("segfault", badErr.Message);
+
+        using (var errDoc = await runner.RunJsonAsync(EmitStreamProcess("orca-error-exit1"), CancellationToken.None))
+        {
+            Assert.False(errDoc.RootElement.GetProperty("ok").GetBoolean());
+            Assert.Equal("NOT_FOUND", errDoc.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+
+        var unexpectedExit = await Assert.ThrowsAsync<OrcaException>(() => runner.RunJsonAsync(EmitStreamProcess("nonzero-unexpected-json"), CancellationToken.None));
+        Assert.Contains("4", unexpectedExit.Message);
+        Assert.Contains("aborted", unexpectedExit.Message);
+
+        var overflow = await Assert.ThrowsAsync<OrcaException>(() => runner.RunJsonAsync(EmitStreamProcess("overflow"), CancellationToken.None));
+        Assert.Contains("16 MB", overflow.Message);
+    }
+
+    [Fact]
+    public async Task SyncQueriesOnlyBoundLocalBotsActiveItemsAndSkipsWhenUnbound()
+    {
+        List<string> calls = [];
+        var catalog = new OrcaCatalog(new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a"},{"name":"B","id":"b"},{"name":"C","id":"c"}]}"""),
+                ["bot", "item", "list", "--bot", "A", "--json"] => Ok("""{"items":[{"uid":"u1","number":1,"status":"in_progress"}]}"""),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        // No non-archived bound todos -> 0 CLI calls at all (skips bot list too).
+        Todo[] unboundTodos =
+        [
+            new("plain", "no bot"),
+            new("archived", "done long ago") { ArchivedAt = 100, BotItem = new("B", 2) { Uid = "u2" } },
+            new("remote", "remote only") { BotChat = new("C", 1) { Server = "lab", ChatId = "c1" } }
+        ];
+        Assert.Empty(await catalog.ItemsAsync(unboundTodos, onlyBoundBots: true));
+        Assert.Empty(calls);
+
+        // With one active bound bot (A), only A is queried and without --all / --limit.
+        Todo[] boundTodos =
+        [
+            .. unboundTodos,
+            new("active", "bound to A") { BotItem = new("A", 1) { Uid = "u1", Status = "in_progress" } }
+        ];
+        var items = await catalog.ItemsAsync(boundTodos, onlyBoundBots: true);
+        Assert.Single(items);
+        Assert.Equal(["bot list --json", "bot item list --bot A --json"], calls);
+    }
+
+    [Fact]
+    public async Task ActiveSyncFetchesMissingOpenItemOnceAndSkipsShowForAlreadyClosedItems()
+    {
+        List<string> calls = [];
+        var catalog = new OrcaCatalog(new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a"}]}"""),
+                ["bot", "item", "list", "--bot", "A", "--json"] => Ok("""{"items":[]}"""),
+                ["bot", "item", "show", "u-open", "--json"] => Ok("""{"item":{"uid":"u-open","number":1,"owner":{"name":"A"},"status":"done","updatedAt":20}}"""),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        Todo[] todos =
+        [
+            new("t1", "was open") { BotItem = new("A", 1) { Uid = "u-open", Status = "in_progress" } },
+            new("t2", "already done") { BotItem = new("A", 2) { Uid = "u-done", Status = "done" } },
+            new("t3", "already canceled") { BotItem = new("A", 3) { Uid = "u-canceled", Status = "canceled" } }
+        ];
+        var items = await catalog.ItemsAsync(todos, onlyBoundBots: true, includeClosed: false);
+        var found = Assert.Single(items);
+        Assert.Equal("u-open", found.Uid);
+        Assert.Equal("done", found.Status);
+        Assert.Equal(["bot list --json", "bot item list --bot A --json", "bot item show u-open --json"], calls);
+    }
+
+    [Fact]
+    public async Task PickerQueriesAllLocalBotsActiveFirstAndLoadsClosedOnDemand()
+    {
+        List<string> calls = [];
+        var catalog = new OrcaCatalog(new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Add(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"A","id":"a"},{"name":"B","id":"b"}]}"""),
+                ["bot", "item", "list", "--bot", "A", "--json"] => Ok("""{"items":[{"uid":"a1","number":1,"status":"in_progress"}]}"""),
+                ["bot", "item", "list", "--bot", "B", "--json"] => Ok("""{"items":[{"uid":"b1","number":2,"status":"needs_you"}]}"""),
+                ["bot", "item", "list", "--bot", "A", "--all", "--limit", "100", "--json"] => Ok("""{"items":[{"uid":"a1","number":1,"status":"in_progress"},{"uid":"a2","number":3,"status":"done"}]}"""),
+                ["bot", "item", "list", "--bot", "B", "--all", "--limit", "100", "--json"] => Ok("""{"items":[{"uid":"b1","number":2,"status":"needs_you"}]}"""),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        var active = await catalog.ItemsAsync([], onlyBoundBots: false, includeClosed: false);
+        Assert.Equal(2, active.Length);
+        Assert.DoesNotContain(calls, c => c.Contains("--all"));
+
+        var all = await catalog.ItemsAsync([], onlyBoundBots: false, includeClosed: true);
+        Assert.Equal(3, all.Length);
+        Assert.Contains(all, i => i.Uid == "a2" && i.Status == "done");
+        Assert.Contains("bot item list --bot A --all --limit 100 --json", calls);
+        Assert.Contains("bot item list --bot B --all --limit 100 --json", calls);
+    }
+
+    sealed class ConcurrencyTrackingRunner : IProcessRunner
+    {
+        private int inFlight;
+        private int peak;
+        public int PeakConcurrency => Volatile.Read(ref peak);
+        public int ItemListCalls;
+
+        public async Task<string> RunAsync(ProcessStartInfo info, CancellationToken token)
+        {
+            var args = info.ArgumentList.ToArray();
+            if (args is ["bot", "list", "--json"])
+            {
+                var bots = string.Join(",", Enumerable.Range(0, 8).Select(i => "{\"name\":\"Bot" + i + "\",\"id\":\"b" + i + "\"}"));
+                return "{\"ok\":true,\"result\":{\"bots\":[" + bots + "]}}";
+            }
+
+            Interlocked.Increment(ref ItemListCalls);
+            int active = Interlocked.Increment(ref inFlight);
+            int observed;
+            do { observed = Volatile.Read(ref peak); }
+            while (active > observed && Interlocked.CompareExchange(ref peak, active, observed) != observed);
+            try
+            {
+                await Task.Delay(35, token);
+                var bot = args[4];
+                return "{\"ok\":true,\"result\":{\"items\":[{\"uid\":\"u-" + bot + "\",\"number\":1,\"status\":\"in_progress\"}]}}";
+            }
+            finally { Interlocked.Decrement(ref inFlight); }
+        }
+    }
+
+    [Fact]
+    public async Task CatalogThrottlesConcurrentBotQueriesToMaxConcurrency()
+    {
+        var runner = new ConcurrencyTrackingRunner();
+        var catalog = new OrcaCatalog(new(runner), clock);
+        var items = await catalog.ItemsAsync([], onlyBoundBots: false, includeClosed: false);
+        Assert.Equal(8, items.Length);
+        Assert.Equal(8, runner.ItemListCalls);
+        Assert.InRange(runner.PeakConcurrency, 2, OrcaCatalog.DefaultMaxConcurrency);
+    }
+
+    [Fact]
+    public async Task CatalogCachesBotsForSixtySecondsAndItemsForTwentySeconds()
+    {
+        int botCalls = 0, itemCalls = 0;
+        var catalog = new OrcaCatalog(new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            if (args is ["bot", "list", "--json"])
+            {
+                botCalls++;
+                return Ok("""{"bots":[{"name":"A","id":"a"}]}""");
+            }
+            itemCalls++;
+            return Ok("""{"items":[{"uid":"u1","number":1,"status":"in_progress"}]}""");
+        })), clock);
+        Todo[] todos = [new("t1", "task") { BotItem = new("A", 1) { Uid = "u1", Status = "in_progress" } }];
+
+        await catalog.ItemsAsync(todos, onlyBoundBots: true);
+        Assert.Equal((1, 1), (botCalls, itemCalls));
+
+        clock.Advance(TimeSpan.FromSeconds(19));
+        await catalog.ItemsAsync(todos, onlyBoundBots: true);
+        Assert.Equal((1, 1), (botCalls, itemCalls));
+
+        clock.Advance(TimeSpan.FromSeconds(1)); // t = 20s: items expire, bots still cached!
+        await catalog.ItemsAsync(todos, onlyBoundBots: true);
+        Assert.Equal((1, 2), (botCalls, itemCalls));
+
+        clock.Advance(TimeSpan.FromSeconds(39)); // t = 59s: items expire again, bots still cached!
+        await catalog.ItemsAsync(todos, onlyBoundBots: true);
+        Assert.Equal((1, 3), (botCalls, itemCalls));
+
+        clock.Advance(TimeSpan.FromSeconds(21)); // t = 80s (>= 60s): both expire!
+        await catalog.ItemsAsync(todos, onlyBoundBots: true);
+        Assert.Equal((2, 4), (botCalls, itemCalls));
+    }
+
+    [Fact]
+    public async Task SyncSkipsStoreLockAndDiskWriteWhenSnapshotUnchanged()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new()
+        {
+            Todos = [new("t1", "task") { BotItem = new("A", 1) { Uid = "u1", Status = "in_progress", UpdatedAt = 10 } }]
+        });
+        var payload = """{"items":[{"uid":"u1","number":1,"status":"in_progress","title":"Demo","updatedAt":10}]}""";
+        var bridge = new OrcaBridge(repo, new(new Runner(p => Ok(p.ArgumentList[1] == "list"
+            ? """{"bots":[{"name":"A","id":"a"}]}""" : payload))), clock);
+
+        Assert.True(await bridge.SyncAsync(false));
+        var stampBefore = File.GetLastWriteTimeUtc(paths.StoreFile);
+
+        // Hold the real shared store.lock: an unchanged sync MUST NOT block on store.lock or write disk.
+        var heldLock = await StoreLock.AcquireAsync(paths);
+        try
+        {
+            clock.Advance(TimeSpan.FromSeconds(20));
+            var unchanged = await bridge.SyncAsync(false).WaitAsync(TimeSpan.FromSeconds(1));
+            Assert.False(unchanged);
+            Assert.Equal(stampBefore, File.GetLastWriteTimeUtc(paths.StoreFile));
+
+            // When remote state actually changes, sync acquires store.lock and persists once lock is released.
+            payload = """{"items":[{"uid":"u1","number":1,"status":"needs_you","title":"Demo","updatedAt":20,"question":{"gist":"Please approve"}}]}""";
+            clock.Advance(TimeSpan.FromSeconds(20));
+            var changingSync = bridge.SyncAsync(false);
+            await Task.Delay(80);
+            Assert.False(changingSync.IsCompleted);
+
+            await heldLock.DisposeAsync();
+            heldLock = null;
+
+            Assert.True(await changingSync.WaitAsync(TimeSpan.FromSeconds(3)));
+            var updated = (await repo.ReadAsync()).Todos.Single().BotItem!;
+            Assert.Equal("needs_you", updated.Status);
+            Assert.Equal("Please approve", updated.Summary);
+        }
+        finally
+        {
+            if (heldLock != null) await heldLock.DisposeAsync();
+        }
     }
 }

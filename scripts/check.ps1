@@ -32,9 +32,23 @@ try {
 
     $publishDir = Join-Path $temp.FullName 'publish'
     & (Join-Path $PSScriptRoot 'publish.ps1') -OutputDir $publishDir
-    foreach ($artifact in 'FocusTodo.Desktop.exe','focus-todo.exe','FocusTodo.Core.dll') {
+    foreach ($artifact in 'FocusTodo.Desktop.exe','focus-todo.exe','FocusTodo.Core.dll','FocusTodo.Desktop.runtimeconfig.json') {
         $item = Get-Item -LiteralPath (Join-Path $publishDir $artifact)
         if ($item.Length -eq 0) { throw "Empty published artifact $artifact" }
+    }
+    $coreCopies = @(Get-ChildItem -LiteralPath $publishDir -Recurse -Filter 'FocusTodo.Core.dll')
+    if ($coreCopies.Count -ne 1) { throw "Expected single shared FocusTodo.Core.dll, found $($coreCopies.Count)." }
+    $nonWinNative = @(Get-ChildItem -LiteralPath $publishDir -Recurse -File | Where-Object { $_.Extension -in '.so', '.dylib' })
+    if ($nonWinNative.Count -ne 0) { throw "Unexpected non-Windows native libraries in publish output: $($nonWinNative.Name -join ', ')" }
+    $publishRuntimes = Join-Path $publishDir 'runtimes'
+    if (Test-Path -LiteralPath $publishRuntimes) {
+        $otherRids = @(Get-ChildItem -LiteralPath $publishRuntimes -Directory | Where-Object { $_.Name -ne 'win-x64' })
+        if ($otherRids.Count -ne 0) { throw "Unexpected non-win-x64 runtimes in publish output: $($otherRids.Name -join ', ')" }
+    }
+    $runtimeCfg = Get-Content -LiteralPath (Join-Path $publishDir 'FocusTodo.Desktop.runtimeconfig.json') -Raw | ConvertFrom-Json
+    $gcProps = $runtimeCfg.runtimeOptions.configProperties
+    if ($gcProps.'System.GC.DynamicAdaptationMode' -ne 1 -or $gcProps.'System.GC.ConserveMemory' -ne 9) {
+        throw 'Published FocusTodo.Desktop.runtimeconfig.json missing expected GC memory conservation properties.'
     }
 
     $cliSmokeDir = Join-Path $temp.FullName 'cli-smoke'

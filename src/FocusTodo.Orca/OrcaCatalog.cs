@@ -1,4 +1,5 @@
-using System.Text.Json.Nodes;
+using System.Collections.Concurrent;
+using System.Text.Json;
 using FocusTodo.Core;
 
 namespace FocusTodo.Orca;
@@ -32,33 +33,77 @@ internal sealed class Cache<T>(TimeProvider clock, int seconds)
     }
 }
 
-public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock)
+public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock, int maxConcurrency = OrcaCatalog.DefaultMaxConcurrency)
 {
-    private readonly Cache<AvailableBot[]> bots = new(clock, 15);
-    private sealed record Page(BotItemLink[] Listed)
-    {
-        public readonly System.Collections.Concurrent.ConcurrentDictionary<(string?, string, long), Lazy<Task<BotItemLink?>>> Lookups = new();
-    }
-    private readonly Cache<Page> items = new(clock, 15);
-    public void ExpireItems() => items.Expire();
+    public const int BotsCacheSeconds = 60;
+    public const int ItemsCacheSeconds = 20;
+    public const int DefaultMaxConcurrency = 3;
 
-    public Task<AvailableBot[]> BotsAsync() => bots.Get(async () =>
+    private readonly Cache<AvailableBot[]> bots = new(clock, BotsCacheSeconds);
+    private readonly SemaphoreSlim concurrencyGate = new(Math.Max(1, maxConcurrency), Math.Max(1, maxConcurrency));
+
+    private sealed class BotItemCacheKeyComparer : IEqualityComparer<(string BotName, bool IncludeClosed)>
     {
-        var result = await cli.CallAsync("bot", "list");
+        public static readonly BotItemCacheKeyComparer Instance = new();
+        public bool Equals((string BotName, bool IncludeClosed) x, (string BotName, bool IncludeClosed) y) =>
+            x.IncludeClosed == y.IncludeClosed &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.BotName, y.BotName);
+        public int GetHashCode((string BotName, bool IncludeClosed) obj) =>
+            HashCode.Combine(StringComparer.OrdinalIgnoreCase.GetHashCode(obj.BotName), obj.IncludeClosed);
+    }
+
+    private sealed class LookupKeyComparer : IEqualityComparer<(string? Uid, string BotName, long ItemNumber)>
+    {
+        public static readonly LookupKeyComparer Instance = new();
+        public bool Equals((string? Uid, string BotName, long ItemNumber) x, (string? Uid, string BotName, long ItemNumber) y) =>
+            x.ItemNumber == y.ItemNumber &&
+            string.Equals(x.Uid, y.Uid, StringComparison.Ordinal) &&
+            StringComparer.OrdinalIgnoreCase.Equals(x.BotName, y.BotName);
+        public int GetHashCode((string? Uid, string BotName, long ItemNumber) obj) =>
+            HashCode.Combine(obj.Uid, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.BotName), obj.ItemNumber);
+    }
+
+    private readonly ConcurrentDictionary<(string BotName, bool IncludeClosed), Cache<BotItemLink[]>> botItems =
+        new(BotItemCacheKeyComparer.Instance);
+    private readonly ConcurrentDictionary<(string? Uid, string BotName, long ItemNumber), Cache<BotItemLink?>> itemLookups =
+        new(LookupKeyComparer.Instance);
+
+    public void ExpireItems()
+    {
+        botItems.Clear();
+        itemLookups.Clear();
+    }
+
+    public void ExpireAll()
+    {
+        bots.Expire();
+        ExpireItems();
+    }
+
+    public Task<AvailableBot[]> BotsAsync() => bots.Get(() => cli.CallAsync(result =>
+    {
         List<AvailableBot> list = [];
         foreach (var row in result.Rows("bots"))
         {
-            if (row["id"].Word() is not string id || row["name"].Word() is not string name) continue;
-            var obj = row["server"] as JsonObject;
-            var server = row["server"].Word() ?? obj?["on"].Word() ?? obj?["name"].Word();
-            list.Add(new(new(name, id, server), row["agent"].Word(), row["paused"].Flag()));
+            if (row.Prop("id").Word() is not string id || row.Prop("name").Word() is not string name) continue;
+            var serverProp = row.Prop("server");
+            var server = serverProp.Word() ?? serverProp.Prop("on").Word() ?? serverProp.Prop("name").Word();
+            list.Add(new(new(name, id, server), row.Prop("agent").Word(), row.Prop("paused").Flag()));
         }
         return list.ToArray();
-    });
+    }, "bot", "list"));
 
-    private async Task<T[]> LocalAsync<T>(Func<BotRef, Task<T[]>> fetch)
+    private async Task<T> RunThrottledAsync<T>(Func<Task<T>> work)
     {
-        var local = (await BotsAsync()).Where(b => b.Bot.Server == null);
+        await concurrencyGate.WaitAsync(cli.Stopping);
+        try { return await work(); }
+        finally { concurrencyGate.Release(); }
+    }
+
+    private async Task<T[]> LocalAsync<T>(Func<BotRef, Task<T[]>> fetch, IReadOnlySet<string>? allowedBots = null)
+    {
+        var local = (await BotsAsync())
+            .Where(b => b.Bot.Server == null && (allowedBots == null || allowedBots.Contains(b.Bot.Name)));
         var groups = await Task.WhenAll(local.Select(async b =>
         {
             try { return await fetch(b.Bot); }
@@ -71,30 +116,65 @@ public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock)
         ? link.Uid == item.Uid
         : link.ItemNumber == item.ItemNumber && link.BotName.Equals(item.BotName, StringComparison.OrdinalIgnoreCase);
 
-    public async Task<BotItemLink?> ShowAsync(BotItemLink link)
+    public Task<BotItemLink?> ShowAsync(BotItemLink link) => cli.CallAsync(result =>
     {
-        var result = await cli.CallAsync("bot", "item", "show", link.Uid ?? link.ItemNumber.ToString()) as JsonObject;
-        var raw = result?["item"] as JsonObject ?? result;
-        var item = raw == null ? null : ItemParser.Parse(raw, link.Uid != null ? link.BotName : null);
+        var itemProp = result.Prop("item");
+        var raw = itemProp.ValueKind == JsonValueKind.Object ? itemProp : result;
+        var item = raw.ValueKind == JsonValueKind.Object ? ItemParser.Parse(raw, link.Uid != null ? link.BotName : null) : null;
         return item != null && Matches(link, item) ? item : null;
+    }, "bot", "item", "show", link.Uid ?? link.ItemNumber.ToString());
+
+    internal static HashSet<string> CollectBoundLocalBots(IEnumerable<Todo> todos)
+    {
+        var bound = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var todo in todos)
+        {
+            if (todo.ArchivedAt != null) continue;
+            if (todo.BotItem is { } link && !string.IsNullOrWhiteSpace(link.BotName))
+                bound.Add(link.BotName);
+            else if (todo.BotChat is { Server: null, AutoBindSuppressed: false, ChatId: not null } chat &&
+                     !string.IsNullOrWhiteSpace(chat.BotName))
+                bound.Add(chat.BotName);
+        }
+        return bound;
     }
 
-    public async Task<BotItemLink[]> ItemsAsync(IEnumerable<Todo> todos)
+    private Task<BotItemLink[]> FetchBotItemsAsync(BotRef bot, bool includeClosed)
     {
-        var page = await items.Get(async () => new Page(await LocalAsync(async bot =>
+        var cache = botItems.GetOrAdd((bot.Name, includeClosed), _ => new Cache<BotItemLink[]>(clock, ItemsCacheSeconds));
+        return cache.Get(() => RunThrottledAsync(() => includeClosed
+            ? cli.CallAsync(result =>
+                result.Rows("items").Select(row => ItemParser.Parse(row, bot.Name)).OfType<BotItemLink>().ToArray(),
+                "bot", "item", "list", "--bot", bot.Name, "--all", "--limit", "100")
+            : cli.CallAsync(result =>
+                result.Rows("items").Select(row => ItemParser.Parse(row, bot.Name)).OfType<BotItemLink>().ToArray(),
+                "bot", "item", "list", "--bot", bot.Name)));
+    }
+
+    public async Task<BotItemLink[]> ItemsAsync(IEnumerable<Todo> todos, bool onlyBoundBots = false, bool includeClosed = false)
+    {
+        var todoList = todos as IReadOnlyCollection<Todo> ?? todos.ToArray();
+        HashSet<string>? targetBots = null;
+        if (onlyBoundBots)
         {
-            var result = await cli.CallAsync("bot", "item", "list", "--bot", bot.Name, "--all", "--limit", "100");
-            return result.Rows("items").Select(row => ItemParser.Parse(row, bot.Name)).OfType<BotItemLink>().ToArray();
-        })));
-        var listed = page.Listed;
-        var missing = todos.Where(t => t.ArchivedAt == null).Select(t => t.BotItem).OfType<BotItemLink>()
-            .Where(link => !listed.Any(i => Matches(link, i))).DistinctBy(i => (i.Uid, i.BotName, i.ItemNumber));
+            targetBots = CollectBoundLocalBots(todoList);
+            if (targetBots.Count == 0) return [];
+        }
+
+        var listed = await LocalAsync(bot => FetchBotItemsAsync(bot, includeClosed), targetBots);
+        var missing = todoList
+            .Where(t => t.ArchivedAt == null)
+            .Select(t => t.BotItem)
+            .OfType<BotItemLink>()
+            .Where(link => (includeClosed || link.Status is not ("done" or "canceled")) && !listed.Any(i => Matches(link, i)))
+            .DistinctBy(i => (i.Uid, i.BotName.ToLowerInvariant(), i.ItemNumber));
         var extra = await Task.WhenAll(missing.Select(async link =>
         {
             try
             {
-                return await page.Lookups.GetOrAdd((link.Uid, link.BotName, link.ItemNumber),
-                    _ => new(() => ShowAsync(link))).Value;
+                var lookupCache = itemLookups.GetOrAdd((link.Uid, link.BotName, link.ItemNumber),
+                    _ => new Cache<BotItemLink?>(clock, ItemsCacheSeconds));
+                return await lookupCache.Get(() => RunThrottledAsync(() => ShowAsync(link)));
             }
             catch (OrcaException e) { System.Diagnostics.Trace.WriteLine(e); return null; }
         }));

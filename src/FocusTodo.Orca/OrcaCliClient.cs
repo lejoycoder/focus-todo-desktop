@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace FocusTodo.Orca;
@@ -7,20 +8,105 @@ namespace FocusTodo.Orca;
 public interface IProcessRunner
 {
     Task<string> RunAsync(ProcessStartInfo info, CancellationToken token);
+
+    async Task<JsonDocument> RunJsonAsync(ProcessStartInfo info, CancellationToken token)
+    {
+        var output = await RunAsync(info, token);
+        if (string.IsNullOrWhiteSpace(output))
+            throw new OrcaException("Orca 无响应，请检查是否运行");
+        try { return JsonDocument.Parse(output); }
+        catch (JsonException) { throw new OrcaException("Orca 返回的 JSON 无效"); }
+    }
 }
 
 public sealed class ProcessRunner : IProcessRunner
 {
-    private static async Task<string> ReadAsync(Stream stream, CancellationToken token)
+    private const int MaxOutputBytes = 16 * 1024 * 1024;
+    private const int MaxStderrChars = 64 * 1024;
+
+    private sealed class BoundedUtf8Stream(Stream inner, int maxBytes) : Stream
     {
-        using var buffer = new MemoryStream();
-        var chunk = new byte[8192];
-        while (await stream.ReadAsync(chunk, token) is int count && count > 0)
+        private long totalBytes;
+        public bool HasNonWhitespace { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        private void Track(ReadOnlySpan<byte> span)
         {
-            if (buffer.Length + count > 16 * 1024 * 1024) throw new OrcaException("Orca 输出超过 16 MB");
-            buffer.Write(chunk, 0, count);
+            totalBytes += span.Length;
+            if (totalBytes > maxBytes) throw new OrcaException("Orca 输出超过 16 MB");
+            if (HasNonWhitespace) return;
+            foreach (var b in span)
+            {
+                if (b is not ((byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n'))
+                {
+                    HasNonWhitespace = true;
+                    break;
+                }
+            }
         }
-        return Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            int read = inner.Read(buffer, offset, count);
+            if (read > 0) Track(buffer.AsSpan(offset, read));
+            return read;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            int read = inner.Read(buffer);
+            if (read > 0) Track(buffer[..read]);
+            return read;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            int read = await inner.ReadAsync(buffer, cancellationToken);
+            if (read > 0) Track(buffer.Span[..read]);
+            return read;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    }
+
+    private static async Task<string> ReadTextAsync(Stream stream, int maxBytes, int maxChars, CancellationToken token)
+    {
+        using var bounded = new BoundedUtf8Stream(stream, maxBytes);
+        using var reader = new StreamReader(bounded, new UTF8Encoding(false, false), detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+        var builder = new StringBuilder();
+        var chunk = new char[4096];
+        while (await reader.ReadAsync(chunk.AsMemory(), token) is int count && count > 0)
+        {
+            if (builder.Length < maxChars)
+                builder.Append(chunk, 0, Math.Min(count, maxChars - builder.Length));
+        }
+        return builder.ToString();
+    }
+
+    private static async Task<(JsonDocument? Doc, JsonException? Error)> ParseStdoutAsync(
+        BoundedUtf8Stream stdoutStream, CancellationToken token)
+    {
+        try
+        {
+            return (await JsonDocument.ParseAsync(stdoutStream, cancellationToken: token), null);
+        }
+        catch (JsonException ex)
+        {
+            // Drain any remaining stdout within the cap so the child process does not block on a full pipe.
+            var discard = new byte[4096];
+            while (await stdoutStream.ReadAsync(discard.AsMemory(), token) > 0) { }
+            return (null, ex);
+        }
     }
 
     public async Task<string> RunAsync(ProcessStartInfo info, CancellationToken token)
@@ -28,15 +114,79 @@ public sealed class ProcessRunner : IProcessRunner
         using var process = Process.Start(info) ?? throw new OrcaException("无法启动 Orca CLI");
         try
         {
-            var stdout = ReadAsync(process.StandardOutput.BaseStream, token);
-            var stderr = ReadAsync(process.StandardError.BaseStream, token);
+            var stdout = ReadTextAsync(process.StandardOutput.BaseStream, MaxOutputBytes, MaxOutputBytes, token);
+            var stderr = ReadTextAsync(process.StandardError.BaseStream, MaxOutputBytes, MaxStderrChars, token);
             // Fail immediately on overflow even if the other pipe is still open.
             var first = await Task.WhenAny(stdout, stderr);
             await first;
             await Task.WhenAll(stdout, stderr);
             await process.WaitForExitAsync(token);
-            if (string.IsNullOrWhiteSpace(await stdout)) throw new OrcaException("Orca 无响应，请检查是否运行 " + await stderr);
-            return await stdout;
+            var output = await stdout;
+            if (string.IsNullOrWhiteSpace(output)) throw new OrcaException("Orca 无响应，请检查是否运行 " + await stderr);
+            return output;
+        }
+        finally
+        {
+            if (!process.HasExited)
+            {
+                process.Kill(true);
+                await process.WaitForExitAsync();
+            }
+        }
+    }
+
+    public async Task<JsonDocument> RunJsonAsync(ProcessStartInfo info, CancellationToken token)
+    {
+        using var process = Process.Start(info) ?? throw new OrcaException("无法启动 Orca CLI");
+        JsonDocument? doc = null;
+        try
+        {
+            using var stdoutStream = new BoundedUtf8Stream(process.StandardOutput.BaseStream, MaxOutputBytes);
+            var stdoutTask = ParseStdoutAsync(stdoutStream, token);
+            var stderrTask = ReadTextAsync(process.StandardError.BaseStream, MaxOutputBytes, MaxStderrChars, token);
+            // Fail immediately on overflow or cancellation even if the other pipe is still open.
+            var first = await Task.WhenAny(stdoutTask, stderrTask);
+            await first;
+            var parsed = await stdoutTask;
+            doc = parsed.Doc;
+            var err = (await stderrTask).Trim();
+            await process.WaitForExitAsync(token);
+            var exitCode = process.ExitCode;
+
+            if (doc == null)
+            {
+                var suffix = err.Length > 0 ? " " + err : "";
+                if (!stdoutStream.HasNonWhitespace)
+                {
+                    throw new OrcaException(exitCode != 0
+                        ? $"Orca 无响应（退出码 {exitCode}），请检查是否运行{suffix}"
+                        : $"Orca 无响应，请检查是否运行{suffix}");
+                }
+                throw new OrcaException(exitCode != 0
+                    ? $"Orca 返回的 JSON 无效（退出码 {exitCode}）{suffix}"
+                    : "Orca 返回的 JSON 无效");
+            }
+
+            if (exitCode != 0)
+            {
+                bool structuredError = doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("ok", out var okProp) &&
+                    okProp.ValueKind == JsonValueKind.False;
+                if (!structuredError)
+                {
+                    var suffix = err.Length > 0 ? " " + err : "";
+                    throw new OrcaException($"Orca CLI 退出异常（退出码 {exitCode}）{suffix}");
+                }
+            }
+
+            var owned = doc;
+            doc = null;
+            return owned;
+        }
+        catch
+        {
+            doc?.Dispose();
+            throw;
         }
         finally
         {
@@ -56,7 +206,17 @@ public sealed class OrcaCliClient(IProcessRunner runner, TimeProvider? clock = n
     internal CancellationToken Stopping { get; private init; }
     public OrcaCliClient WithCancellation(CancellationToken token) => new(runner, clock) { Stopping = token };
 
-    public Task<JsonNode?> CallAsync(params string[] args) => Task.Run(async () =>
+    private static JsonNode? ToJsonNode(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.Undefined or JsonValueKind.Null => null,
+        JsonValueKind.Object => JsonObject.Create(element.Clone()),
+        JsonValueKind.Array => JsonArray.Create(element.Clone()),
+        _ => JsonValue.Create(element.Clone())
+    };
+
+    public Task<JsonNode?> CallAsync(params string[] args) => CallAsync(ToJsonNode, args);
+
+    public Task<T> CallAsync<T>(Func<JsonElement, T> map, params string[] args) => Task.Run(async () =>
     {
         var seconds = args switch
         {
@@ -89,15 +249,17 @@ public sealed class OrcaCliClient(IProcessRunner runner, TimeProvider? clock = n
             foreach (var arg in args) info.ArgumentList.Add(arg);
             info.ArgumentList.Add("--json");
             linked.Token.ThrowIfCancellationRequested();
-            var result = JsonNode.Parse(await runner.RunAsync(info, linked.Token).WaitAsync(timeout.Token)) as JsonObject;
+            using var doc = await runner.RunJsonAsync(info, linked.Token).WaitAsync(timeout.Token);
             Stopping.ThrowIfCancellationRequested();
-            if (result?["ok"].Flag() == true) return result["result"];
-            var error = result?["error"] as JsonObject;
-            throw new OrcaException($"{error?["code"]} {error?["message"] ?? "Orca CLI 调用失败"}".Trim());
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object && root.Prop("ok").Flag())
+                return map(root.Prop("result"));
+            var error = root.Prop("error");
+            throw new OrcaException($"{error.Prop("code").Word()} {error.Prop("message").Word() ?? "Orca CLI 调用失败"}".Trim());
         }
         catch (OperationCanceledException) when (Stopping.IsCancellationRequested) { throw; }
         catch (OperationCanceledException) { throw new OrcaException($"Orca 请求超时（{seconds} 秒）"); }
-        catch (System.Text.Json.JsonException) { throw new OrcaException("Orca 返回的 JSON 无效"); }
+        catch (JsonException) { throw new OrcaException("Orca 返回的 JSON 无效"); }
         catch (OrcaException) { throw; }
         catch (Exception ex) { throw new OrcaException("无法连接 Orca，请确认已安装并运行。 " + ex.Message); }
     }, Stopping);

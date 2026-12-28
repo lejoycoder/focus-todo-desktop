@@ -44,6 +44,8 @@ public sealed class DrawerShell : IDisposable
     private readonly DrawerStateMachine drawer;
     private readonly TimeProvider clock;
     private readonly DrawerSlideController slideController;
+    private readonly HiddenMemoryTrimmer memoryTrimmer;
+    private readonly bool ownsMemoryTrimmer;
     private readonly DispatcherTimer slideTimer = new() { Interval = TimeSpan.FromMilliseconds(8) };
     private readonly TranslateTransform drawerTranslate = new();
     private readonly Grid contentGrid;
@@ -88,6 +90,19 @@ public sealed class DrawerShell : IDisposable
     private int? draggedDrawerWidth;
     private int transitionVersion;
     private bool disposed;
+    private bool effectivelyVisible;
+
+    public bool IsEffectivelyVisible => Volatile.Read(ref effectivelyVisible);
+    public event Action<bool>? VisibilityChanged;
+
+    private void SetEffectivelyVisible(bool visible)
+    {
+        bool changed = Volatile.Read(ref effectivelyVisible) != visible;
+        Volatile.Write(ref effectivelyVisible, visible);
+        if (visible) memoryTrimmer.NotifyVisible();
+        else memoryTrimmer.NotifyHidden();
+        if (changed) VisibilityChanged?.Invoke(visible);
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint
@@ -128,12 +143,15 @@ public sealed class DrawerShell : IDisposable
         MainViewModel vm,
         DrawerStateMachine drawer,
         TimeProvider? clock = null,
-        Platform.IMotionPreference? motionPreference = null)
+        Platform.IMotionPreference? motionPreference = null,
+        HiddenMemoryTrimmer? memoryTrimmer = null)
     {
         this.vm = vm;
         this.drawer = drawer;
         this.clock = clock ?? drawer.Clock;
         MotionPreference = motionPreference ?? new Platform.WindowsMotionPreference();
+        ownsMemoryTrimmer = memoryTrimmer == null;
+        this.memoryTrimmer = memoryTrimmer ?? new HiddenMemoryTrimmer(this.clock);
         slideController = new DrawerSlideController(this.clock, OnSlideCollapseCompleted);
         slideTimer.Tick += (_, _) => StepSlideAnimation();
 
@@ -275,6 +293,13 @@ public sealed class DrawerShell : IDisposable
         {
             if (e.Property == Window.WindowStateProperty || e.Property == Window.OffScreenMarginProperty)
                 View.UpdateWindowChrome(Main.WindowState, Main.OffScreenMargin);
+            if (e.Property == Window.WindowStateProperty && !disposed)
+            {
+                if (Main.WindowState == WindowState.Minimized)
+                    SetEffectivelyVisible(false);
+                else if (drawer.State != DrawerState.Collapsed)
+                    SetEffectivelyVisible(true);
+            }
         };
         save.Tick += async (_, _) => await RememberAsync();
     }
@@ -616,6 +641,7 @@ public sealed class DrawerShell : IDisposable
             return;
         Main.Hide();
         ShowEdge();
+        SetEffectivelyVisible(false);
     }
 
     private void OnModelChanged(object? sender, PropertyChangedEventArgs e)
@@ -665,6 +691,7 @@ public sealed class DrawerShell : IDisposable
 
     public void RestoreAndActivate()
     {
+        SetEffectivelyVisible(true);
         if (drawer.State == DrawerState.Collapsed) drawer.Show();
         if (Main.WindowState == WindowState.Minimized) Main.WindowState = WindowState.Normal;
         if (!Main.IsVisible) Main.Show();
@@ -897,10 +924,12 @@ public sealed class DrawerShell : IDisposable
                     HideEdge();
                 else
                     ShowEdge();
+                SetEffectivelyVisible(false);
             }
         }
         else if (previous == DrawerState.WideWindow)
         {
+            SetEffectivelyVisible(true);
             StopSlideTimer();
             ClearCollapsePointerSuppression();
             lastDrawerPointerPos = null;
@@ -922,6 +951,7 @@ public sealed class DrawerShell : IDisposable
         }
         else
         {
+            SetEffectivelyVisible(true);
             ClearCollapsePointerSuppression();
             HideEdge();
             bool alreadyVisibleDrawer = !isInitial && Main.IsVisible && configuredForDrawer == true &&
@@ -998,6 +1028,7 @@ public sealed class DrawerShell : IDisposable
         StopSlideTimer();
         slideController.SnapTo(visible: false);
         CancelEdgeHoverTimer();
+        if (ownsMemoryTrimmer) memoryTrimmer.Dispose();
         vm.PropertyChanged -= OnModelChanged;
         drawer.Changed -= Apply;
         View.Detach();

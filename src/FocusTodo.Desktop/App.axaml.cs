@@ -32,12 +32,13 @@ public partial class App : Application
         bool exiting = false;
         void Schedule(Func<Task> operation) => Dispatch(() => _ = shell.View.Run(operation));
         var watch = vm.Watch(Schedule, shell.View.Report);
-        ITimer? poll = null, maintenance = null;
+        OrcaSyncScheduler? syncScheduler = null;
+        ITimer? maintenance = null;
         async void Exit()
         {
             if (exiting) return;
             exiting = true;
-            poll?.Dispose();
+            syncScheduler?.Dispose();
             maintenance?.Dispose();
             try
             {
@@ -65,12 +66,30 @@ public partial class App : Application
             }
         }
         if (NativeDesktop) maintenance = vm.StartMaintenance(Schedule);
+        System.ComponentModel.PropertyChangedEventHandler? onVmSettingsChanged = null;
         if (vm.Bridge != null)
         {
-            void Sync() => Schedule(vm.SyncAsync);
-            shell.Main.Activated += (_, _) => Sync();
-            drawer.Changed += () => { if (drawer.State != DrawerState.Collapsed) Sync(); };
-            poll = TimeProvider.System.CreateTimer(_ => Sync(), null, TimeSpan.Zero, TimeSpan.FromSeconds(20));
+            syncScheduler = new OrcaSyncScheduler(
+                TimeProvider.System,
+                () => shell.IsEffectivelyVisible,
+                () => vm.Settings.DueReminders,
+                () =>
+                {
+                    var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    Dispatch(async () =>
+                    {
+                        try { await shell.View.Run(vm.SyncAsync); }
+                        finally { done.TrySetResult(); }
+                    });
+                    return done.Task;
+                });
+            shell.Main.Activated += (_, _) => syncScheduler.NotifyActivated();
+            shell.VisibilityChanged += _ => syncScheduler.NotifyStateChanged();
+            onVmSettingsChanged = (_, e) =>
+            {
+                if (e.PropertyName == nameof(vm.Settings)) syncScheduler.NotifyStateChanged();
+            };
+            vm.PropertyChanged += onVmSettingsChanged;
         }
         shell.Main.Closing += (_, e) =>
         {
@@ -82,6 +101,8 @@ public partial class App : Application
         };
         lifetime.Exit += (_, _) =>
         {
+            if (onVmSettingsChanged != null) vm.PropertyChanged -= onVmSettingsChanged;
+            syncScheduler?.Dispose();
             if (handle != 0) WindowsIntegration.Notify(handle, null);
             integration.Dispose();
             shell.Dispose();
@@ -89,5 +110,6 @@ public partial class App : Application
             drawer.Dispose();
         };
         shell.Start(options.Mode);
+        syncScheduler?.Start();
     }
 }
