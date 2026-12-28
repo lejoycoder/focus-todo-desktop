@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless.XUnit;
@@ -19,6 +21,8 @@ public class UiSlimmingTests
     [AvaloniaFact]
     public void AllAppIconKindsHaveValidNonEmptyVectorGeometry()
     {
+        Assert.Null(typeof(AppIconCatalog).GetMethod("GetGeometry", BindingFlags.Public | BindingFlags.Static));
+
         var kinds = Enum.GetValues<AppIconKind>();
         Assert.Equal(46, kinds.Length);
 
@@ -62,19 +66,46 @@ public class UiSlimmingTests
         window.Show();
         try
         {
-            window.UpdateLayout();
+            byte[] RenderPixels()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                using var bitmap = new RenderTargetBitmap(new PixelSize(64, 64), new Vector(96, 96));
+                bitmap.Render(window);
+                return ReadPixels(bitmap);
+            }
+
+            var initialPixels = RenderPixels();
             Assert.Equal(new Size(16, 16), icon.Bounds.Size);
             Assert.Equal(Brushes.White, icon.Foreground);
+            Assert.True(HasAnyBrightPixel(initialPixels), "Expected AppIcon to draw visible stroke pixels.");
+            var initialDigest = ComputeDigest(initialPixels);
 
-            using var first = new RenderTargetBitmap(new PixelSize(64, 64), new Vector(96, 96));
-            first.Render(window);
-            Assert.True(HasAnyBrightPixel(first), "Expected AppIcon to draw visible stroke pixels.");
-
+            // Switch Kind -> rendered pixel digest must change while still drawing visible stroke pixels.
             icon.Kind = AppIconKind.PanelLeftOpen;
-            window.UpdateLayout();
-            using var second = new RenderTargetBitmap(new PixelSize(64, 64), new Vector(96, 96));
-            second.Render(window);
-            Assert.True(HasAnyBrightPixel(second), "Expected switched AppIcon to draw visible stroke pixels.");
+            var switchedKindPixels = RenderPixels();
+            Assert.True(HasAnyBrightPixel(switchedKindPixels), "Expected switched AppIcon to draw visible stroke pixels.");
+            var switchedKindDigest = ComputeDigest(switchedKindPixels);
+            Assert.NotEqual(initialDigest, switchedKindDigest);
+
+            // Switch Kind back -> rendered pixel digest must restore identically.
+            icon.Kind = AppIconKind.PanelLeftClose;
+            Assert.Equal(initialDigest, ComputeDigest(RenderPixels()));
+
+            // Switch inherited Foreground on host -> icon updates and pixel digest changes.
+            var accentBrush = new SolidColorBrush(Color.FromRgb(0x4E, 0x8C, 0xFF));
+            host.Foreground = accentBrush;
+            var switchedForegroundPixels = RenderPixels();
+            Assert.Equal(accentBrush, icon.Foreground);
+            Assert.True(HasAnyVisiblePixel(switchedForegroundPixels), "Expected recolored AppIcon to draw visible pixels.");
+            var switchedForegroundDigest = ComputeDigest(switchedForegroundPixels);
+            Assert.NotEqual(initialDigest, switchedForegroundDigest);
+            Assert.NotEqual(switchedKindDigest, switchedForegroundDigest);
+
+            // Switch inherited Foreground back -> rendered pixel digest must restore identically.
+            host.Foreground = Brushes.White;
+            Assert.Equal(Brushes.White, icon.Foreground);
+            Assert.Equal(initialDigest, ComputeDigest(RenderPixels()));
         }
         finally
         {
@@ -141,19 +172,11 @@ public class UiSlimmingTests
                 window.UpdateLayout();
 
                 var bots = view.GetVisualDescendants().OfType<ComboBox>().Single();
-                var botsReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                bots.PropertyChanged += (_, e) =>
+                var deadline = Environment.TickCount64 + 3000;
+                while (!bots.IsEnabled && Environment.TickCount64 < deadline)
                 {
-                    if (e.Property == Control.IsEnabledProperty && bots.IsEnabled) botsReady.TrySetResult();
-                };
-                if (!bots.IsEnabled)
-                {
-                    var deadline = Environment.TickCount64 + 3000;
-                    while (!bots.IsEnabled && Environment.TickCount64 < deadline)
-                    {
-                        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                        await Task.Delay(10);
-                    }
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    await Task.Delay(10);
                 }
                 Assert.True(bots.IsEnabled);
 
@@ -399,7 +422,7 @@ public class UiSlimmingTests
         }
     }
 
-    private static bool HasAnyBrightPixel(RenderTargetBitmap bitmap)
+    private static byte[] ReadPixels(RenderTargetBitmap bitmap)
     {
         int width = bitmap.PixelSize.Width;
         int height = bitmap.PixelSize.Height;
@@ -414,9 +437,27 @@ public class UiSlimmingTests
         {
             handle.Free();
         }
+        return buffer;
+    }
+
+    private static string ComputeDigest(byte[] pixels) =>
+        Convert.ToHexString(SHA256.HashData(pixels));
+
+    private static bool HasAnyBrightPixel(byte[] buffer)
+    {
         for (int i = 0; i < buffer.Length; i += 4)
         {
             if (buffer[i] > 180 && buffer[i + 1] > 180 && buffer[i + 2] > 180)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasAnyVisiblePixel(byte[] buffer)
+    {
+        for (int i = 0; i < buffer.Length; i += 4)
+        {
+            if (buffer[i] > 120 || buffer[i + 1] > 120 || buffer[i + 2] > 120)
                 return true;
         }
         return false;

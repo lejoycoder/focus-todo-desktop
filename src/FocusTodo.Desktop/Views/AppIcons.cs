@@ -1,3 +1,8 @@
+// Third-party icon path data and rendering structure notices:
+// See THIRD-PARTY-NOTICES.txt in the repository root and published output directory
+// for full copyright and license texts covering Lucide Icons (ISC), Feather Icons (MIT),
+// and Lucide.Avalonia 0.2.37 (MIT).
+
 using System.Collections.Concurrent;
 using System.Collections.Frozen;
 using Avalonia;
@@ -58,8 +63,9 @@ public enum AppIconKind
 }
 
 /// <summary>
-/// Built-in subset of official Lucide (24x24 stroke) SVG path data used by Focus Todo Desktop.
-/// Extracted verbatim from Lucide.Avalonia 0.2.37 to avoid unpacking all 2,212 icons (~7.13 MB) into Gen2.
+/// Built-in subset of 46 Avalonia geometry paths converted from official Lucide (24x24 stroke) SVGs.
+/// Reused verbatim from Lucide.Avalonia 0.2.37 (icons/lucide-icons.txt) to avoid unpacking all
+/// icons (~7.13 MB) into Gen2. See THIRD-PARTY-NOTICES.txt for upstream licenses.
 /// </summary>
 public static class AppIconCatalog
 {
@@ -117,7 +123,7 @@ public static class AppIconCatalog
 
     public static string GetPathData(AppIconKind kind) => PathData[kind];
 
-    public static Geometry GetGeometry(AppIconKind kind) =>
+    internal static Geometry GetGeometry(AppIconKind kind) =>
         GeometryCache.GetOrAdd(kind, static k => Geometry.Parse(PathData[k]));
 }
 

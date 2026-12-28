@@ -6,13 +6,13 @@
 
 ## 桌面体验
 
-采用 .NET 10、Avalonia 11、`Semi.Avalonia` 与内置精简 Lucide 矢量图标表（46 个实际使用图标）构建统一主题与矢量图标体系，默认深色并支持深/浅色实时切换。默认以**标准桌面窗口**启动（任务栏常驻、完整窗口管理与左侧导航栏），并在顶栏提供一键切换为**右侧抽屉**吸附模式；两种形态共享同一份主视图模型、草稿与同步状态。全局热键用于唤出或快速聚焦输入，开机自启可选。Orca 关联保留 Bot、聊天及事项信息，支持从卡片直接跳转。
+采用 .NET 10、Avalonia 11、`Semi.Avalonia` 与内置精简 Lucide 矢量图标表（原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径，共 46 个，附完整第三方许可声明 `THIRD-PARTY-NOTICES.txt`）构建统一主题与矢量图标体系，默认深色并支持深/浅色实时切换。默认以**标准桌面窗口**启动（任务栏常驻、完整窗口管理与左侧导航栏），并在顶栏提供一键切换为**右侧抽屉**吸附模式；两种形态共享同一份主视图模型、草稿与同步状态。全局热键用于唤出或快速聚焦输入，开机自启可选。Orca 关联保留 Bot、聊天及事项信息，支持从卡片直接跳转。
 
 ### 窗口、抽屉与入口
 
 - **标准桌面窗口（默认启动形态）**：初始逻辑尺寸 1140 × 740（最小 860 × 580），`ShowInTaskbar = true`、`Topmost = false`，采用 46 像素单行一体化顶栏（左侧品牌图标、应用名与侧栏收折按钮，空白处可拖拽、双击最大化/还原；右侧集成紧凑搜索框含 `Ctrl K` 键帽提示、精简筛选/排序图标按钮、使用 `PanelRightOpen` 语义图标的切换右侧抽屉按钮、深浅主题切换及紧凑窗口最小化/最大化/关闭按钮）。记忆窗口逻辑尺寸和屏幕坐标。
 - **关闭窗口行为**：默认最小化到系统托盘（`closeToTray = true`），隐藏主窗口且不弹出右边缘把手，保留全局热键、后台提醒与托盘/单实例唤出；用户可在「应用设置」中改为「直接退出」，关闭主窗口时干净释放监听、定时器、热键与托盘图标并退出进程。
-- **运行时内存治理、UI 依赖瘦身与隐藏静默回收**：桌面端保留默认 GPU 渲染与 `Semi.Avalonia` 主题，显式将 Skia GPU 资源缓存封顶为 `16 MB` 并启用 .NET GC 省内存策略（DATAS `System.GC.DynamicAdaptationMode = 1` 与 `System.GC.ConserveMemory = 9`）。UI 层移除 `Irihi.Ursa` / `Irihi.Ursa.Themes.Semi`（弹窗主按钮改为 Avalonia 原生 `Button` + 水平图标文字模板）与 `Lucide.Avalonia`（内置仅收录项目实际使用的 46 个官方 Lucide SVG 矢量路径静态表 `AppIconCatalog` 并按需缓存几何，避免全量解压 2,212 个图标常驻 Gen2）；待办卡片的 `BotItem` 富 Tooltip 在 `ToolTip.ToolTipOpening` 首次打开时按需构建，文本截断检测仅监听 `SizeChanged` 而不订阅冗余 `LayoutUpdated`。当主窗口隐藏至系统托盘、右侧抽屉完全收起或最小化至任务栏进入不可见态后，启动 `8 秒` 防抖倒计时；期间窗口重新显示/展开立即取消，满 8 秒后在后台非重入执行一次 LOH 压缩、激进压缩 Gen2 GC 及 Windows 工作集裁剪（`SetProcessWorkingSetSize(-1, -1)`），并安全吞掉平台异常不影响主流程。
+- **运行时内存治理、UI 依赖瘦身与隐藏静默回收**：桌面端保留默认 GPU 渲染与 `Semi.Avalonia` 主题，显式将 Skia GPU 资源缓存封顶为 `16 MB` 并启用 .NET GC 省内存策略（DATAS `System.GC.DynamicAdaptationMode = 1` 与 `System.GC.ConserveMemory = 9`）。UI 层移除 `Irihi.Ursa` / `Irihi.Ursa.Themes.Semi`（弹窗主按钮改为 Avalonia 原生 `Button` + 水平图标文字模板）与 `Lucide.Avalonia`（静态表 `AppIconCatalog` 原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径（共 46 个，附完整第三方许可声明 `THIRD-PARTY-NOTICES.txt`）并按需缓存几何，避免全量解压常驻 Gen2）；待办卡片的 `BotItem` 富 Tooltip 在 `ToolTip.ToolTipOpening` 首次打开时按需构建，文本截断检测仅监听 `SizeChanged` 而不订阅冗余 `LayoutUpdated`。当主窗口隐藏至系统托盘、右侧抽屉完全收起或最小化至任务栏进入不可见态后，启动 `8 秒` 防抖倒计时；期间窗口重新显示/展开立即取消，满 8 秒后在后台非重入执行一次 LOH 压缩、激进压缩 Gen2 GC 及 Windows 工作集裁剪（`SetProcessWorkingSetSize(-1, -1)`），并安全吞掉平台异常不影响主流程。
 - **右侧抽屉模式**：点击顶栏切换按钮后停靠主屏工作区右边缘，置顶显示且不在任务栏占位。收缩时在右边缘保留纤细贴边触发条（静息态 `6 × 68 DIP`、贴右缘纯左圆角 `(6, 0, 0, 6)`，带细腻左微亮边与 2px 居中握把纹，有未完成且未归档的 Needs you 时上方亮起琥珀状态点；指针悬停平滑轻扩至 `10 × 76 DIP` 并在 110ms 悬停意图后滑出抽屉，点击则立即展开），Windows 侧通过 `WS_POPUP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE`、拦截 `WM_GETMINMAXINFO` 将最小跟踪宽度放行至 `1px`、`SetWindowPos` 物理右缘对齐以及内部视觉定宽右对齐双重保险，确保跨 100%–200% DPI 与反复收展绝不被 `SM_CXMINTRACK` 撑宽或遮挡下方窗口滚动条。抽屉显隐采用透明宿主窗口内的轻快柔和滑动动效：展开约 `260ms`（Cubic Ease-Out 先快后慢柔缓停稳，同步由低透明度柔和淡入至 `1.0`，并在 `Show()` 前先落位起滑帧避开 Win32 闪白框与频繁 `SetWindowPos` 撕裂；内容层保留深/浅主题自适应 1px 左细边线）；收回约 `200ms`（Cubic Ease-In-Out 滑回右缘并柔和淡出，待收回动画完全结束后再隐藏窗口并显示贴边触发条）。支持收回/展开中途无缝折返（收回中途鼠标重入抽屉/右缘热区、点击抽屉或再次按全局热键时，从当前实际位移与透明度连续反向折返并按剩余行程折算时长，绝不重头闪跳或误隐藏；高频操作及切换标准窗口/关窗时安全收敛释放）。动效自动遵循系统「减少动画」偏好（`IMotionPreference` / Win32 `SPI_GETCLIENTAREAANIMATION`，开启时回退零延迟即时显隐），不增加冗余开关。移出抽屉按可配置延迟（默认 350 毫秒）收回，重入取消等待。图钉、文本编辑焦点、弹窗、日历面板和菜单阻止收回，解除阻塞后重新计时。拖动左边缘可调整抽屉宽度（默认 420 DIP，允许区间 360–560 DIP 且受当前屏幕可用宽度上限约束，仅在抽屉态主动拖拽左边缘时持久化 `drawerWidth`，绝不受桌面窗口最小宽度或最大化状态串扰）。切回标准窗口与再回抽屉时保留图钉状态。
 - **单实例、托盘与热键**：Windows 按数据目录隔离单实例锁，二次启动直接唤醒并置前已有窗口。系统托盘左键单击/双击可靠恢复或切换主窗口，右键菜单提供「打开主窗口 / 切换右侧抽屉 / 快速新建 / 深色浅色 / 退出」。默认注册 `Ctrl+Alt+.` 切换显隐与 `Ctrl+Alt+Shift+.` 快速新建，可在设置中开关并查看实时注册状态；冲突时仍可用托盘或边缘把手。启动参数和离屏验证见 [README](../../README.md#桌面启动)。
 
@@ -42,7 +42,7 @@
 
 ### 原生命令行（`focus-todo.exe`）
 
-- **同目录双入口架构**：在同仓新增极薄 Console 项目 `src/FocusTodo.Cli`（输出 `focus-todo.exe`），仅引用 `FocusTodo.Core`、零 Avalonia / 零 Orca / 零第三方 NuGet 依赖，与 `FocusTodo.Desktop.exe` 以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）同目录发布并共用唯一一份 `FocusTodo.Core.dll`（移除非 `win-x64` 平台原生运行时库及已下线的 `Irihi.Ursa`/`Lucide.Avalonia` 依赖，发布目录瘦身至约 25–30 MB）。数据目录解析与桌面端对称：`--data-dir` > `ORCA_FOCUS_TODO_DIR` > `~/.orca/focus-todo`。
+- **同目录双入口架构**：在同仓新增极薄 Console 项目 `src/FocusTodo.Cli`（输出 `focus-todo.exe`），仅引用 `FocusTodo.Core`、零 Avalonia / 零 Orca / 零第三方 NuGet 依赖，与 `FocusTodo.Desktop.exe` 以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）同目录发布并共用唯一一份 `FocusTodo.Core.dll`（移除非 `win-x64` 平台原生运行时库及已下线的 `Irihi.Ursa`/`Lucide.Avalonia` 依赖并随发布目录附带 `THIRD-PARTY-NOTICES.txt`，发布目录瘦身至约 25–30 MB）。数据目录解析与桌面端对称：`--data-dir` > `ORCA_FOCUS_TODO_DIR` > `~/.orca/focus-todo`。
 - **命令与帮助契约**：完整实现 6 条大小写敏感子命令：`categories`、`list`、`add`、`done`、`move`、`update`。无参数、`--help`、`-h`、`help` 输出顶层用法（退出码 `0`，显式含 `--bot`、`--data-dir`，故意不含 `--project`）；各子命令支持 `--help`/`-h` 输出简洁用法并返回 `0`，独立 `--` 之后仍严格按位置参数处理。`add`/`update` 静默兼容 `--project`。
 - **严格对齐与安全写入**：`list` 不复用 `TodoQuery`，严格保留 `store.todos` 存储原序（不置顶 `needs_you`），且 `--bot <name|none>` 仅匹配 `todo.bot?.name`（大小写不敏感，`none`/空串仅匹配 `todo.bot == null`，不回退匹配 `botItem`/`botChat`）。所有写操作在 `store.lock` 内显式执行 `StoreJson.Normalize`，默认分类磁盘省略 `list` 而 `--json` 输出始终带 `"list": "default"`，全层未知扩展字段无损透传且 `schemaVersion > 1` 拒绝覆盖。`categories`/`list` 缺文件不落盘。Windows 控制台固定无 BOM UTF-8 与 LF 输出、JSON 不转义中文；错误统一退出码 `1`、`stdout` 为空、`stderr` 输出 `Error: <msg>\n` 或紧凑单行 `{"error":"<msg>"}\n`。
 - **兼容过渡与不改 PATH**：与旧版 Node CLI 共用 `store.json` / `store.lock` 无缝互操作，保留现有 Node 互操作测试作为过渡护栏；发布脚本与安装流程均不修改系统/用户 `PATH` 或注册表。
@@ -73,14 +73,14 @@
 | M1 | 无 UI 的核心库、独立设置、查询与交换、xUnit、一键检查。以隔离目录中的真实 Node CLI 交替写入和并发竞争验证兼容性。 |
 | M2 | Avalonia 11 抽屉、宽窗、双主题、完整清单、Windows 热键与托盘入口。假时钟、ViewModel、Headless 和真实程序隔离截图验收。 |
 | M3 | 自启、定时归档、提醒、Orca 联动和本地 Release 发布。与 Owner 真机验证物理边缘手感、全局热键、托盘、前台焦点与常驻内存。 |
-| M4（二期 UI 重构与方案 A 精修） | 切换至 `Semi.Avalonia` 主题与 Lucide 矢量图标体系（初版经 `Irihi.Ursa` + `Lucide.Avalonia` 落地，后续方案一瘦身移除 `Irihi.Ursa` 与 `Lucide.Avalonia` 包并改为内置 46 个精简官方 Lucide 路径表）；默认标准桌面窗口 + 一键切换右侧抽屉；落地「方案 A · 静墨清单（无框细线阅读流）」单行顶栏、204px 侧栏按 Bot 聚焦与智能分类显隐、居中 760px 阅读列、无渐隐整行子任务展开、已完成内联时间胶囊与 10 张离屏截图验收。 |
+| M4（二期 UI 重构与方案 A 精修） | 切换至 `Semi.Avalonia` 主题与 Lucide 矢量图标体系（初版经 `Irihi.Ursa` + `Lucide.Avalonia` 落地，后续方案一瘦身移除 `Irihi.Ursa` 与 `Lucide.Avalonia` 包，改为原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径（共 46 个，附完整第三方许可声明 `THIRD-PARTY-NOTICES.txt`））；默认标准桌面窗口 + 一键切换右侧抽屉；落地「方案 A · 静墨清单（无框细线阅读流）」单行顶栏、204px 侧栏按 Bot 聚焦与智能分类显隐、居中 760px 阅读列、无渐隐整行子任务展开、已完成内联时间胶囊与 10 张离屏截图验收。 |
 | M5（原生 CLI 同目录双入口） | 新增仅依赖 `FocusTodo.Core` 的原生 `focus-todo.exe`，100% 对齐旧版 Node CLI 六条子命令并补齐 `--data-dir` 与子命令帮助、全层未知字段透传与 `schemaVersion > 1` 防覆盖；纳入 `publish.ps1` 同目录共享 `FocusTodo.Core.dll` 发布与 `check.ps1` 发布态冒烟校验，暂不改动本机 `PATH`。 |
 
 ## 取舍记录
 
 - 沿用插件的本地 `store.json` 和锁协议，避免双库同步冲突与迁移回滚成本。
 - 桌面偏好独立放在同目录 `desktop-settings.json`，避免 CLI 重写共享库时丢失窗口配置，保持 v1 兼容。
-- 放弃初版手搓 Fluent 样式与杂乱的 Segoe MDL2/Emoji 图标，采用 `Semi.Avalonia`（锁定 Avalonia 11.3.x 兼容版本）与官方 Lucide 矢量图标，换取一致的商业级视觉质感、深浅色自适应与矢量图标清晰度；后续降内存治理移除了仅服务于单个 `IconButton` 的 `Irihi.Ursa` 和全量解压 2,212 个图标（~7.13 MB Gen2 字符串）的 `Lucide.Avalonia`，改为原生 `Button` + 仅收录项目实际使用的 46 个原样官方 Lucide 路径表 `AppIconCatalog`，否掉了手绘替代图标与移除 `Semi.Avalonia` 的高回归方案。
+- 放弃初版手搓 Fluent 样式与杂乱的 Segoe MDL2/Emoji 图标，采用 `Semi.Avalonia`（锁定 Avalonia 11.3.x 兼容版本）与官方 Lucide 矢量图标，换取一致的商业级视觉质感、深浅色自适应与矢量图标清晰度；后续降内存治理移除了仅服务于单个 `IconButton` 的 `Irihi.Ursa` 和全量解压 2,212 个图标（~7.13 MB Gen2 字符串）的 `Lucide.Avalonia`，改为原生 `Button` + 静态表 `AppIconCatalog`（原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径，共 46 个，附完整第三方许可声明 `THIRD-PARTY-NOTICES.txt`），否掉了手绘替代图标与移除 `Semi.Avalonia` 的高回归方案。
 - 默认启动形态改为标准桌面窗口（完整原生窗口管理 + 任务栏常驻 + 左侧导航栏），并在顶栏与托盘保留一键切换右侧抽屉；否掉了默认隐身右边缘窄把手的发现成本，同时保留抽屉快速操作优势。
 - 标准桌面窗口关闭按钮默认最小化到系统托盘（隐藏窗口且不弹出边缘把手，保持热键与提醒常驻），并在设置中提供开关改为直接退出；通过 `settingsVersion = 2` 对旧版 `desktop-settings.json` 平滑升级，避免老用户更新后仍停留在旧抽屉默认态。
 - 离屏模式要求显式隔离目录并跳过原生窗口、托盘与热键，用相同视图和主题复现标准窗口、抽屉、弹窗、卡片菜单及 `Needs you` 悬浮卡布局（10 张对照 PNG），避免占用交互桌面。
@@ -95,4 +95,4 @@
 - 右键横划连斩限定在右键拖拽并设置 42px 行内 / 24px 斜穿阈值、段插值与 ±28° 斜率限幅，完全不侵占左键点击/双击编辑/拖拽排序与短右键；否掉了占用左键手势或引入第三方手势库。
 - 完成切割音效采用纯内置代码合成 16-bit 44.1kHz mono PCM WAV（~175ms 扫频气刃 + 轻微金属瞬态）配合 Windows `winmm.dll` 4 槽轻量 `waveOut` 异步播放与无设备/离屏静默降级；否掉了外置音频文件与第三方音频包依赖，保持发布包极简且连斩不互掐不阻塞 UI 线程。
 - 右侧抽屉滑出与收回动画（`260ms` Cubic Ease-Out 展开 / `200ms` Cubic Ease-In-Out 收回）采用透明宿主窗口内对抽屉内容容器做 `TranslateTransform.X` + `Opacity` 与纯逻辑时间控制器（`DrawerSlideController`），支持中途连续折返并在收回完成后再隐藏窗口；否掉了逐帧 `SetWindowPos` 移动宿主窗（避免 Win32 闪白/撕裂）以及在设置页增加冗余抽屉动效开关（改为默认轻快柔和并自动遵循系统 `SPI_GETCLIENTAREAANIMATION` 减少动画偏好，保持 `desktop-settings.json` 与 `store.json` 契约零膨胀）。
-- 桌面端降内存按「方案一（稳健保守版，保留默认 GPU 渲染与 `Semi.Avalonia`）」分两阶段落地：PR 1 治理运行时内存主因（Orca 流式 JSON、按关联 Bot 拉取活跃项与并发限流、隐藏态 60 秒降频/关提醒暂停、无变更免抢 `store.lock`、.NET GC DATAS + `ConserveMemory=9`、隐藏 8 秒防抖 LOH 压缩与工作集裁剪、Skia GPU 缓存 16 MB 封顶及 `win-x64` 单平台发布瘦身）；PR 2 聚焦 UI 依赖与渲染轻量化（移除 `Irihi.Ursa` 与 `Lucide.Avalonia`、内置 46 个原样官方 Lucide SVG 路径静态表与按需几何缓存、`Cards.cs` 富 Tooltip 改为 `ToolTipOpening` 懒构建并清理冗余 `LayoutUpdated` 仅保留 `SizeChanged`）；否掉了切换软件渲染与剥离 `Semi.Avalonia`，确保零渲染风险且每一步可独立量化验收。
+- 桌面端降内存按「方案一（稳健保守版，保留默认 GPU 渲染与 `Semi.Avalonia`）」分两阶段落地：PR 1 治理运行时内存主因（Orca 流式 JSON、按关联 Bot 拉取活跃项与并发限流、隐藏态 60 秒降频/关提醒暂停、无变更免抢 `store.lock`、.NET GC DATAS + `ConserveMemory=9`、隐藏 8 秒防抖 LOH 压缩与工作集裁剪、Skia GPU 缓存 16 MB 封顶及 `win-x64` 单平台发布瘦身）；PR 2 聚焦 UI 依赖与渲染轻量化（移除 `Irihi.Ursa` 与 `Lucide.Avalonia`、原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径（共 46 个，附完整第三方许可声明 `THIRD-PARTY-NOTICES.txt`）与按需几何缓存、`Cards.cs` 富 Tooltip 改为 `ToolTipOpening` 懒构建并清理冗余 `LayoutUpdated` 仅保留 `SizeChanged`）；否掉了切换软件渲染与剥离 `Semi.Avalonia`，确保零渲染风险且每一步可独立量化验收。

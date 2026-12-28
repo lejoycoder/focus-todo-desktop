@@ -72,9 +72,15 @@ try {
             [IO.Directory]::Delete($runtimesJunction, $false)
         }
     }
-    foreach ($artifact in 'FocusTodo.Desktop.exe','focus-todo.exe','FocusTodo.Core.dll','FocusTodo.Desktop.runtimeconfig.json') {
+    foreach ($artifact in 'FocusTodo.Desktop.exe','focus-todo.exe','FocusTodo.Core.dll','FocusTodo.Desktop.runtimeconfig.json','THIRD-PARTY-NOTICES.txt') {
         $item = Get-Item -LiteralPath (Join-Path $publishDir $artifact)
         if ($item.Length -eq 0) { throw "Empty published artifact $artifact" }
+    }
+    $noticesText = Get-Content -LiteralPath (Join-Path $publishDir 'THIRD-PARTY-NOTICES.txt') -Raw
+    foreach ($requiredNotice in 'Lucide Icons and Contributors', 'Cole Bemis', 'Copyright (c) 2024 Compunet', 'ISC License', 'MIT License') {
+        if ($noticesText.IndexOf($requiredNotice, [StringComparison]::Ordinal) -lt 0) {
+            throw "Published THIRD-PARTY-NOTICES.txt missing expected notice text: $requiredNotice"
+        }
     }
     $coreCopies = @(Get-ChildItem -LiteralPath $publishDir -Recurse -Filter 'FocusTodo.Core.dll')
     if ($coreCopies.Count -ne 1) { throw "Expected single shared FocusTodo.Core.dll, found $($coreCopies.Count)." }

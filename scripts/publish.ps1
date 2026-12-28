@@ -199,7 +199,9 @@ if ($MyInvocation.InvocationName -ne '.') {
     $desktopExe = Get-Item -LiteralPath (Join-Path $destination 'FocusTodo.Desktop.exe')
     $cliExe = Get-Item -LiteralPath (Join-Path $destination 'focus-todo.exe')
     $coreDll = Get-Item -LiteralPath (Join-Path $destination 'FocusTodo.Core.dll')
+    $noticesFile = Get-Item -LiteralPath (Join-Path $destination 'THIRD-PARTY-NOTICES.txt')
     Write-Host "Published $($desktopExe.FullName)"
     Write-Host "Published $($cliExe.FullName)"
     Write-Host "Shared core $($coreDll.FullName)"
+    Write-Host "Notices $($noticesFile.FullName)"
 }

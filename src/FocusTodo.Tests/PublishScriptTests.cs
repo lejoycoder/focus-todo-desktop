@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Reflection;
 
 namespace FocusTodo.Tests;
 
@@ -6,9 +7,23 @@ public class PublishScriptTests : IDisposable
 {
     private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("focus-publish-sec-");
     private readonly List<string> createdJunctions = [];
+    private readonly List<string> createdFileSymlinks = [];
 
     public void Dispose()
     {
+        for (int i = createdFileSymlinks.Count - 1; i >= 0; i--)
+        {
+            var symlink = createdFileSymlinks[i];
+            try
+            {
+                if (new FileInfo(symlink).LinkTarget != null || File.Exists(symlink))
+                    File.Delete(symlink);
+            }
+            catch
+            {
+                // Best-effort cleanup of temp symlink.
+            }
+        }
         for (int i = createdJunctions.Count - 1; i >= 0; i--)
         {
             var junction = createdJunctions[i];
@@ -19,17 +34,24 @@ public class PublishScriptTests : IDisposable
             root.Delete(recursive: true);
     }
 
-    private static string ResolvePublishScript()
+    private static string ResolveRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null)
         {
-            var script = Path.Combine(dir.FullName, "scripts", "publish.ps1");
-            if (File.Exists(Path.Combine(dir.FullName, "FocusTodo.sln")) && File.Exists(script))
-                return script;
+            if (File.Exists(Path.Combine(dir.FullName, "FocusTodo.sln")))
+                return dir.FullName;
             dir = dir.Parent;
         }
-        throw new FileNotFoundException("Could not locate scripts/publish.ps1 from test base directory.");
+        throw new FileNotFoundException("Could not locate FocusTodo.sln from test base directory.");
+    }
+
+    private static string ResolvePublishScript()
+    {
+        var script = Path.Combine(ResolveRepoRoot(), "scripts", "publish.ps1");
+        if (File.Exists(script))
+            return script;
+        throw new FileNotFoundException("Could not locate scripts/publish.ps1 from repository root.");
     }
 
     private void CreateJunction(string linkPath, string targetPath)
@@ -53,6 +75,25 @@ public class PublishScriptTests : IDisposable
         Assert.True(proc.WaitForExit(10_000), "mklink /J timed out");
         Assert.True(proc.ExitCode == 0, $"mklink /J failed ({proc.ExitCode}): {stdout} {stderr}");
         createdJunctions.Add(linkPath);
+    }
+
+    private bool TryCreateFileSymlink(string linkPath, string targetPath)
+    {
+        try
+        {
+            File.CreateSymbolicLink(linkPath, targetPath);
+            createdFileSymlinks.Add(linkPath);
+            return true;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070522))
+        {
+            // ERROR_PRIVILEGE_NOT_HELD when SeCreateSymbolicLinkPrivilege / Developer Mode is unavailable.
+            return false;
+        }
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunPwsh(params string[] args)
@@ -247,7 +288,8 @@ public class PublishScriptTests : IDisposable
         [
             "Semi.Avalonia.dll",
             "Irihi.Avalonia.Shared.dll",
-            "FocusTodo.Core.dll"
+            "FocusTodo.Core.dll",
+            "THIRD-PARTY-NOTICES.txt"
         ];
 
         foreach (var name in stale.Concat(keep))
@@ -262,5 +304,125 @@ public class PublishScriptTests : IDisposable
             Assert.False(File.Exists(Path.Combine(publishDir, name)), $"Expected stale {name} to be removed.");
         foreach (var name in keep)
             Assert.True(File.Exists(Path.Combine(publishDir, name)), $"Expected {name} to be preserved.");
+    }
+
+    [Fact]
+    public async Task DesktopPublishOutputIncludesRequiredThirdPartyNotices()
+    {
+        var repoRoot = ResolveRepoRoot();
+        var desktopProject = Path.Combine(repoRoot, "src", "FocusTodo.Desktop", "FocusTodo.Desktop.csproj");
+        var configuration = typeof(PublishScriptTests).Assembly
+            .GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration;
+        if (string.IsNullOrWhiteSpace(configuration))
+            configuration = "Debug";
+
+        var publishDir = Directory.CreateDirectory(Path.Combine(root.FullName, "publish-notices")).FullName;
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        start.Environment["MSBUILDDISABLENODEREUSE"] = "1";
+        start.ArgumentList.Add("publish");
+        start.ArgumentList.Add(desktopProject);
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add(configuration);
+        start.ArgumentList.Add("--no-build");
+        start.ArgumentList.Add("-o");
+        start.ArgumentList.Add(publishDir);
+
+        using var proc = Process.Start(start)!;
+        var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+        var stderrTask = proc.StandardError.ReadToEndAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        await proc.WaitForExitAsync(cts.Token);
+        var stdout = await stdoutTask;
+        var stderr = await stderrTask;
+        Assert.True(proc.ExitCode == 0, $"dotnet publish failed ({proc.ExitCode}): {stdout} {stderr}");
+
+        var publishedNotices = Path.Combine(publishDir, "THIRD-PARTY-NOTICES.txt");
+        Assert.True(File.Exists(publishedNotices), $"Expected THIRD-PARTY-NOTICES.txt in publish output {publishDir}.");
+
+        var content = await File.ReadAllTextAsync(publishedNotices);
+        Assert.False(string.IsNullOrWhiteSpace(content));
+        Assert.Contains("Lucide Icons and Contributors", content, StringComparison.Ordinal);
+        Assert.Contains("Cole Bemis", content, StringComparison.Ordinal);
+        Assert.Contains("Copyright (c) 2024 Compunet", content, StringComparison.Ordinal);
+        Assert.Contains("ISC License", content, StringComparison.Ordinal);
+        Assert.Contains("MIT License", content, StringComparison.Ordinal);
+        Assert.Contains("THE SOFTWARE IS PROVIDED \"AS IS\" AND THE AUTHOR DISCLAIMS ALL WARRANTIES", content, StringComparison.Ordinal);
+        Assert.Contains("Permission is hereby granted, free of charge, to any person obtaining a copy", content, StringComparison.Ordinal);
+
+        var buildNotices = Path.Combine(AppContext.BaseDirectory, "THIRD-PARTY-NOTICES.txt");
+        Assert.True(File.Exists(buildNotices), $"Expected THIRD-PARTY-NOTICES.txt in build output {AppContext.BaseDirectory}.");
+    }
+
+    [Fact]
+    public void PublishScriptRefusesStaleArtifactCandidateJunction()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var script = ResolvePublishScript();
+        var publishDir = Directory.CreateDirectory(Path.Combine(root.FullName, "publish-stale-junction")).FullName;
+        var externalTarget = Directory.CreateDirectory(Path.Combine(root.FullName, "stale-junction-target")).FullName;
+        var sentinel = Path.Combine(externalTarget, "sentinel.txt");
+        File.WriteAllText(sentinel, "sentinel");
+
+        var candidateJunction = Path.Combine(publishDir, "Ursa.Themes.Semi.dll");
+        CreateJunction(candidateJunction, externalTarget);
+
+        var escapedScript = script.Replace("'", "''");
+        var escapedDir = publishDir.Replace("'", "''");
+        var (exit, stdout, stderr) = RunPwsh("-Command", $". '{escapedScript}'; Remove-StalePublishArtifacts -Destination '{escapedDir}'");
+
+        Assert.NotEqual(0, exit);
+        Assert.Contains("reparse", stderr + stdout, StringComparison.OrdinalIgnoreCase);
+        Assert.True(Directory.Exists(candidateJunction), $"Expected candidate junction to remain untouched. stdout={stdout} stderr={stderr}");
+        Assert.True((File.GetAttributes(candidateJunction) & FileAttributes.ReparsePoint) != 0);
+        Assert.True(File.Exists(sentinel), "Expected external sentinel file outside publish directory to remain intact.");
+        Assert.Equal("sentinel", File.ReadAllText(sentinel));
+    }
+
+    [Fact]
+    public void PublishScriptRefusesStaleArtifactCandidateFileSymlinksIncludingDangling()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var script = ResolvePublishScript();
+        var escapedScript = script.Replace("'", "''");
+
+        // Case 1: valid file symlink pointing outside the publish directory.
+        var validDir = Directory.CreateDirectory(Path.Combine(root.FullName, "publish-stale-symlink")).FullName;
+        var externalFile = Path.Combine(root.FullName, "outside-sentinel.txt");
+        File.WriteAllText(externalFile, "sentinel");
+
+        var validSymlink = Path.Combine(validDir, "Ursa.dll");
+        if (!TryCreateFileSymlink(validSymlink, externalFile))
+            return; // Environment lacks SeCreateSymbolicLinkPrivilege; junction coverage still enforced unconditionally.
+
+        var escapedValidDir = validDir.Replace("'", "''");
+        var (validExit, validOut, validErr) = RunPwsh("-Command", $". '{escapedScript}'; Remove-StalePublishArtifacts -Destination '{escapedValidDir}'");
+
+        Assert.NotEqual(0, validExit);
+        Assert.Contains("reparse", validErr + validOut, StringComparison.OrdinalIgnoreCase);
+        Assert.True((File.GetAttributes(validSymlink) & FileAttributes.ReparsePoint) != 0, "Expected valid file symlink to remain intact.");
+        Assert.True(File.Exists(externalFile), "Expected external target file to remain intact.");
+        Assert.Equal("sentinel", File.ReadAllText(externalFile));
+
+        // Case 2: dangling file symlink pointing to a non-existent target outside the publish directory.
+        var danglingDir = Directory.CreateDirectory(Path.Combine(root.FullName, "publish-stale-dangling-symlink")).FullName;
+        var missingTarget = Path.Combine(root.FullName, "nonexistent-sentinel.txt");
+        var danglingSymlink = Path.Combine(danglingDir, "Lucide.Avalonia.dll");
+        Assert.True(TryCreateFileSymlink(danglingSymlink, missingTarget), "Expected dangling file symlink creation to succeed.");
+
+        var escapedDanglingDir = danglingDir.Replace("'", "''");
+        var (danglingExit, danglingOut, danglingErr) = RunPwsh("-Command", $". '{escapedScript}'; Remove-StalePublishArtifacts -Destination '{escapedDanglingDir}'");
+
+        Assert.NotEqual(0, danglingExit);
+        Assert.Contains("reparse", danglingErr + danglingOut, StringComparison.OrdinalIgnoreCase);
+        Assert.True((File.GetAttributes(danglingSymlink) & FileAttributes.ReparsePoint) != 0, "Expected dangling file symlink to remain intact.");
+        Assert.Equal(missingTarget, new FileInfo(danglingSymlink).LinkTarget);
     }
 }

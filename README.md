@@ -1,6 +1,6 @@
 # Focus Todo Desktop
 
-面向 Orca 用户的独立桌面待办应用与原生命令行工具（`focus-todo.exe`）。桌面端、原生 CLI、Orca 插件与旧版 Node CLI 共用本地待办库。基于 .NET 10、Avalonia 11、`Semi.Avalonia`、内置精简 Lucide 矢量图标表和 `CommunityToolkit.Mvvm` 构建，核心库与 CLI 均保持无 UI 依赖。
+面向 Orca 用户的独立桌面待办应用与原生命令行工具（`focus-todo.exe`）。桌面端、原生 CLI、Orca 插件与旧版 Node CLI 共用本地待办库。基于 .NET 10、Avalonia 11、`Semi.Avalonia`、内置精简 Lucide 矢量图标表（原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径，共 46 个，完整上游声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)）和 `CommunityToolkit.Mvvm` 构建，核心库与 CLI 均保持无 UI 依赖。
 
 ## 构建与测试
 
@@ -86,7 +86,7 @@ pwsh -NoProfile -File .\scripts\publish.ps1
 pwsh -NoProfile -File .\scripts\publish.ps1 -OutputDir "$env:LOCALAPPDATA\FocusTodoPreview"
 ```
 
-默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。脚本先对 `FocusTodo.sln` 执行一次 Release 构建，再将 `FocusTodo.Desktop.exe`（WinExe）与 `focus-todo.exe`（Console Exe）以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）发布至同一输出目录，共用唯一一份 `FocusTodo.Core.dll` 并清理非 `win-x64` 跨平台原生运行库及历史已移除的 UI 依赖（总目录体积约 25–30 MB，CLI 增量不足 300 KB），需要 .NET 10 运行时。建议在最终目录运行后再开启自启，移动目录后关闭并重新打开自启以更新路径。脚本仅发布文件，**绝不修改系统/用户 `PATH`、注册表或启动应用**。
+默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。脚本先对 `FocusTodo.sln` 执行一次 Release 构建，再将 `FocusTodo.Desktop.exe`（WinExe）与 `focus-todo.exe`（Console Exe）以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）发布至同一输出目录，共用唯一一份 `FocusTodo.Core.dll`，随目录附带 `THIRD-PARTY-NOTICES.txt`，并清理非 `win-x64` 跨平台原生运行库及历史已移除的 UI 依赖（总目录体积约 25–30 MB，CLI 增量不足 300 KB），需要 .NET 10 运行时。建议在最终目录运行后再开启自启，移动目录后关闭并重新打开自启以更新路径。脚本仅发布文件，**绝不修改系统/用户 `PATH`、注册表或启动应用**。
 
 ## 接入核心库
 
