@@ -20,7 +20,7 @@ public sealed class DrawerShell : IDisposable
     private readonly DrawerStateMachine drawer;
     private readonly TimeProvider clock;
     private long? lastTrayRestoreStamp;
-    private readonly Ellipse dot = new() { Width = 6, Height = 6, Fill = Brush.Parse("#FFC067") };
+    private readonly Ellipse dot = new() { Width = 6, Height = 6, Fill = Brush.Parse("#EBB047") };
     private readonly Border grip = new()
     {
         Width = 6, Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left,
@@ -48,8 +48,8 @@ public sealed class DrawerShell : IDisposable
         this.clock = clock ?? drawer.Clock;
         Edge.Content = new Border
         {
-            Background = Brush.Parse("#CC5769F5"), CornerRadius = new(6, 0, 0, 6),
-            BorderBrush = Brush.Parse("#55FFFFFF"), BorderThickness = new(1, 1, 0, 1),
+            Background = Brush.Parse("#CC4E8CFF"), CornerRadius = new(6, 0, 0, 6),
+            BorderBrush = Brush.Parse("#44FFFFFF"), BorderThickness = new(1, 1, 0, 1),
             Child = dot
         };
         dot.IsVisible = vm.NeedsCount != 0;

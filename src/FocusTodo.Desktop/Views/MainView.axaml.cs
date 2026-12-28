@@ -77,6 +77,11 @@ public partial class MainView : UserControl
             SyncQuickAddInput();
             return;
         }
+        if (e.PropertyName == nameof(vm.QuickAddBot))
+        {
+            RenderQuickAddBotButton();
+            return;
+        }
         if (e.PropertyName == nameof(vm.UndoLabel)) return;
         if (e.PropertyName == nameof(vm.UndoRevision))
         {
@@ -121,7 +126,11 @@ public partial class MainView : UserControl
         {
             if (IsDrawerMode) return;
             if (!e.GetCurrentPoint(TitleBarRoot).Properties.IsLeftButtonPressed) return;
-            if ((e.Source as Visual)?.FindAncestorOfType<Button>(true) != null) return;
+            if (e.Source is Visual v &&
+                (v.FindAncestorOfType<Button>(true) != null ||
+                 v.FindAncestorOfType<TextBox>(true) != null ||
+                 v == DesktopSearchBorder ||
+                 v.GetVisualAncestors().Contains(DesktopSearchBorder))) return;
             if (TopLevel.GetTopLevel(this) is not Window win) return;
             if (e.ClickCount == 2) ToggleMaximize(win);
             else win.BeginMoveDrag(e);
@@ -147,7 +156,6 @@ public partial class MainView : UserControl
         DrawerHideButton.Click += (_, _) => drawer.HideToTray();
         ThemeButton.Click += async (_, _) => await Run(ToggleThemeAsync);
         DrawerThemeButton.Click += async (_, _) => await Run(ToggleThemeAsync);
-        CollapsedThemeButton.Click += async (_, _) => await Run(ToggleThemeAsync);
         SettingsButton.Click += (_, _) => ShowSettings();
         DrawerSettingsButton.Click += (_, _) => ShowSettings();
         CollapsedSettingsButton.Click += (_, _) => ShowSettings();
@@ -167,6 +175,7 @@ public partial class MainView : UserControl
     private void SetupQuickAdd()
     {
         SyncQuickAddInput();
+        QuickAddBotButton.Flyout = BuildMenu(QuickAddBotOptions);
         QuickAddInput.TextChanged += (_, _) =>
         {
             if (syncingQuickAdd) return;
@@ -220,33 +229,59 @@ public partial class MainView : UserControl
     public Task ToggleThemeAsync() =>
         vm.SaveSettingsAsync(vm.Settings with { Theme = vm.Settings.Theme == "dark" ? "light" : "dark" });
 
+    private void AddHairlineRow(Control row, bool needsDivider)
+    {
+        if (needsDivider)
+        {
+            Cards.Children.Add(new Border
+            {
+                Height = 1,
+                Background = Paint("BorderHairline"),
+                Margin = IsDrawerMode ? new Thickness(30, 0, 6, 0) : new Thickness(38, 0, 10, 0)
+            });
+        }
+        Cards.Children.Add(row);
+    }
+
     private void Render()
     {
         Application.Current!.RequestedThemeVariant = vm.Settings.Theme == "light" ? ThemeVariant.Light : ThemeVariant.Dark;
         var themeKind = vm.Settings.Theme == "light" ? LucideIconKind.Moon : LucideIconKind.Sun;
         var themeTip = vm.Settings.Theme == "light" ? "切换到深色主题" : "切换到浅色主题";
-        foreach (var btn in new[] { ThemeButton, DrawerThemeButton, CollapsedThemeButton })
-        {
-            btn.Content = Icons.Create(themeKind, 17);
-            ToolTip.SetTip(btn, themeTip);
-        }
+        ThemeButton.Content = Icons.Create(themeKind, 15);
+        ToolTip.SetTip(ThemeButton, themeTip);
+        DrawerThemeButton.Content = Icons.Create(themeKind, 14.5);
+        ToolTip.SetTip(DrawerThemeButton, themeTip);
 
+        RefreshActiveBotsCache();
         RenderLayoutMode();
         RenderToolbar();
         RenderOrcaStatus();
+        RenderQuickAddBotButton();
         SyncQuickAddInput();
 
         ClearCardDrag();
         Cards.Children.Clear();
         if (vm.ArchivedOnly)
         {
-            foreach (var item in vm.Open.Concat(vm.Completed)) Cards.Children.Add(Card(item));
-            if (Cards.Children.Count == 0) RenderEmptyState();
+            var archivedItems = vm.Open.Concat(vm.Completed).ToList();
+            for (int i = 0; i < archivedItems.Count; i++)
+                AddHairlineRow(Card(archivedItems[i]), i > 0);
+            if (archivedItems.Count == 0) RenderEmptyState();
+        }
+        else if (vm.ActiveSmartView == SmartView.TodayDone)
+        {
+            var todayItems = vm.VisibleCompleted.ToList();
+            for (int i = 0; i < todayItems.Count; i++)
+                AddHairlineRow(Card(todayItems[i]), i > 0);
+            if (todayItems.Count == 0) RenderEmptyState();
         }
         else
         {
-            foreach (var item in vm.Open) Cards.Children.Add(Card(item));
-            RenderCompleted();
+            var openItems = vm.Open.ToList();
+            for (int i = 0; i < openItems.Count; i++)
+                AddHairlineRow(Card(openItems[i]), i > 0);
+            RenderCompleted(openItems.Count);
         }
     }
 
@@ -255,30 +290,29 @@ public partial class MainView : UserControl
         bool drawerMode = IsDrawerMode;
         DesktopTitleBar.IsVisible = !drawerMode;
         DrawerTitleBar.IsVisible = drawerMode;
-        TitleBarRoot.BorderThickness = drawerMode ? new Thickness(0) : new Thickness(0, 0, 0, 1);
+        DrawerSubbar.IsVisible = drawerMode;
+        TitleBarRoot.BorderThickness = new Thickness(0, 0, 0, 1);
 
         SidebarBorder.IsVisible = !drawerMode && !sidebarCollapsed;
-        CollapsedThemeButton.IsVisible = !drawerMode && sidebarCollapsed;
         CollapsedSettingsButton.IsVisible = !drawerMode && sidebarCollapsed;
-        BrandArea.Width = sidebarCollapsed ? double.NaN : 230;
+        SidebarToggleIcon.Kind = sidebarCollapsed ? LucideIconKind.PanelLeftOpen : LucideIconKind.PanelLeftClose;
         ToolTip.SetTip(SidebarToggle, sidebarCollapsed ? "展开侧栏" : "收起侧栏");
 
         DesktopHeader.IsVisible = !drawerMode;
-        DrawerHeader.IsVisible = drawerMode;
         if (!drawerMode) DrawerSearchBorder.IsVisible = false;
 
         double pad = drawerMode ? 14 : 28;
-        FilterBannerArea.Margin = new Thickness(pad, 0, pad, 10);
-        QuickAddBorder.Margin = new Thickness(pad, 0, pad, drawerMode ? 9 : 13);
-        QuickAddBorder.Height = drawerMode ? 38 : 42;
-        QuickAddBorder.Padding = drawerMode ? new Thickness(11, 0) : new Thickness(14, 0);
-        Cards.Margin = new Thickness(pad, 0, pad, ToastBar.IsVisible ? 64 : 20);
-        Cards.Spacing = drawerMode ? 7 : 9;
+        DesktopHeader.Margin = new Thickness(pad, 20, pad, 12);
+        FilterBannerArea.Margin = new Thickness(pad, drawerMode ? 8 : 0, pad, 8);
+        QuickAddBorder.Margin = new Thickness(pad, drawerMode ? 8 : 0, pad, 6);
+        QuickAddBorder.Padding = drawerMode ? new Thickness(2, 5, 2, 7) : new Thickness(4, 6, 2, 8);
+        Cards.Margin = new Thickness(pad, 2, pad, ToastBar.IsVisible ? 64 : 24);
     }
 
     private void RenderOrcaStatus()
     {
         OrcaDot.Fill = Paint(vm.OrcaOnline ? "GreenInk" : "InkMuted");
+        OrcaDotHalo.Background = vm.OrcaOnline ? Paint("GreenGlow") : Brushes.Transparent;
         OrcaStatusLabel.Text = vm.OrcaStatusText;
     }
 
@@ -301,7 +335,7 @@ public partial class MainView : UserControl
         return button;
     }
 
-    private static Button IconActionButton(LucideIconKind kind, Action action, double iconSize = 16,
+    private static Button IconActionButton(LucideIconKind kind, Action action, double iconSize = 15,
         string style = "icon", string? tip = null, IBrush? foreground = null)
     {
         var button = new Button { Content = Icons.Create(kind, iconSize, foreground) };

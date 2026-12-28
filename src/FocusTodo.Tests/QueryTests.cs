@@ -39,7 +39,7 @@ public class QueryTests
         Todo[] all = [task, task with { Id = "b", Bot = new("Sam", Server: "office") },
             task with { Id = "c", List = "other" }, task with { Id = "d", Priority = null },
             task with { Id = "e", Tags = [] }, task with { Id = "f", Due = null },
-            task with { Id = "g", BotItem = null }, task with { Id = "h", Bot = null }];
+            task with { Id = "g", BotItem = null }, task with { Id = "h", Bot = null, BotItem = null }];
         var q = new TodoQuery
         {
             List = "default",
@@ -55,6 +55,22 @@ public class QueryTests
         Assert.Empty((q with { Due = DueFilter.Overdue }).Apply(all, Today));
         Assert.Equal("f", (q with { Due = DueFilter.None }).Apply(all, Today).Single().Id);
         Assert.Equal(2, (q with { Due = DueFilter.Week, Search = "fix" }).Apply(all, Today).Count);
+    }
+
+    [Fact]
+    public void BotFilterAndUnboundCoverDirectBotItemAndChatLinks()
+    {
+        Todo[] items = [
+            new("direct", "直接绑 Bot", 1) { Bot = new("Sam") },
+            new("item", "仅绑事项", 2) { BotItem = new("Sam", 42) { Status = "in_progress" } },
+            new("chat", "仅绑对话", 3) { BotChat = new("Sam", 10) { ChatId = "c1" } },
+            new("plain", "无绑定", 4)
+        ];
+
+        Assert.Equal(["direct", "item", "chat"],
+            new TodoQuery { Bot = "sam" }.Apply(items, Today).Select(t => t.Id).ToArray());
+        Assert.Equal(["plain"],
+            new TodoQuery { Unbound = true }.Apply(items, Today).Select(t => t.Id).ToArray());
     }
 
     [Theory]

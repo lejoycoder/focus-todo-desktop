@@ -22,12 +22,29 @@ public sealed record TodoQuery
     public string Search { get; init; } = "";
     public TodoSort Sort { get; init; }
 
+    public static string? ResolvedBotName(Todo todo) =>
+        FirstNonBlank(todo.Bot?.Name, todo.BotItem?.BotName, todo.BotChat?.BotName);
+
+    private static string? FirstNonBlank(params string?[] candidates)
+    {
+        foreach (var value in candidates)
+        {
+            var trimmed = value?.Trim();
+            if (!string.IsNullOrEmpty(trimmed)) return trimmed;
+        }
+        return null;
+    }
+
     public IReadOnlyList<Todo> Apply(IEnumerable<Todo> source, DateOnly today)
     {
         var ordered = source.Where(t => IncludeArchived || t.ArchivedAt == null)
             .Where(t => MatchesCompletion(t, today))
             .Where(t => List == null || (t.List ?? "default") == List)
-            .Where(t => Unbound ? t.Bot == null : Bot == null || Bot.Equals(t.Bot?.Name, StringComparison.OrdinalIgnoreCase))
+            .Where(t =>
+            {
+                var resolved = ResolvedBotName(t);
+                return Unbound ? resolved == null : Bot == null || Bot.Equals(resolved, StringComparison.OrdinalIgnoreCase);
+            })
             .Where(t => Priority == null || (t.Priority ?? "none") == Priority)
             .Where(t => Tags.Length == 0 || Tags.Intersect(t.Tags ?? [], StringComparer.OrdinalIgnoreCase).Any())
             .Where(t => MatchesDue(t.Due, today) && MatchesSearch(t))
@@ -47,22 +64,37 @@ public sealed record TodoQuery
         archiveAfterDays > 0 && todo.Done && todo.ArchivedAt == null
         && todo.DoneAt <= now - archiveAfterDays * 86_400_000L;
 
-    private bool MatchesCompletion(Todo todo, DateOnly today)
+    public static bool TryToLocalDateTime(long? unixMs, out DateTime localDateTime)
     {
-        if (Completed == DoneRange.Any) return true;
-        if (!todo.Done || todo.DoneAt is not long ms) return false;
-        if (ms < DateTimeOffset.MinValue.ToUnixTimeMilliseconds() ||
-            ms > DateTimeOffset.MaxValue.ToUnixTimeMilliseconds()) return false;
-        var date = DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime);
-        return Completed switch
+        if (unixMs is long ms &&
+            ms >= DateTimeOffset.MinValue.ToUnixTimeMilliseconds() &&
+            ms <= DateTimeOffset.MaxValue.ToUnixTimeMilliseconds())
+        {
+            localDateTime = DateTimeOffset.FromUnixTimeMilliseconds(ms).LocalDateTime;
+            return true;
+        }
+        localDateTime = default;
+        return false;
+    }
+
+    public static bool MatchesCompletedRange(Todo todo, DoneRange range, DateOnly today,
+        DateOnly? from = null, DateOnly? to = null)
+    {
+        if (range == DoneRange.Any) return true;
+        if (!todo.Done || !TryToLocalDateTime(todo.DoneAt, out var local)) return false;
+        var date = DateOnly.FromDateTime(local);
+        return range switch
         {
             DoneRange.Today => date == today,
             DoneRange.Yesterday => date == today.AddDays(-1),
             DoneRange.LastSevenDays => date >= today.AddDays(-6) && date <= today,
-            _ when From > To => date >= To && date <= From,
-            _ => (From == null || date >= From) && (To == null || date <= To)
+            _ when from > to => date >= to && date <= from,
+            _ => (from == null || date >= from) && (to == null || date <= to)
         };
     }
+
+    private bool MatchesCompletion(Todo todo, DateOnly today) =>
+        MatchesCompletedRange(todo, Completed, today, From, To);
 
     private bool MatchesDue(string? due, DateOnly today)
     {
