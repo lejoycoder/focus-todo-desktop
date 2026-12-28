@@ -11,7 +11,7 @@ public sealed class NewerSchemaException(double version)
 
 public static class StoreJson
 {
-    internal static readonly JsonSerializerOptions Options = new()
+    public static readonly JsonSerializerOptions Options = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -20,7 +20,18 @@ public static class StoreJson
         WriteIndented = true
     };
 
+    public static readonly JsonSerializerOptions CompactOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        WriteIndented = false
+    };
+
     public static string Serialize(FocusTodoStore store) => JsonSerializer.Serialize(store, Options) + "\n";
+
+    public static string SerializeJson<T>(T value, bool indented = true) =>
+        JsonSerializer.Serialize(value, indented ? Options : CompactOptions);
 
     internal static string? Str(JsonNode? node) =>
         node?.GetValueKind() == JsonValueKind.String ? node.GetValue<string>() : null;
@@ -39,7 +50,7 @@ public static class StoreJson
         return title.Length == 0 ? "Focus Todo" : title[..Math.Min(40, title.Length)].TrimEnd();
     }
 
-    internal static string[] CleanTags(IEnumerable<string> tags) => tags
+    public static string[] CleanTags(IEnumerable<string> tags) => tags
         .Select(tag => Regex.Replace(tag.Trim().TrimStart('#'), @"[\s,]+", "-"))
         .Where(tag => tag.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 

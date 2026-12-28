@@ -1,6 +1,6 @@
 # Focus Todo Desktop
 
-面向 Orca 用户的独立桌面待办应用。桌面端、Orca 插件与 Node CLI 共用本地待办库。基于 .NET 10、Avalonia 11、`Semi.Avalonia`、`Irihi.Ursa`、`Lucide.Avalonia` 和 `CommunityToolkit.Mvvm` 构建，核心库保持无 UI 依赖。
+面向 Orca 用户的独立桌面待办应用与原生命令行工具（`focus-todo.exe`）。桌面端、原生 CLI、Orca 插件与旧版 Node CLI 共用本地待办库。基于 .NET 10、Avalonia 11、`Semi.Avalonia`、`Irihi.Ursa`、`Lucide.Avalonia` 和 `CommunityToolkit.Mvvm` 构建，核心库与 CLI 均保持无 UI 依赖。
 
 ## 构建与测试
 
@@ -11,7 +11,7 @@ dotnet build FocusTodo.sln
 pwsh -NoProfile -File .\scripts\check.ps1
 ```
 
-一键检查隔离数据目录、还原依赖、构建并运行全部测试。CLI 缺失时检查失败。定向验证可用 `dotnet test --filter NodeInteropTests`。每个文件测试都创建并清理自己的临时目录。
+一键检查隔离数据目录、还原依赖、构建并运行全部测试，执行 10 图离屏检查，并在独占临时目录运行一次双入口 Release 发布与发布态 `focus-todo.exe` 冒烟校验。参考 Node CLI 缺失时检查失败。定向验证可用 `dotnet test --filter "CliTests|CliProcessTests|NodeInteropTests"`。每个文件测试都创建并清理自己的临时目录。
 
 检查还会用真实桌面程序和 Avalonia Headless 渲染十张临时 PNG，并在退出时清理。Windows 上构建解决方案后，可单独运行下列命令保留截图。
 
@@ -48,6 +48,28 @@ dotnet run --no-build --project src/FocusTodo.Desktop -- --data-dir $isolatedDir
 - **Orca 联动**：卡片三点菜单可绑定、换绑或解绑本机 Bot 事项与对话；点击事项条或对话回链直接打开 Orca，悬停事项条可查看完整问题与选项详情。点击纸飞机图标打开「发送到 Orca」确认框，已绑本机对话默认续发，远程 Bot 仅可新建。
 - **应用设置**：侧栏左下角或抽屉顶栏进入「应用设置」，可配置默认启动形态、关闭窗口行为、默认主题、抽屉收起延迟、开机自启、提醒、事项完成自动勾选、自动归档天数（默认 14 天，0 关闭）及全局热键开关与注册状态。
 
+## 原生命令行（`focus-todo.exe`）
+
+`src/FocusTodo.Cli` 是极薄 .NET 10 Console 入口，仅引用 `FocusTodo.Core`（零 Avalonia / 零 Orca / 零第三方包依赖），与桌面端共用同一份 `FocusTodo.Core.dll` 与 `store.lock` 原子写回协议。数据目录优先级为 `--data-dir <目录>` > 环境变量 `ORCA_FOCUS_TODO_DIR` > `~/.orca/focus-todo`。
+
+```powershell
+# 查看顶层或子命令帮助（退出码 0，含 --bot 与 --data-dir，故意不含 --project）
+focus-todo.exe --help
+focus-todo.exe list --help
+
+# 常用命令（全部 6 条大小写敏感子命令：categories / list / add / done / move / update）
+focus-todo.exe categories --data-dir $isolatedDir --json
+focus-todo.exe add "完成激光标定方案" --category 工作 --priority high --due 2026-12-31 --bot 小星 --item CEO#42 --json
+focus-todo.exe list --bot 小星 --open --json
+focus-todo.exe move TODO-1 --category 工作
+focus-todo.exe update TODO-1 --text "更新后待办" --due none --clear-tags
+focus-todo.exe done TODO-1
+focus-todo.exe done TODO-1 --undo
+```
+
+- **契约与编码**：Windows 控制台统一无 BOM UTF-8 与 LF（`\n`）输出，JSON 不转义中文；所有写操作在 `store.lock` 内经 `StoreJson.Normalize` 规范化，默认分类磁盘省略 `list` 而 `--json` 输出始终包含 `"list": "default"`；`list` 严格保留存储原序（不置顶 `needs_you`）且 `--bot` 仅匹配 `todo.bot.name`（大小写不敏感，`none`/空串仅匹配 `todo.bot == null`）。错误统一退出码 `1`、`stdout` 为空、`stderr` 输出 `Error: <msg>\n` 或紧凑单行 `{"error":"<msg>"}\n`（含 `--json` 时）。
+- **兼容过渡**：原生 `focus-todo.exe` 与旧版 Node CLI（`orca-focus-todo/bin/focus-todo.mjs`）可对同一隔离目录交替读写并保持完全互操作；原生 CLI 额外支持全层未知扩展字段无损透传、拒绝覆盖 `schemaVersion > 1`、`--data-dir` 参数及子命令 `--help`/`-h`（独立 `--` 之后仍严格按位置参数处理）。仓库暂不修改本机 `PATH`，请按发布目录路径直接调用。
+
 ## Windows 本地发布
 
 ```powershell
@@ -56,7 +78,7 @@ pwsh -NoProfile -File .\scripts\publish.ps1
 pwsh -NoProfile -File .\scripts\publish.ps1 -OutputDir "$env:LOCALAPPDATA\FocusTodoPreview"
 ```
 
-默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。保留整个 Release 目录并运行 `FocusTodo.Desktop.exe`，需要 .NET 10 运行时。建议在最终目录运行后再开启自启，移动目录后关闭并重新打开自启以更新路径。脚本仅发布文件，不启动应用或修改注册表。
+默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。脚本先对 `FocusTodo.sln` 执行一次 Release 构建，再将 `FocusTodo.Desktop.exe`（WinExe）与 `focus-todo.exe`（Console Exe）以框架依赖模式（`--no-self-contained`）发布至同一输出目录，共用同一份 `FocusTodo.Core.dll`（CLI 增量仅约 5 个小文件 / < 300 KB），需要 .NET 10 运行时。建议在最终目录运行后再开启自启，移动目录后关闭并重新打开自启以更新路径。脚本仅发布文件，**绝不修改系统/用户 `PATH`、注册表或启动应用**。
 
 ## 接入核心库
 
@@ -72,4 +94,4 @@ var saved = await repo.SaveAsync(before, before with { Todos = [.. before.Todos,
 
 保留读取时的原始快照，使用新集合表达编辑，下一轮从保存返回的快照开始。仓库在共享锁内重读并按 ID 合并差异。缺文件只返回内存空库，损坏 JSON 或更高版本会中止保存。详见[文档索引](docs/index.md)。
 
-**兼容边界**　C# 会透传各层未知字段。参考 Node CLI（`7b2c001`）写入时仅重建已知 v1 字段，无法保证外部写入后仍保留扩展。桌面偏好只保存在 `desktop-settings.json`。
+**兼容边界**　C#（桌面端与原生 `focus-todo.exe`）会透传各层未知字段并拒绝覆盖 `schemaVersion > 1`。旧版参考 Node CLI（`7b2c001`）写入时仅重建已知 v1 字段，过渡期混用时跨端持久信息仍应限于 v1 契约。桌面偏好只保存在 `desktop-settings.json`。
