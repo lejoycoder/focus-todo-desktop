@@ -766,6 +766,20 @@ public static class Capture
         public void AdvanceMs(double ms) => ticks += (long)Math.Round(ms * TimeSpan.TicksPerMillisecond);
     }
 
+    private static void WaitForUiTask(Task task, string operationName)
+    {
+        var deadline = Environment.TickCount64 + 10_000;
+        while (!task.IsCompleted)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (task.IsCompleted) break;
+            if (Environment.TickCount64 > deadline)
+                throw new TimeoutException($"Timed out waiting for {operationName}.");
+            Thread.Sleep(2);
+        }
+        task.GetAwaiter().GetResult();
+    }
+
     public static void RenderSliceKeyframes(MainViewModel sourceVm, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -799,20 +813,6 @@ public static class Capture
                 };
             }
 
-            static void RunUntilCompleted(Task task)
-            {
-                var deadline = Environment.TickCount64 + 10_000;
-                while (!task.IsCompleted)
-                {
-                    Dispatcher.UIThread.RunJobs();
-                    if (task.IsCompleted) break;
-                    if (Environment.TickCount64 > deadline)
-                        throw new TimeoutException("Timed out waiting for headless capture task.");
-                    Thread.Sleep(2);
-                }
-                task.GetAwaiter().GetResult();
-            }
-
             void RenderThemeSequence(
                 string theme,
                 string slashFile,
@@ -826,7 +826,7 @@ public static class Capture
 
                 var clock = new DeterministicClock(DateTimeOffset.UtcNow);
                 var vm = new MainViewModel(storePath, clock);
-                RunUntilCompleted(vm.LoadAsync());
+                WaitForUiTask(vm.LoadAsync(), "headless capture task");
                 vm.Settings = vm.Settings with
                 {
                     Theme = theme,
@@ -863,7 +863,7 @@ public static class Capture
                 void DrainAndPump()
                 {
                     Pump();
-                    RunUntilCompleted(view.DrainAsync());
+                    WaitForUiTask(view.DrainAsync(), "headless capture task");
                     Pump();
                 }
 
@@ -973,7 +973,7 @@ public static class Capture
                 var storePath = new StorePaths(runDir.FullName);
                 File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(baseStore));
                 var vm = new MainViewModel(storePath, TimeProvider.System);
-                RunUntilCompleted(vm.LoadAsync());
+                WaitForUiTask(vm.LoadAsync(), "headless capture task");
                 vm.Settings = vm.Settings with
                 {
                     Theme = theme,
@@ -1011,5 +1011,251 @@ public static class Capture
         }
 
         ValidateOutput(directory, SliceKeyframeFiles);
+    }
+
+    private sealed class ExactBitmapHost(Bitmap bitmap) : Control
+    {
+        public override void Render(DrawingContext context)
+        {
+            base.Render(context);
+            var src = new Rect(0, 0, bitmap.PixelSize.Width, bitmap.PixelSize.Height);
+            var dst = new Rect(0, 0, Bounds.Width, Bounds.Height);
+            context.DrawImage(bitmap, src, dst);
+        }
+    }
+
+    public static readonly IReadOnlyList<string> DrawerKeyframeFiles =
+    [
+        "01-dark-drawer-start.png",
+        "02-dark-drawer-mid.png",
+        "03-dark-drawer-settled.png",
+        "04-light-drawer-start.png",
+        "05-light-drawer-mid.png",
+        "06-light-drawer-settled.png"
+    ];
+
+    public static void RenderDrawerKeyframes(MainViewModel sourceVm, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var scratchDir = Directory.CreateTempSubdirectory("focus-drawer-keyframes-");
+        try
+        {
+            var previewNow = PreviewTimestamp(sourceVm.TodayDate);
+            var baseStore = sourceVm.Store;
+            var openCount = baseStore.Todos.Count(t => !t.Done && t.ArchivedAt == null);
+            if (openCount < 3)
+            {
+                baseStore = baseStore with
+                {
+                    Todos =
+                    [
+                        CreatePreviewNeedsTodo(previewNow),
+                        CreatePreviewExpandableTodo(previewNow),
+                        new Todo("drawer-demo-1", "验证右侧抽屉轻快柔和滑出与收回动画\n检查透明宿主窗口、左侧细边线与半透明淡入观感。", previewNow - 240_000)
+                        {
+                            Priority = "urgent",
+                            Bot = new("小星")
+                        },
+                        CreatePreviewCompletedTodo(previewNow),
+                        .. baseStore.Todos
+                    ]
+                };
+            }
+
+            const double drawerWidth = 420.0;
+            const double stageWidth = 660.0;
+            const double stageHeight = 760.0;
+            const double dpiScale = 1.5;
+
+            void RenderThemeFrames(string theme, (double ElapsedMs, string Label, string FileName)[] keyframes)
+            {
+                bool light = theme == "light";
+                var runDir = Directory.CreateDirectory(Path.Combine(scratchDir.FullName, theme));
+                var storePath = new StorePaths(runDir.FullName);
+                File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(baseStore));
+
+                var clock = new DeterministicClock(DateTimeOffset.UtcNow);
+                var vm = new MainViewModel(storePath, clock);
+                WaitForUiTask(vm.LoadAsync(), "headless drawer keyframe task");
+                vm.Settings = vm.Settings with { Theme = theme, DrawerWidth = (int)drawerWidth, SidebarCollapsed = false };
+
+                using var drawer = new DrawerStateMachine(clock);
+                using var shell = new DrawerShell(vm, drawer, clock, new Platform.FixedMotionPreference(false));
+                shell.Start("drawer");
+
+                void Pump(Window w)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    w.UpdateLayout();
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick(16);
+                    Dispatcher.UIThread.RunJobs();
+                    w.UpdateLayout();
+                }
+
+                // Trigger gentle 260ms slide-in from collapsed right edge.
+                drawer.Enter();
+                shell.Main.Width = drawerWidth;
+                shell.Main.Height = stageHeight;
+                Pump(shell.Main);
+
+                double currentMs = 0;
+                foreach (var (targetMs, stageLabel, fileName) in keyframes)
+                {
+                    if (targetMs > currentMs)
+                    {
+                        clock.AdvanceMs(targetMs - currentMs);
+                        currentMs = targetMs;
+                    }
+                    shell.StepSlideAnimation();
+                    Pump(shell.Main);
+
+                    var frame = shell.CurrentSlideFrame;
+                    using var drawerBmp = new RenderTargetBitmap(
+                        PixelSize.FromSize(new Size(drawerWidth, stageHeight), dpiScale),
+                        new Vector(96 * dpiScale, 96 * dpiScale));
+                    drawerBmp.Render(shell.Main);
+
+                    // Composite the real transparent DrawerShell.Main frame flush right over a calm simulated desktop surface.
+                    var deskBg = light ? "#E8EDF4" : "#181C24";
+                    var paneBg = light ? "#F6F8FB" : "#1E232D";
+                    var lineHex = light ? "#D4DCE7" : "#2B3242";
+                    var inkHex = light ? "#1E293B" : "#E2E8F0";
+                    var mutedHex = light ? "#64748B" : "#8B95A9";
+                    var codeBarHex = light ? "#DCE3EE" : "#272E3D";
+                    var accentHex = light ? "#2563EB" : "#4E8CFF";
+
+                    var backdrop = new Grid { Width = stageWidth, Height = stageHeight, Background = Brush.Parse(deskBg) };
+
+                    // Subtle simulated host app editor lines underneath the drawer so translucency & zero white-flash are visible.
+                    var editorLines = new StackPanel
+                    {
+                        Spacing = 12,
+                        Margin = new Thickness(24, 152, 28, 24),
+                        VerticalAlignment = VerticalAlignment.Top
+                    };
+                    double[] barWidths = [340, 480, 410, 520, 290, 460, 500, 380, 430, 320, 490, 360, 440, 310];
+                    for (int i = 0; i < barWidths.Length; i++)
+                    {
+                        editorLines.Children.Add(new Border
+                        {
+                            Width = barWidths[i],
+                            Height = i % 4 == 0 ? 12 : 9,
+                            CornerRadius = new CornerRadius(4),
+                            HorizontalAlignment = HorizontalAlignment.Left,
+                            Background = Brush.Parse(i % 4 == 0 ? lineHex : codeBarHex),
+                            Opacity = light ? 0.85 : 0.78
+                        });
+                    }
+                    backdrop.Children.Add(new Border
+                    {
+                        Background = Brush.Parse(paneBg),
+                        BorderBrush = Brush.Parse(lineHex),
+                        BorderThickness = new Thickness(0, 0, 1, 0),
+                        Margin = new Thickness(12, 12, 0, 12),
+                        CornerRadius = new CornerRadius(10, 0, 0, 10),
+                        Child = editorLines
+                    });
+
+                    // Quiet telemetry pill strictly inside the left margin (x: 20..226), never overlapping the 420px drawer landing zone.
+                    var hud = new Border
+                    {
+                        Width = 204,
+                        HorizontalAlignment = HorizontalAlignment.Left,
+                        VerticalAlignment = VerticalAlignment.Top,
+                        Margin = new Thickness(20, 22, 0, 0),
+                        Padding = new Thickness(12, 10),
+                        CornerRadius = new CornerRadius(9),
+                        Background = Brush.Parse(light ? "#F0FFFFFF" : "#E612151C"),
+                        BorderBrush = Brush.Parse(lineHex),
+                        BorderThickness = new Thickness(1),
+                        Child = new StackPanel
+                        {
+                            Spacing = 4,
+                            Children =
+                            {
+                                new TextBlock
+                                {
+                                    Text = stageLabel,
+                                    FontSize = 12.5,
+                                    FontWeight = FontWeight.SemiBold,
+                                    Foreground = Brush.Parse(accentHex)
+                                },
+                                new TextBlock
+                                {
+                                    Text = $"时间：{targetMs:0} / {DrawerSlideController.ExpandDurationMs:0} ms",
+                                    FontSize = 11.5,
+                                    Foreground = Brush.Parse(inkHex)
+                                },
+                                new TextBlock
+                                {
+                                    Text = $"进度：{frame.Progress * 100:0.0}% · 位移 X = {frame.OffsetX:0.0}",
+                                    FontSize = 11,
+                                    Foreground = Brush.Parse(mutedHex)
+                                },
+                                new TextBlock
+                                {
+                                    Text = $"透明度：{frame.Opacity:0.00} · 透明宿主窗口",
+                                    FontSize = 11,
+                                    Foreground = Brush.Parse(mutedHex)
+                                }
+                            }
+                        }
+                    };
+                    backdrop.Children.Add(hud);
+
+                    // Real DrawerShell.Main frame docked flush against the right edge using full PixelSize source rect.
+                    backdrop.Children.Add(new ExactBitmapHost(drawerBmp)
+                    {
+                        Width = drawerWidth,
+                        Height = stageHeight,
+                        HorizontalAlignment = HorizontalAlignment.Right,
+                        VerticalAlignment = VerticalAlignment.Stretch
+                    });
+
+                    var stageWin = new Window
+                    {
+                        Content = backdrop,
+                        Width = stageWidth,
+                        Height = stageHeight,
+                        SystemDecorations = SystemDecorations.None
+                    };
+                    stageWin.Show();
+                    try
+                    {
+                        Pump(stageWin);
+                        using var outBmp = new RenderTargetBitmap(
+                            PixelSize.FromSize(new Size(stageWidth, stageHeight), dpiScale),
+                            new Vector(96 * dpiScale, 96 * dpiScale));
+                        outBmp.Render(stageWin);
+                        outBmp.Save(Path.Combine(directory, fileName));
+                    }
+                    finally
+                    {
+                        stageWin.Close();
+                    }
+                }
+            }
+
+            RenderThemeFrames("dark",
+            [
+                (24, "深色主题 · 起滑帧", "01-dark-drawer-start.png"),
+                (65, "深色主题 · 过程半展开帧", "02-dark-drawer-mid.png"),
+                (DrawerSlideController.ExpandDurationMs, "深色主题 · 停稳完全展开帧", "03-dark-drawer-settled.png")
+            ]);
+
+            RenderThemeFrames("light",
+            [
+                (24, "浅色主题 · 起滑帧", "04-light-drawer-start.png"),
+                (65, "浅色主题 · 过程半展开帧", "05-light-drawer-mid.png"),
+                (DrawerSlideController.ExpandDurationMs, "浅色主题 · 停稳完全展开帧", "06-light-drawer-settled.png")
+            ]);
+        }
+        finally
+        {
+            try { scratchDir.Delete(true); }
+            catch { /* Best-effort temp cleanup. */ }
+        }
+
+        ValidateOutput(directory, DrawerKeyframeFiles);
     }
 }

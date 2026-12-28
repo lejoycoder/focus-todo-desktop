@@ -1,6 +1,6 @@
 # 文档索引
 
-- [产品需求与取舍记录](prd/focus-todo-desktop.md) 说明标准桌面窗口、右侧抽屉、完成居中斜切动效与右键连斩/切割音效、Semi/Ursa/Lucide 主题体系、原生 CLI、数据契约和 M1 至 M5 的验收范围。
+- [产品需求与取舍记录](prd/focus-todo-desktop.md) 说明标准桌面窗口、右侧抽屉（含轻快柔和滑出与收回动画）、完成居中斜切动效与右键连斩/切割音效、Semi/Ursa/Lucide 主题体系、原生 CLI、数据契约和 M1 至 M5 的验收范围。
 - [术语表](../GLOSSARY.md) 区分标准桌面窗口、抽屉、智能视图、最小化到托盘、分类、项目、短编号、Bot 事项、自动勾选、Bot 对话、续发与 Needs you。
 - [原生命令行与数据契约](prd/focus-todo-desktop.md#原生命令行focus-todoexe) 说明同目录双入口架构、六条子命令契约、无 BOM UTF-8 与兼容过渡约定。
 - [Orca 联动与后台任务](prd/focus-todo-desktop.md#orca-联动与后台任务) 说明事项同步、重开、发送与退出时的处理。
