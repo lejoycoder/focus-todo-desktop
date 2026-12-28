@@ -157,6 +157,41 @@ public class PublishScriptTests : IDisposable
     }
 
     [Fact]
+    public void PublishScriptRefusesAncestorJunctionInOutputDir()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+
+        var stagingDir = Directory.CreateDirectory(Path.Combine(root.FullName, "staging")).FullName;
+        var outsideDir = Directory.CreateDirectory(Path.Combine(root.FullName, "outside")).FullName;
+        var outsidePublishDir = Directory.CreateDirectory(Path.Combine(outsideDir, "publish")).FullName;
+        var outsideLinuxDir = Directory.CreateDirectory(Path.Combine(outsidePublishDir, "runtimes", "linux-x64")).FullName;
+        var marker = Path.Combine(outsideLinuxDir, "keep.txt");
+        File.WriteAllText(marker, "keep");
+
+        var aliasJunction = Path.Combine(stagingDir, "alias");
+        CreateJunction(aliasJunction, outsideDir);
+
+        var outputViaAncestorJunction = Path.Combine(aliasJunction, "publish");
+
+        var (exitCode, stdout, stderr) = RunPwsh("-File", ResolvePublishScript(), "-OutputDir", outputViaAncestorJunction);
+
+        Assert.NotEqual(0, exitCode);
+        Assert.True(File.Exists(marker), $"External marker was deleted! stdout={stdout} stderr={stderr}");
+        Assert.False(File.Exists(Path.Combine(outsidePublishDir, "FocusTodo.Desktop.exe")), "Must not publish artifacts through ancestor junction.");
+        Assert.False(File.Exists(Path.Combine(outsidePublishDir, "focus-todo.exe")), "Must not publish CLI through ancestor junction.");
+        Assert.Contains("reparse", stderr + stdout, StringComparison.OrdinalIgnoreCase);
+
+        // Also verify direct cleanup entrypoint rejects the ancestor junction path.
+        var escapedScript = ResolvePublishScript().Replace("'", "''");
+        var escapedOutput = outputViaAncestorJunction.Replace("'", "''");
+        var (cleanExit, cleanOut, cleanErr) = RunPwsh("-Command", $". '{escapedScript}'; Remove-StalePublishRuntimes -Destination '{escapedOutput}'");
+
+        Assert.NotEqual(0, cleanExit);
+        Assert.True(File.Exists(marker), $"External marker was deleted by Remove-StalePublishRuntimes! stdout={cleanOut} stderr={cleanErr}");
+        Assert.Contains("reparse", cleanErr + cleanOut, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void PublishScriptSafelyDeletesNormalNonWinX64RuntimesAndRemovesEmptyRuntimesDir()
     {
         var script = ResolvePublishScript();

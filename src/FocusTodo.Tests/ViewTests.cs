@@ -4258,4 +4258,230 @@ public class ViewTests : IDisposable
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public async Task BindItemPickerUncheckingInFlightKeepsActiveSnapshotEvenWhenHistoryHasDifferentActiveItems()
+    {
+        var historyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var historyGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new AsyncCallbackRunner((cmd, _) => cmd switch
+        {
+            "bot list --json" => Task.FromResult("""{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a"}]}}"""),
+            "bot item list --bot Alpha --json" => Task.FromResult("""{"ok":true,"result":{"items":[{"uid":"active","number":1,"status":"in_progress","title":"原始活跃项","updatedAt":10}]}}"""),
+            "bot item list --bot Alpha --all --limit 100 --json" => WaitHistoryAsync(),
+            _ => Task.FromResult("""{"ok":true,"result":{}}""")
+        })), () => Task.CompletedTask);
+
+        Task<string> WaitHistoryAsync()
+        {
+            historyStarted.TrySetResult();
+            return historyGate.Task;
+        }
+
+        await vm.AddAsync(new Todo("t1", "待绑定任务", 1));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            Pump();
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var bindItem = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "绑定 Item"));
+            Click(window, bindItem);
+
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Pump();
+            var results = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<ListBox>().Single();
+            var includeClosed = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<CheckBox>()
+                .Single(c => Equals(c.Content, "显示已完成和已取消的事项"));
+
+            string[] RenderedUids() => results.Items.OfType<ListBoxItem>()
+                .Select(i => ((FocusTodo.Orca.PickerEntry)i.Tag!).Item!.Uid!)
+                .ToArray();
+
+            Assert.Equal(["active"], RenderedUids());
+
+            // Check closed -> request stays in flight -> uncheck BEFORE response arrives.
+            includeClosed.IsChecked = true;
+            await historyStarted.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            includeClosed.IsChecked = false;
+            Pump();
+
+            // History response returns a history-only active row plus a closed row.
+            historyGate.SetResult("""
+                {"ok":true,"result":{"items":[
+                    {"uid":"history-only-active","number":2,"status":"in_progress","title":"历史页独有活跃项","updatedAt":15},
+                    {"uid":"closed","number":3,"status":"done","title":"已结历史项","updatedAt":20}
+                ]}}
+                """);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Pump();
+
+            // Unchecked list MUST strictly render activeItems only ([active]), with zero history leakage.
+            Assert.Equal(["active"], RenderedUids());
+
+            // Re-checking includes merged history items; unchecking again returns strictly to [active].
+            includeClosed.IsChecked = true;
+            Pump();
+            Assert.Equal(3, RenderedUids().Length);
+            Assert.Contains("active", RenderedUids());
+            Assert.Contains("history-only-active", RenderedUids());
+            Assert.Contains("closed", RenderedUids());
+
+            includeClosed.IsChecked = false;
+            Pump();
+            Assert.Equal(["active"], RenderedUids());
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task BindItemPickerSameUidUsesNewestDoneWhenCheckedAndRestoresActiveSnapshotWhenUnchecked()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a"}]}}""",
+            "bot item list --bot Alpha --json" => """{"ok":true,"result":{"items":[{"uid":"same-uid","number":1,"status":"in_progress","title":"旧活跃快照","updatedAt":10}]}}""",
+            "bot item list --bot Alpha --all --limit 100 --json" => """{"ok":true,"result":{"items":[{"uid":"same-uid","number":1,"status":"done","title":"新终态记录","updatedAt":20}]}}""",
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t1", "待绑定任务", 1));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            Pump();
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var bindItem = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "绑定 Item"));
+            Click(window, bindItem);
+
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Pump();
+            var results = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<ListBox>().Single();
+            var includeClosed = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<CheckBox>()
+                .Single(c => Equals(c.Content, "显示已完成和已取消的事项"));
+
+            BotItemLink[] RenderedItems() => results.Items.OfType<ListBoxItem>()
+                .Select(i => ((FocusTodo.Orca.PickerEntry)i.Tag!).Item!)
+                .ToArray();
+
+            // Initial unchecked: 1 active item at timestamp 10.
+            var initial = Assert.Single(RenderedItems());
+            Assert.Equal("same-uid", initial.Uid);
+            Assert.Equal("in_progress", initial.Status);
+            Assert.Equal(10, initial.UpdatedAt);
+
+            // Checked: deduplicated to 1 row showing the newer done record at timestamp 20.
+            includeClosed.IsChecked = true;
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Pump();
+            var checkedItem = Assert.Single(RenderedItems());
+            Assert.Equal("same-uid", checkedItem.Uid);
+            Assert.Equal("done", checkedItem.Status);
+            Assert.Equal(20, checkedItem.UpdatedAt);
+
+            // Unchecked: strictly restores the original active snapshot (1 row, NOT 0 rows!).
+            includeClosed.IsChecked = false;
+            Pump();
+            var restored = Assert.Single(RenderedItems());
+            Assert.Equal("same-uid", restored.Uid);
+            Assert.Equal("in_progress", restored.Status);
+            Assert.Equal(10, restored.UpdatedAt);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task PickerWithAnUnmatchedChatOnlyTodoMustNotLoadHistoryUntilChecked()
+    {
+        ConcurrentQueue<string> calls = new();
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd =>
+        {
+            calls.Enqueue(cmd);
+            return cmd switch
+            {
+                "bot list --json" => """{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a"}]}}""",
+                "bot item list --bot Alpha --json" => """{"ok":true,"result":{"items":[{"uid":"active-other","number":1,"owner":{"name":"Alpha","botId":"a"},"chat":{"id":"other-chat"},"status":"in_progress","title":"其他对话活跃项","updatedAt":10}]}}""",
+                "bot item list --bot Alpha --all --limit 100 --json" => """{"ok":true,"result":{"items":[{"uid":"closed-match","number":2,"owner":{"name":"Alpha","botId":"a"},"chat":{"id":"unmatched-chat"},"status":"done","title":"历史已结项","updatedAt":20}]}}""",
+                _ => throw new InvalidOperationException("Unexpected call: " + cmd)
+            };
+        })), () => Task.CompletedTask);
+
+        // Store contains an open chat-only todo whose chat is NOT present in Alpha's active page.
+        await vm.AddAsync(new Todo("t-chat-only", "仅绑对话待办", 1)
+        {
+            BotChat = new("Alpha", 1) { BotId = "a", ChatId = "unmatched-chat" }
+        });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            Pump();
+            var more = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var bindItem = presenter.GetVisualDescendants().OfType<MenuItem>().Single(m => Equals(m.Header, "绑定 Item"));
+            Click(window, bindItem);
+
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Pump();
+
+            var results = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<ListBox>().Single();
+            var includeClosed = view.FindControl<StackPanel>("Dialog")!.GetVisualDescendants().OfType<CheckBox>()
+                .Single(c => Equals(c.Content, "显示已完成和已取消的事项"));
+
+            Assert.False(includeClosed.IsChecked == true);
+            Assert.Single(results.Items);
+
+            // Initial picker open MUST ONLY issue bot list + active item list, with 0 --all history requests.
+            Assert.Equal(["bot list --json", "bot item list --bot Alpha --json"], calls.ToArray());
+
+            // Checking the box loads history on demand.
+            includeClosed.IsChecked = true;
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Pump();
+
+            Assert.Contains("bot item list --bot Alpha --all --limit 100 --json", calls.ToArray());
+            Assert.Equal(2, results.Items.Count);
+        }
+        finally { window.Close(); }
+    }
 }

@@ -68,7 +68,9 @@ public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock, i
         new(BotItemCacheKeyComparer.Instance);
     private readonly ConcurrentDictionary<(string? Uid, string BotName, long ItemNumber), Cache<BotItemLink?>> itemLookups =
         new(LookupKeyComparer.Instance);
-    private readonly ConcurrentDictionary<(string BotKey, string ChatId), DateTimeOffset> closedChatMisses = new();
+    private readonly object closedChatMissLock = new();
+    private long historyThrottleEpoch;
+    private readonly Dictionary<(string BotKey, string ChatId), DateTimeOffset> closedChatMisses = new();
 
     public void ExpireItems()
     {
@@ -80,7 +82,11 @@ public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock, i
     {
         bots.Expire();
         ExpireItems();
-        closedChatMisses.Clear();
+        lock (closedChatMissLock)
+        {
+            historyThrottleEpoch++;
+            closedChatMisses.Clear();
+        }
     }
 
     public Task<AvailableBot[]> BotsAsync() => bots.Get(() => cli.CallAsync(result =>
@@ -194,21 +200,27 @@ public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock, i
         var listed = groups.SelectMany(g => g).ToArray();
 
         BotItemLink[] closedChatMatches = [];
-        if (!includeClosed)
+        if (onlyBoundBots && !includeClosed)
         {
-            var now = clock.GetUtcNow();
-            var unmatchedChatsByBot = todoList
-                .Where(t => t.ArchivedAt == null && !t.Done && t.BotItem == null &&
-                            t.BotChat is { Server: null, AutoBindSuppressed: false, ChatId: not null })
-                .Select(t => t.BotChat!)
-                .Where(chat => !listed.Any(i => SameChat(chat, i)))
-                .Select(chat => (Chat: chat, Bot: queriedBots.FirstOrDefault(b => SameBot(chat, b))))
-                .Where(pair => pair.Bot != null &&
-                               (!closedChatMisses.TryGetValue((BotCacheKey(pair.Bot!), pair.Chat.ChatId!), out var missUntil) ||
-                                now >= missUntil))
-                .GroupBy(pair => BotCacheKey(pair.Bot!))
-                .Select(g => (Bot: g.First().Bot!, Chats: g.Select(x => x.Chat).DistinctBy(c => c.ChatId!).ToArray()))
-                .ToArray();
+            long historyEpoch;
+            (BotRef Bot, BotChatLink[] Chats)[] unmatchedChatsByBot;
+            lock (closedChatMissLock)
+            {
+                historyEpoch = historyThrottleEpoch;
+                var now = clock.GetUtcNow();
+                unmatchedChatsByBot = todoList
+                    .Where(t => t.ArchivedAt == null && !t.Done && t.BotItem == null &&
+                                t.BotChat is { Server: null, AutoBindSuppressed: false, ChatId: not null })
+                    .Select(t => t.BotChat!)
+                    .Where(chat => !listed.Any(i => SameChat(chat, i)))
+                    .Select(chat => (Chat: chat, Bot: queriedBots.FirstOrDefault(b => SameBot(chat, b))))
+                    .Where(pair => pair.Bot != null &&
+                                   (!closedChatMisses.TryGetValue((BotCacheKey(pair.Bot!), pair.Chat.ChatId!), out var missUntil) ||
+                                    now >= missUntil))
+                    .GroupBy(pair => BotCacheKey(pair.Bot!))
+                    .Select(g => (Bot: g.First().Bot!, Chats: g.Select(x => x.Chat).DistinctBy(c => c.ChatId!).ToArray()))
+                    .ToArray();
+            }
 
             if (unmatchedChatsByBot.Length > 0)
             {
@@ -219,17 +231,34 @@ public sealed partial class OrcaCatalog(OrcaCliClient cli, TimeProvider clock, i
                         var history = await FetchBotItemsAsync(entry.Bot, includeClosed: true);
                         var botKey = BotCacheKey(entry.Bot);
                         List<BotItemLink> matched = [];
+                        List<string> hitChatIds = [];
+                        List<string> missedChatIds = [];
                         foreach (var chat in entry.Chats)
                         {
                             var hits = history.Where(i => SameChat(chat, i)).ToArray();
                             if (hits.Length > 0)
                             {
-                                closedChatMisses.TryRemove((botKey, chat.ChatId!), out _);
+                                hitChatIds.Add(chat.ChatId!);
                                 matched.AddRange(hits);
                             }
                             else
                             {
-                                closedChatMisses[(botKey, chat.ChatId!)] = clock.GetUtcNow().AddSeconds(ClosedChatMissCacheSeconds);
+                                missedChatIds.Add(chat.ChatId!);
+                            }
+                        }
+
+                        lock (closedChatMissLock)
+                        {
+                            if (historyThrottleEpoch == historyEpoch)
+                            {
+                                foreach (var chatId in hitChatIds)
+                                    closedChatMisses.Remove((botKey, chatId));
+                                if (missedChatIds.Count > 0)
+                                {
+                                    var missUntil = clock.GetUtcNow().AddSeconds(ClosedChatMissCacheSeconds);
+                                    foreach (var chatId in missedChatIds)
+                                        closedChatMisses[(botKey, chatId)] = missUntil;
+                                }
                             }
                         }
                         return matched.ToArray();

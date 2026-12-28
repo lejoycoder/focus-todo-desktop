@@ -179,7 +179,7 @@ public partial class MainView
             ShowPicker(todo, true, []);
             var chatVersion = dialogVersion;
             var choices = (await Bridge.Catalog.ChatsAsync()).Select(PickerEntry.ForChat).ToArray();
-            if (chatVersion == dialogVersion) populatePicker?.Invoke(choices);
+            if (chatVersion == dialogVersion) populatePicker?.Invoke(choices, null);
             return;
         }
 
@@ -189,10 +189,12 @@ public partial class MainView
         BotItemLink[] closedItems = [];
         var pickerVersion = dialogVersion + 1;
 
-        void PublishMerged()
+        void PublishPicker()
         {
             if (pickerVersion != dialogVersion) return;
-            populatePicker?.Invoke(MergePickerItems(activeItems, closedItems));
+            var activeRows = activeItems.Select(PickerEntry.ForItem).ToArray();
+            var mergedRows = loadedClosed ? MergePickerItems(activeItems, closedItems) : null;
+            populatePicker?.Invoke(activeRows, mergedRows);
         }
 
         async Task LoadItemsAsync(bool includeClosed)
@@ -211,11 +213,11 @@ public partial class MainView
                 {
                     activeItems = fetched;
                 }
-                PublishMerged();
+                PublishPicker();
             }
             catch
             {
-                if (includeClosed && pickerVersion == dialogVersion) PublishMerged();
+                if (includeClosed && pickerVersion == dialogVersion) PublishPicker();
                 throw;
             }
             finally
@@ -233,7 +235,7 @@ public partial class MainView
         await LoadItemsAsync(includeClosed: false);
     }
 
-    private Action<PickerEntry[]>? populatePicker;
+    private Action<PickerEntry[], PickerEntry[]?>? populatePicker;
 
     internal void ShowPicker(Todo todo, bool chat, PickerEntry[] choices, Func<bool>? onIncludeClosedRequested = null)
     {
@@ -254,10 +256,15 @@ public partial class MainView
             Background = Brushes.Transparent
         };
 
+        PickerEntry[] activeChoices = choices;
+        PickerEntry[]? mergedChoices = null;
+
         void Filter()
         {
+            bool includeClosed = closed.IsChecked == true;
+            var source = includeClosed ? (mergedChoices ?? activeChoices) : activeChoices;
             results.Items.Clear();
-            foreach (var entry in choices.Where(c => c.Matches(search.Text ?? "", closed.IsChecked == true)))
+            foreach (var entry in source.Where(c => c.Matches(search.Text ?? "", includeClosed)))
             {
                 bool needs = entry.Item?.Status == "needs_you";
                 bool inProgress = entry.Item?.Status == "in_progress";
@@ -318,7 +325,12 @@ public partial class MainView
             status.Text = results.Items.Count == 0 ? "暂无匹配结果" : $"本机 · {results.Items.Count} 条结果";
         }
 
-        populatePicker = rows => { choices = rows; Filter(); };
+        populatePicker = (activeRows, mergedRows) =>
+        {
+            activeChoices = activeRows;
+            mergedChoices = mergedRows;
+            Filter();
+        };
         search.TextChanged += (_, _) => Filter();
         closed.IsCheckedChanged += (_, _) =>
         {

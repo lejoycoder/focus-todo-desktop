@@ -69,18 +69,46 @@ function Assert-SafeNoReparseTree {
     }
 }
 
+function Assert-NoReparsePointAncestors {
+    param([Parameter(Mandatory)] [string]$FullPath)
+    $trimmed = $FullPath.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+    if ([string]::IsNullOrEmpty($trimmed)) { return }
+    $pathRoot = [IO.Path]::GetPathRoot($FullPath)
+    $normalizedRoot = if ([string]::IsNullOrEmpty($pathRoot)) { '' } else { $pathRoot.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar) }
+
+    $segments = [System.Collections.Generic.List[string]]::new()
+    $cursor = $trimmed
+    while (-not [string]::IsNullOrEmpty($cursor)) {
+        $segments.Add($cursor)
+        $parent = [IO.Path]::GetDirectoryName($cursor)
+        if ([string]::IsNullOrEmpty($parent) -or [string]::Equals($parent, $cursor, [StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $cursor = $parent
+    }
+    $segments.Reverse()
+
+    foreach ($segment in $segments) {
+        $normalizedSegment = $segment.TrimEnd([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+        if (-not [string]::IsNullOrEmpty($normalizedRoot) -and
+            [string]::Equals($normalizedSegment, $normalizedRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            continue
+        }
+        $item = Get-Item -LiteralPath $segment -Force -ErrorAction SilentlyContinue
+        if ($null -eq $item) { continue }
+        if (Test-IsReparsePoint -Item $item) {
+            throw "Refusing to publish into '$FullPath' because path component '$($item.FullName)' is a reparse point (junction/symlink)."
+        }
+        if ($item -isnot [IO.DirectoryInfo]) {
+            throw "Refusing to publish into '$FullPath' because path component '$($item.FullName)' is not a directory."
+        }
+    }
+}
+
 function Assert-SafePublishOutput {
     param([Parameter(Mandatory)] [string]$Destination)
     $fullDest = Resolve-PublishFullPath -Path $Destination
-    if (Test-Path -LiteralPath $fullDest) {
-        $destItem = Get-Item -LiteralPath $fullDest -Force
-        if (Test-IsReparsePoint -Item $destItem) {
-            throw "Refusing to publish into '$fullDest' because output directory is a reparse point (junction/symlink)."
-        }
-        if ($destItem -isnot [IO.DirectoryInfo]) {
-            throw "Refusing to publish into '$fullDest' because it is not a directory."
-        }
-    }
+    Assert-NoReparsePointAncestors -FullPath $fullDest
 
     $runtimesDir = Join-Path $fullDest 'runtimes'
     if (-not (Test-Path -LiteralPath $runtimesDir)) { return }

@@ -11,6 +11,11 @@ public class OrcaTests : IDisposable
         public Task<string> RunAsync(ProcessStartInfo info, CancellationToken token) => Task.FromResult(run(info));
     }
 
+    sealed class AsyncRunner(Func<ProcessStartInfo, CancellationToken, Task<string>> run) : IProcessRunner
+    {
+        public Task<string> RunAsync(ProcessStartInfo info, CancellationToken token) => run(info, token);
+    }
+
     [Fact]
     public async Task CliUsesLiteralArgumentsAndReportsProtocolAndTimeoutErrors()
     {
@@ -1099,5 +1104,100 @@ public class OrcaTests : IDisposable
         Assert.Contains("bot item list --bot NewName --json", recorded);
         Assert.Contains("bot item list --bot LegacyBot --json", recorded);
         Assert.DoesNotContain(recorded, c => c.Contains("--bot OldName"));
+    }
+
+    [Fact]
+    public async Task RefreshWhileHistoryRequestIsRunningMustNotReinstallOldThrottle()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        await repo.SaveAsync(new(), new()
+        {
+            Todos =
+            [
+                new("t-race", "chat waiting for done item")
+                {
+                    BotChat = new("Alpha", 1) { BotId = "a-id", ChatId = "same-chat" }
+                }
+            ]
+        });
+
+        var firstHistoryEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstHistoryGate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int historyCalls = 0;
+        ConcurrentQueue<string> calls = new();
+
+        var bridge = new OrcaBridge(repo, new(new AsyncRunner(async (p, _) =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Enqueue(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"Alpha","id":"a-id"}]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--json"] => Ok("""{"items":[]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--all", "--limit", "100", "--json"] =>
+                    Interlocked.Increment(ref historyCalls) == 1
+                        ? await WaitFirstAsync()
+                        : Ok("""{"items":[{"uid":"u-done","number":9,"owner":{"name":"Alpha","botId":"a-id"},"chat":{"id":"same-chat"},"status":"done","title":"Finished","updatedAt":120}]}"""),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+
+            async Task<string> WaitFirstAsync()
+            {
+                firstHistoryEntered.TrySetResult();
+                return await firstHistoryGate.Task;
+            }
+        })), clock);
+
+        var sync1 = bridge.SyncAsync(autoTick: true);
+        await firstHistoryEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Manual refresh while the 1st history request is still in-flight (same sequence as Toolbar refresh).
+        bridge.Catalog.ExpireAll();
+        var sync2 = bridge.SyncAsync(autoTick: true);
+
+        // Old in-flight history request now finishes empty; it must not reinstall the 300s miss throttle.
+        firstHistoryGate.SetResult(Ok("""{"items":[]}"""));
+        await Task.WhenAll(sync1, sync2).WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Subsequent sync must re-query Alpha history immediately (not blocked for 300s) and auto-bind + tick.
+        var synced = await bridge.SyncAsync(autoTick: true).WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(synced);
+        Assert.Equal(2, Volatile.Read(ref historyCalls));
+
+        var saved = (await repo.ReadAsync()).Todos.Single();
+        Assert.Equal("u-done", saved.BotItem?.Uid);
+        Assert.Equal("done", saved.BotItem?.Status);
+        Assert.True(saved.Done);
+        Assert.True(saved.BotItem?.AutoTicked);
+    }
+
+    [Fact]
+    public async Task ItemsAsyncForAllBotsPickerDoesNotQueryHistoryWhenIncludeClosedIsFalse()
+    {
+        ConcurrentQueue<string> calls = new();
+        var catalog = new OrcaCatalog(new(new Runner(p =>
+        {
+            var args = p.ArgumentList.ToArray();
+            calls.Enqueue(string.Join(" ", args));
+            return args switch
+            {
+                ["bot", "list", "--json"] => Ok("""{"bots":[{"name":"Alpha","id":"a"}]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--json"] => Ok("""{"items":[{"uid":"u-active","number":1,"owner":{"name":"Alpha","botId":"a"},"chat":{"id":"other"},"status":"in_progress","updatedAt":10}]}"""),
+                ["bot", "item", "list", "--bot", "Alpha", "--all", "--limit", "100", "--json"] => Ok("""{"items":[{"uid":"u-closed","number":2,"owner":{"name":"Alpha","botId":"a"},"chat":{"id":"unmatched"},"status":"done","updatedAt":20}]}"""),
+                _ => throw new InvalidOperationException("Unexpected call: " + string.Join(" ", args))
+            };
+        })), clock);
+
+        Todo[] todos =
+        [
+            new("t1", "unmatched chat only")
+            {
+                BotChat = new("Alpha", 1) { BotId = "a", ChatId = "unmatched" }
+            }
+        ];
+
+        var pickerActive = await catalog.ItemsAsync(todos, onlyBoundBots: false, includeClosed: false);
+        Assert.Equal("u-active", Assert.Single(pickerActive).Uid);
+        Assert.Equal(["bot list --json", "bot item list --bot Alpha --json"], calls.ToArray());
     }
 }
