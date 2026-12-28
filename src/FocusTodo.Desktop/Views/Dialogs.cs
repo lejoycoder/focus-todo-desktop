@@ -365,8 +365,37 @@ public partial class MainView
                     };
                 }
             }
-            calendarMonthView = monthView;
-            calendarYearView = yearView;
+            if (!ReferenceEquals(calendarMonthView, monthView))
+            {
+                calendarMonthView = monthView;
+                if (calendarMonthView != null)
+                {
+                    foreach (var child in calendarMonthView.Children)
+                    {
+                        if (Grid.GetRow(child) != 0) continue;
+                        child.PropertyChanged += (_, e) =>
+                        {
+                            if (e.Property == StyledElement.DataContextProperty && !localizingCalendar)
+                                LocalizeDayTitle(child);
+                        };
+                    }
+                }
+            }
+            if (!ReferenceEquals(calendarYearView, yearView))
+            {
+                calendarYearView = yearView;
+                if (calendarYearView != null)
+                {
+                    foreach (var button in calendarYearView.Children.OfType<CalendarButton>())
+                    {
+                        button.PropertyChanged += (_, e) =>
+                        {
+                            if (e.Property == ContentControl.ContentProperty && !localizingCalendar)
+                                LocalizeYearButton(button);
+                        };
+                    }
+                }
+            }
             LocalizeCalendar();
         }
 
@@ -383,13 +412,7 @@ public partial class MainView
                     foreach (var child in calendarMonthView.Children)
                     {
                         if (Grid.GetRow(child) != 0) continue;
-                        int col = Grid.GetColumn(child);
-                        if (col is >= 0 and < 7)
-                        {
-                            var dayName = format.ShortestDayNames[(col + firstDay) % 7];
-                            if (!Equals(child.DataContext, dayName))
-                                child.DataContext = dayName;
-                        }
+                        ApplyDayTitle(child, format, firstDay);
                     }
                 }
 
@@ -403,20 +426,62 @@ public partial class MainView
                 if (calendarYearView != null && innerCalendar.DisplayMode == CalendarMode.Year)
                 {
                     foreach (var child in calendarYearView.Children.OfType<CalendarButton>())
-                    {
-                        int index = Grid.GetRow(child) * 4 + Grid.GetColumn(child);
-                        if (index is >= 0 and < 12)
-                        {
-                            var monthLabel = format.AbbreviatedMonthNames[index];
-                            if (!Equals(child.Content, monthLabel))
-                                child.Content = monthLabel;
-                        }
-                    }
+                        ApplyYearButton(child, format);
                 }
             }
             finally
             {
                 localizingCalendar = false;
+            }
+        }
+
+        private void LocalizeDayTitle(Control child)
+        {
+            if (localizingCalendar || innerCalendar == null) return;
+            localizingCalendar = true;
+            try
+            {
+                ApplyDayTitle(child, ZhCnCulture.DateTimeFormat, (int)innerCalendar.FirstDayOfWeek);
+            }
+            finally
+            {
+                localizingCalendar = false;
+            }
+        }
+
+        private void LocalizeYearButton(CalendarButton button)
+        {
+            if (localizingCalendar || innerCalendar?.DisplayMode != CalendarMode.Year) return;
+            localizingCalendar = true;
+            try
+            {
+                ApplyYearButton(button, ZhCnCulture.DateTimeFormat);
+            }
+            finally
+            {
+                localizingCalendar = false;
+            }
+        }
+
+        private static void ApplyDayTitle(Control child, DateTimeFormatInfo format, int firstDay)
+        {
+            int col = Grid.GetColumn(child);
+            if (col is >= 0 and < 7)
+            {
+                var dayName = format.ShortestDayNames[(col + firstDay) % 7];
+                if (!Equals(child.DataContext, dayName))
+                    child.DataContext = dayName;
+            }
+        }
+
+        private static void ApplyYearButton(CalendarButton button, DateTimeFormatInfo format)
+        {
+            int index = Grid.GetRow(button) * 4 + Grid.GetColumn(button);
+            if (index is >= 0 and < 12)
+            {
+                var monthLabel = format.AbbreviatedMonthNames[index];
+                if (!Equals(button.Content, monthLabel))
+                    button.Content = monthLabel;
             }
         }
 

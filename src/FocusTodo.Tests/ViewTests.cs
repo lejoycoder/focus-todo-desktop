@@ -3007,7 +3007,40 @@ public class ViewTests : IDisposable
 
                 var calendarItem = calendar.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.CalendarItem>().Single();
                 var headerBtn = calendarItem.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PART_HeaderButton");
+                var prevBtn = calendarItem.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PART_PreviousButton");
+                var nextBtn = calendarItem.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PART_NextButton");
                 var monthView = calendarItem.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "PART_MonthView");
+                var yearView = calendarItem.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "PART_YearView");
+
+                string[] expectedMonths = ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"];
+
+                string[] ReadYearMonthLabels() => yearView.Children
+                    .OfType<Avalonia.Controls.Primitives.CalendarButton>()
+                    .OrderBy(Grid.GetRow).ThenBy(Grid.GetColumn)
+                    .Select(b => b.Content?.ToString() ?? "")
+                    .ToArray();
+
+                void AssertChineseMonths()
+                {
+                    var labels = ReadYearMonthLabels();
+                    Assert.Equal(expectedMonths, labels);
+                    Assert.DoesNotContain(labels, l => l.Contains("Jan", StringComparison.OrdinalIgnoreCase)
+                        || l.Contains("Feb", StringComparison.OrdinalIgnoreCase));
+                }
+
+                void ClickInCalendar(Control target)
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    calendar.UpdateLayout();
+                    var topLevel = TopLevel.GetTopLevel(target)!;
+                    topLevel.UpdateLayout();
+                    var at = target.TranslatePoint(new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), topLevel)!.Value;
+                    topLevel.MouseMove(at);
+                    topLevel.MouseDown(at, MouseButton.Left);
+                    topLevel.MouseUp(at, MouseButton.Left);
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    calendar.UpdateLayout();
+                }
 
                 var headerText = headerBtn.Content?.ToString() ?? "";
                 Assert.Equal("2026年12月", headerText);
@@ -3021,36 +3054,75 @@ public class ViewTests : IDisposable
                 Assert.Equal(["一", "二", "三", "四", "五", "六", "日"], weekdayHeaders);
 
                 // Navigating to next month also stays localized in zh-CN.
-                var nextBtn = calendarItem.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PART_NextButton");
-                nextBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                calendar.UpdateLayout();
+                ClickInCalendar(nextBtn);
                 Assert.Equal("2027年1月", headerBtn.Content?.ToString());
 
                 // Switching to year view renders Chinese month labels (1月..12月) instead of Jan..Dec.
-                headerBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ClickInCalendar(headerBtn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Clicking next arrow in year view (2027 -> 2028) keeps all 12 months localized in zh-CN.
+                ClickInCalendar(nextBtn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2028", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Clicking previous arrow in year view (2028 -> 2027) also keeps all 12 months localized in zh-CN.
+                ClickInCalendar(prevBtn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Keyboard and mouse-wheel navigation in year view also preserve Chinese month labels.
+                var popupTopLevel = TopLevel.GetTopLevel(calendar)!;
+                calendar.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.PageDown, Source = calendar });
                 Avalonia.Threading.Dispatcher.UIThread.RunJobs();
                 calendar.UpdateLayout();
-                var yearView = calendarItem.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "PART_YearView");
-                var monthLabels = yearView.Children.OfType<Avalonia.Controls.Primitives.CalendarButton>()
-                    .OrderBy(Grid.GetRow).ThenBy(Grid.GetColumn)
-                    .Select(b => b.Content?.ToString() ?? "")
-                    .ToArray();
-                Assert.Equal(["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"], monthLabels);
+                Assert.Equal("2028", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Same-year keyboard arrow navigation also triggers UpdateYearMode without changing header text.
+                calendar.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Right, Source = calendar });
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                calendar.UpdateLayout();
+                Assert.Equal("2028", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Mouse-wheel navigation in year view (2028-02 wheel up -> 2027-10) also keeps Chinese month labels.
+                var yearViewCenter = yearView.TranslatePoint(new Point(yearView.Bounds.Width / 2, yearView.Bounds.Height / 2), popupTopLevel)!.Value;
+                popupTopLevel.MouseWheel(yearViewCenter, new Vector(0, 1));
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                calendar.UpdateLayout();
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
 
                 // Switching to decade view preserves numeric year labels instead of overwriting with month names.
-                headerBtn.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                calendar.UpdateLayout();
-                var decadeLabels = yearView.Children.OfType<Avalonia.Controls.Primitives.CalendarButton>()
-                    .Select(b => b.Content?.ToString() ?? "")
-                    .ToArray();
+                ClickInCalendar(headerBtn);
+                Assert.Equal(CalendarMode.Decade, calendar.DisplayMode);
+                var decadeLabels = ReadYearMonthLabels();
                 Assert.All(decadeLabels, label => Assert.Matches(@"^\d{4}$", label));
 
-                // Saving an ISO date under en-US culture still preserves strict yyyy-MM-dd format.
-                picker.IsDropDownOpen = false;
-                picker.SelectedDate = new DateTime(2027, 2, 18);
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                // Clicking 2027 returns to year view with Chinese months, then picking 2月 -> day 18 saves yyyy-MM-dd.
+                var year2027Btn = yearView.Children.OfType<Avalonia.Controls.Primitives.CalendarButton>()
+                    .Single(b => Equals(b.Content?.ToString(), "2027"));
+                ClickInCalendar(year2027Btn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                var febBtn = yearView.Children.OfType<Avalonia.Controls.Primitives.CalendarButton>()
+                    .Single(b => Equals(b.Content?.ToString(), "2月"));
+                ClickInCalendar(febBtn);
+                Assert.Equal(CalendarMode.Month, calendar.DisplayMode);
+                Assert.Equal("2027年2月", headerBtn.Content?.ToString());
+
+                var day18Btn = monthView.Children.OfType<Avalonia.Controls.Primitives.CalendarDayButton>()
+                    .Single(b => b.DataContext is DateTime d && d == new DateTime(2027, 2, 18));
+                ClickInCalendar(day18Btn);
+                Assert.Equal(new DateTime(2027, 2, 18), picker.SelectedDate?.Date);
                 Assert.Equal("2027-02-18", picker.Text);
                 var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 vm.PropertyChanged += (_, _) => { if (vm.Store.Todos.Single().Due == "2027-02-18") saved.TrySetResult(); };
