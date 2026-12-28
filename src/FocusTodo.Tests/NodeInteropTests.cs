@@ -9,7 +9,9 @@ public class NodeInteropTests : IDisposable
     private readonly StorePaths paths = new(Directory.CreateTempSubdirectory("focus-cli-").FullName);
     public void Dispose() => Directory.Delete(paths.Directory, true);
 
-    private async Task<JsonNode> Cli(params string[] args)
+    private Task<JsonNode> Cli(params string[] args) => RunCliAsync(paths.Directory, args);
+
+    internal static async Task<JsonNode> RunCliAsync(string dataDirectory, params string[] args)
     {
         var cli = Environment.GetEnvironmentVariable("FOCUS_TODO_CLI")
             ?? @"D:\Codes\githubProject\orca-focus-todo\bin\focus-todo.mjs";
@@ -17,12 +19,12 @@ public class NodeInteropTests : IDisposable
         {
             UseShellExecute = false,
             CreateNoWindow = true,
-            WorkingDirectory = paths.Directory,
+            WorkingDirectory = dataDirectory,
             RedirectStandardError = true,
             RedirectStandardOutput = true,
             StandardOutputEncoding = Encoding.UTF8
         };
-        start.Environment["ORCA_FOCUS_TODO_DIR"] = paths.Directory;
+        start.Environment["ORCA_FOCUS_TODO_DIR"] = dataDirectory;
         start.ArgumentList.Add(Path.GetFullPath(cli));
         foreach (var arg in args) start.ArgumentList.Add(arg);
         start.ArgumentList.Add("--json");

@@ -612,7 +612,7 @@ public class ViewTests : IDisposable
             Field("Editor").Focus();
             Field("Editor").Text = "排期";
             Field("Tags").Text = "版本, 发布";
-            Field("Due").Text = "2027-01-31";
+            view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(x => x.Name == "Due").Text = "2027-01-31";
             Field("BotName").Text = "Zoey";
             var added = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             vm.PropertyChanged += (_, _) => { if (vm.Open.Any()) added.TrySetResult(); };
@@ -2438,5 +2438,704 @@ public class ViewTests : IDisposable
             Assert.Equal(2, view.FindControl<StackPanel>("CategoryListPanel")!.Children.Count);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task DrawerWidthStaysStableAcrossHideReopenAndThreeDesktopMaximizedRoundtrips()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.LoadAsync();
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+        Assert.Equal(1140, shell.Main.Width);
+
+        // First open of right drawer uses clean default width (420 DIP), right-edge docked.
+        drawer.ShowDrawer();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(420, shell.Main.Width);
+        Assert.Equal(420, vm.Settings.DrawerWidth);
+        var area = shell.Main.Screens.Primary!.WorkingArea;
+        var scale = shell.Main.Screens.Primary.Scaling;
+        Assert.Equal(area.Right - (int)Math.Round(420 * scale), shell.Main.Position.X);
+
+        // Hide and reopen keeps exact width.
+        drawer.HideToTray();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        drawer.Enter();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(420, shell.Main.Width);
+        Assert.Equal(420, vm.Settings.DrawerWidth);
+
+        // Three consecutive Desktop (including 1140 & Maximized) <-> Right Drawer roundtrips.
+        for (int i = 0; i < 3; i++)
+        {
+            drawer.ShowDesktop();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.Equal(1140, shell.Main.Width);
+            if (i == 1)
+            {
+                shell.Main.WindowState = WindowState.Maximized;
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+            drawer.ShowDrawer();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            await shell.FlushAsync();
+            Assert.Equal(WindowState.Normal, shell.Main.WindowState);
+            Assert.Equal(420, shell.Main.Width);
+            Assert.Equal(420, vm.Settings.DrawerWidth);
+            Assert.Equal(area.Right - (int)Math.Round(420 * scale), shell.Main.Position.X);
+        }
+
+        // Stray non-grip width mutation in drawer mode must NEVER pollute persisted DrawerWidth.
+        shell.Main.Width = 1140;
+        await shell.FlushAsync();
+        var onDisk = await new DesktopSettingsStore(paths).ReadAsync();
+        Assert.Equal(420, onDisk.DrawerWidth);
+    }
+
+    [AvaloniaFact]
+    public async Task PollutedDrawerWidthSelfHealsAndManualGripDragPersistsWithinBounds()
+    {
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {
+              "settingsVersion": 2,
+              "defaultWindowMode": "desktop",
+              "theme": "dark",
+              "drawerWidth": 1140
+            }
+            """);
+
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.LoadAsync();
+        Assert.Equal(560, vm.Settings.DrawerWidth);
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("expanded");
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(560, shell.Main.Width);
+
+        // Explicit user drawer resize persists within [360, 560] and clamps extreme drags.
+        shell.ResizeDrawer(480);
+        await shell.FlushAsync();
+        Assert.Equal(480, shell.Main.Width);
+        Assert.Equal(480, (await new DesktopSettingsStore(paths).ReadAsync()).DrawerWidth);
+
+        shell.ResizeDrawer(980);
+        await shell.FlushAsync();
+        Assert.Equal(560, shell.Main.Width);
+        Assert.Equal(560, (await new DesktopSettingsStore(paths).ReadAsync()).DrawerWidth);
+
+        shell.ResizeDrawer(210);
+        await shell.FlushAsync();
+        Assert.Equal(360, shell.Main.Width);
+        Assert.Equal(360, (await new DesktopSettingsStore(paths).ReadAsync()).DrawerWidth);
+
+        // Survives desktop <-> drawer roundtrip and reload.
+        shell.ResizeDrawer(460);
+        await shell.FlushAsync();
+        drawer.ShowDesktop();
+        drawer.ShowDrawer();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(460, shell.Main.Width);
+
+        var reloaded = new MainViewModel(paths, TimeProvider.System);
+        await reloaded.LoadAsync();
+        Assert.Equal(460, reloaded.Settings.DrawerWidth);
+    }
+
+    [AvaloniaFact]
+    public async Task DueDateQuickPresetsSelectSaveAndClearWithVisualActiveState()
+    {
+        // Monday 2026-12-28 -> Today: 2026-12-28, Tomorrow: 2026-12-29, Next Monday: 2027-01-04
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        clock.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8"));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("due-1", "核对排期日期", 1));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void OpenEdit()
+            {
+                window.UpdateLayout();
+                var title = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "核对排期日期");
+                DoubleClick(window, title);
+                window.UpdateLayout();
+            }
+
+            T Named<T>(string name) where T : Control => view.GetVisualDescendants().OfType<T>().Single(x => x.Name == name);
+
+            OpenEdit();
+            var picker = Named<CalendarDatePicker>("Due");
+            var todayBtn = Named<Button>("DueToday");
+            var tomorrowBtn = Named<Button>("DueTomorrow");
+            var nextMonBtn = Named<Button>("DueNextMonday");
+            var clearBtn = Named<Button>("DueClear");
+
+            Assert.Null(picker.SelectedDate);
+            Assert.DoesNotContain("active", todayBtn.Classes);
+
+            Click(window, todayBtn);
+            window.UpdateLayout();
+            Assert.Equal(new DateTime(2026, 12, 28), picker.SelectedDate?.Date);
+            Assert.Equal("2026-12-28", picker.Text);
+            Assert.Contains("active", todayBtn.Classes);
+            Assert.DoesNotContain("active", tomorrowBtn.Classes);
+            Assert.DoesNotContain("active", nextMonBtn.Classes);
+
+            Click(window, tomorrowBtn);
+            window.UpdateLayout();
+            Assert.Equal(new DateTime(2026, 12, 29), picker.SelectedDate?.Date);
+            Assert.Equal("2026-12-29", picker.Text);
+            Assert.DoesNotContain("active", todayBtn.Classes);
+            Assert.Contains("active", tomorrowBtn.Classes);
+
+            Click(window, nextMonBtn);
+            window.UpdateLayout();
+            Assert.Equal(new DateTime(2027, 1, 4), picker.SelectedDate?.Date);
+            Assert.Equal("2027-01-04", picker.Text);
+            Assert.Contains("active", nextMonBtn.Classes);
+
+            var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) => { if (vm.Store.Todos.Single().Due == "2027-01-04") saved.TrySetResult(); };
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存")));
+            await saved.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Equal("2027-01-04", (await new FocusTodoStoreRepository(paths).ReadAsync()).Todos.Single().Due);
+
+            // Re-open edit dialog -> preset active state reflects persisted date, then clear it.
+            OpenEdit();
+            Assert.Equal(new DateTime(2027, 1, 4), Named<CalendarDatePicker>("Due").SelectedDate?.Date);
+            Assert.Contains("active", Named<Button>("DueNextMonday").Classes);
+
+            Click(window, Named<Button>("DueClear"));
+            window.UpdateLayout();
+            Assert.Null(Named<CalendarDatePicker>("Due").SelectedDate);
+            Assert.True(string.IsNullOrEmpty(Named<CalendarDatePicker>("Due").Text));
+            Assert.DoesNotContain("active", Named<Button>("DueNextMonday").Classes);
+
+            var cleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) => { if (vm.Store.Todos.Single().Due == null) cleared.TrySetResult(); };
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存")));
+            await cleared.Task.WaitAsync(TimeSpan.FromSeconds(4));
+            Assert.Null((await new FocusTodoStoreRepository(paths).ReadAsync()).Todos.Single().Due);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(2026, 12, 30, "2027-01-04")] // Wednesday -> next Monday
+    [InlineData(2027, 1, 3, "2027-01-04")]   // Sunday -> next Monday (tomorrow)
+    public void DueDateNextMondayPresetComputesUpcomingMondayAcrossWeekdays(int year, int month, int day, string expected)
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(year, month, day, 9, 0, 0, TimeSpan.FromHours(8)));
+        clock.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8"));
+        var vm = new MainViewModel(paths, clock);
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Click(window, view.FindControl<Button>("AddButton")!);
+            window.UpdateLayout();
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DueNextMonday"));
+            window.UpdateLayout();
+            Assert.Equal(expected, view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due").Text);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task DueDatePickerSavesAndRoundTripsWithNodeCliAndRejectsInvalidManualInput()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        clock.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8"));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("cli-due", "跨端日期测试", 1) { Due = "2026-12-30" });
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "跨端日期测试"));
+            window.UpdateLayout();
+
+            var picker = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due");
+            var innerBox = picker.GetVisualDescendants().OfType<TextBox>().Single();
+            var saveBtn = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存"));
+
+            // 1. Invalid manual input + Ctrl+Enter is rejected without closing or mutating store.
+            innerBox.Focus();
+            innerBox.Text = "2026-02-30";
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+            Assert.Contains("YYYY-MM-DD", view.FindControl<TextBlock>("ToastText")!.Text);
+            Assert.Equal("2026-12-30", vm.Store.Todos.Single().Due);
+
+            // 2. Invalid manual input + clicking Save (triggers LostFocus / DateValidationError) is also rejected, never silently wiped!
+            innerBox.Focus();
+            innerBox.Text = "not-a-date";
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Click(window, saveBtn);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+            Assert.Contains("YYYY-MM-DD", view.FindControl<TextBlock>("ToastText")!.Text);
+            Assert.Equal("2026-12-30", vm.Store.Todos.Single().Due);
+
+            // 3. Picking a valid date via CalendarDatePicker SelectedDate saves cleanly and is readable by Node CLI.
+            picker.SelectedDate = new DateTime(2027, 1, 15);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) => { if (vm.Store.Todos.Single().Due == "2027-01-15") saved.TrySetResult(); };
+            Click(window, saveBtn);
+            await saved.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+            var listJson = await NodeInteropTests.RunCliAsync(paths.Directory, "list");
+            Assert.Equal("2027-01-15", (string?)listJson["todos"]![0]!["due"]);
+
+            // Node CLI updates due -> Desktop reads it back cleanly in the picker.
+            await NodeInteropTests.RunCliAsync(paths.Directory, "update", "TODO-1", "--due", "2027-02-14");
+            await vm.RefreshAsync();
+            window.UpdateLayout();
+            DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "跨端日期测试"));
+            window.UpdateLayout();
+            var reopened = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due");
+            Assert.Equal(new DateTime(2027, 2, 14), reopened.SelectedDate?.Date);
+            Assert.Equal("2027-02-14", reopened.Text);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task OpeningDatePickerCalendarInDrawerBlocksAutoCollapseAndEscClosesCalendarFirst()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        clock.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8"));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("t1", "抽屉日历防误收", 1));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.Enter();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 420, Height = 780 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+
+            // 1. Direct test without Modal Overlay: CompletionBanner's CalendarDatePicker blocks drawer auto-collapse.
+            vm.Query = vm.Query with { Completed = DoneRange.Custom };
+            window.UpdateLayout();
+            var bannerFrom = view.FindControl<StackPanel>("Banner")!
+                .GetVisualDescendants().OfType<CalendarDatePicker>().First();
+            bannerFrom.IsDropDownOpen = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.True(bannerFrom.IsDropDownOpen);
+
+            drawer.Leave();
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.Equal(DrawerState.Expanded, drawer.State);
+
+            bannerFrom.IsDropDownOpen = false;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            clock.Advance(TimeSpan.FromMilliseconds(350));
+            Assert.Equal(DrawerState.Collapsed, drawer.State);
+
+            // 2. Edit dialog in 420px drawer: opening CalendarDatePicker keeps popup within drawer width,
+            //    Escape closes only the calendar dropdown first, second Escape closes the modal and lets drawer collapse.
+            drawer.Enter();
+            vm.Query = new();
+            window.UpdateLayout();
+            Click(window, view.FindControl<Button>("AddButton")!);
+            window.UpdateLayout();
+            var duePicker = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due");
+            duePicker.IsDropDownOpen = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.True(duePicker.IsDropDownOpen);
+
+            drawer.Leave();
+            clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.Equal(DrawerState.Expanded, drawer.State);
+
+            // First Escape closes calendar dropdown while keeping Edit modal open.
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(duePicker.IsDropDownOpen);
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+
+            // Second Escape closes Edit modal; drawer collapses after delay (no leaked popup counter).
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(view.FindControl<Border>("Overlay")!.IsVisible);
+            clock.Advance(TimeSpan.FromMilliseconds(350));
+            Assert.Equal(DrawerState.Collapsed, drawer.State);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task FilterDialogCustomCompletedRangeUsesCalendarDatePickers()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        clock.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8"));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("d1", "区间内完成", 1).WithDone(true,
+            new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds()));
+        await vm.AddAsync(new Todo("d2", "区间外完成", 2).WithDone(true,
+            new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeMilliseconds()));
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            Click(window, view.FindControl<Button>("Filter")!);
+            window.UpdateLayout();
+            var rangeCombo = view.GetVisualDescendants().OfType<ComboBox>()
+                .Single(c => c.ItemsSource is string[] arr && arr.Contains("自定义"));
+            rangeCombo.SelectedIndex = (int)DoneRange.Custom;
+            window.UpdateLayout();
+
+            var fromPicker = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "FilterFrom");
+            var toPicker = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "FilterTo");
+            fromPicker.SelectedDate = new DateTime(2026, 12, 18);
+            toPicker.SelectedDate = new DateTime(2026, 12, 22);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "应用")));
+            window.UpdateLayout();
+
+            Assert.Equal(DoneRange.Custom, vm.Query.Completed);
+            Assert.Equal(new DateOnly(2026, 12, 18), vm.Query.From);
+            Assert.Equal(new DateOnly(2026, 12, 22), vm.Query.To);
+            Assert.Equal("d1", Assert.Single(vm.Completed).Id);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task EditingOtherFieldsPreservesUnparseableLegacyDueUntilExplicitlyCleared()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+        clock.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8"));
+        await File.WriteAllTextAsync(paths.StoreFile, """
+            {
+              "schemaVersion": 1,
+              "lists": [{ "id": "default", "title": "Focus Todo" }],
+              "todos": [
+                { "id": "legacy-due", "text": "历史到期日待办", "createdAt": 1, "due": "2026-02-30" }
+              ]
+            }
+            """);
+
+        var vm = new MainViewModel(paths, clock);
+        await vm.LoadAsync();
+        Assert.Equal("2026-02-30", vm.Store.Todos.Single().Due);
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            void OpenEdit(string titleText)
+            {
+                window.UpdateLayout();
+                var title = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == titleText);
+                DoubleClick(window, title);
+                window.UpdateLayout();
+            }
+
+            // 1. Open edit dialog, do not touch due date, edit title and save -> legacy "2026-02-30" stays intact.
+            OpenEdit("历史到期日待办");
+            var editor = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+            editor.Text = "历史到期日待办（已改标题）";
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+            var titleSaved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (vm.Store.Todos.Single().Text == "历史到期日待办（已改标题）") titleSaved.TrySetResult();
+            };
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存")));
+            await titleSaved.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+            var afterTitleEdit = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.Equal("历史到期日待办（已改标题）", afterTitleEdit.Todos.Single().Text);
+            Assert.Equal("2026-02-30", afterTitleEdit.Todos.Single().Due);
+
+            // 2. Reopen edit dialog, explicitly click "清除", save -> due is cleared on disk.
+            OpenEdit("历史到期日待办（已改标题）");
+            var clearBtn = view.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DueClear");
+            Assert.True(clearBtn.IsEnabled);
+            Click(window, clearBtn);
+            window.UpdateLayout();
+
+            var dueCleared = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            vm.PropertyChanged += (_, _) =>
+            {
+                if (vm.Store.Todos.Single().Due == null) dueCleared.TrySetResult();
+            };
+            Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存")));
+            await dueCleared.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+            var afterClear = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.Null(afterClear.Todos.Single().Due);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task HeadlessGripDragStaysStableOnRepeatedScreenCoordinatesAndClampsPastRightEdge()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.LoadAsync();
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("expanded");
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+        Assert.Equal(420, shell.Main.Width);
+
+        var screen = shell.Main.Screens.Primary!;
+        var area = screen.WorkingArea;
+        var scale = screen.Scaling > 0 && double.IsFinite(screen.Scaling) ? screen.Scaling : 1.0;
+
+        Point LocalForScreenX(int screenX) => new((screenX - shell.Main.Position.X) / scale, 120);
+
+        // Grab left-edge grip at local x = 3 DIP.
+        shell.Main.MouseMove(new Point(3, 120));
+        shell.Main.MouseDown(new Point(3, 120), MouseButton.Left);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        // Drag to screenX = area.Right - 480*scale (e.g., 1440 on 1920@1.0x -> width = 483 DIP).
+        var targetScreenX = area.Right - (int)Math.Round(480 * scale);
+        shell.Main.MouseMove(LocalForScreenX(targetScreenX), RawInputModifiers.LeftMouseButton);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(483, shell.Main.Width);
+
+        // Repeating the exact same screen coordinate (recomputed against the moved window) must stay at 483, never jump back to 420.
+        shell.Main.MouseMove(LocalForScreenX(targetScreenX), RawInputModifiers.LeftMouseButton);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(483, shell.Main.Width);
+
+        // Sweeping right past the working area right edge (negative target width) must clamp to 360, never bounce back to 420.
+        var pastRightEdgeX = area.Right + (int)Math.Round(80 * scale);
+        shell.Main.MouseMove(LocalForScreenX(pastRightEdgeX), RawInputModifiers.LeftMouseButton);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.Equal(360, shell.Main.Width);
+
+        shell.Main.MouseUp(LocalForScreenX(pastRightEdgeX), MouseButton.Left);
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        await shell.FlushAsync();
+
+        Assert.Equal(360, shell.Main.Width);
+        Assert.Equal(360, (await new DesktopSettingsStore(paths).ReadAsync()).DrawerWidth);
+
+        // Direct non-positive interactive resize also clamps to 360 rather than jumping to default 420.
+        shell.ResizeDrawer(0);
+        Assert.Equal(360, shell.Main.Width);
+        shell.ResizeDrawer(-120);
+        Assert.Equal(360, shell.Main.Width);
+        await shell.FlushAsync();
+        Assert.Equal(360, (await new DesktopSettingsStore(paths).ReadAsync()).DrawerWidth);
+    }
+
+    [AvaloniaFact]
+    public async Task DueDateCalendarDisplaysChineseMonthAndWeekdayHeadersUnderEnglishCulture()
+    {
+        var originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        var originalUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        var enUs = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+        System.Globalization.CultureInfo.CurrentCulture = enUs;
+        System.Globalization.CultureInfo.CurrentUICulture = enUs;
+        try
+        {
+            var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+                new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.FromHours(8)));
+            clock.SetLocalTimeZone(TimeZoneInfo.CreateCustomTimeZone("UTC+8", TimeSpan.FromHours(8), "UTC+8", "UTC+8"));
+            var vm = new MainViewModel(paths, clock);
+            await vm.AddAsync(new Todo("en-due", "英文区域日历检查", 1) { Due = "2026-12-28" });
+
+            using var drawer = new DrawerStateMachine(clock);
+            drawer.ShowDesktop();
+            var view = new MainView(vm, drawer);
+            var window = new Window { Content = view, Width = 1140, Height = 740 };
+            window.Show();
+            try
+            {
+                window.UpdateLayout();
+                DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "英文区域日历检查"));
+                window.UpdateLayout();
+
+                var picker = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due");
+                Assert.Equal("2026-12-28", picker.Text);
+
+                picker.IsDropDownOpen = true;
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                Assert.True(picker.IsDropDownOpen);
+
+                var popup = picker.GetVisualDescendants().OfType<Popup>().Single(p => p.Name == "PART_Popup");
+                var calendar = popup.Child?.GetVisualDescendants().OfType<Avalonia.Controls.Calendar>().FirstOrDefault()
+                    ?? Assert.IsType<Avalonia.Controls.Calendar>(popup.Child);
+                calendar.UpdateLayout();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+                var calendarItem = calendar.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.CalendarItem>().Single();
+                var headerBtn = calendarItem.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PART_HeaderButton");
+                var prevBtn = calendarItem.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PART_PreviousButton");
+                var nextBtn = calendarItem.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "PART_NextButton");
+                var monthView = calendarItem.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "PART_MonthView");
+                var yearView = calendarItem.GetVisualDescendants().OfType<Grid>().Single(g => g.Name == "PART_YearView");
+
+                string[] expectedMonths = ["1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"];
+
+                string[] ReadYearMonthLabels() => yearView.Children
+                    .OfType<Avalonia.Controls.Primitives.CalendarButton>()
+                    .OrderBy(Grid.GetRow).ThenBy(Grid.GetColumn)
+                    .Select(b => b.Content?.ToString() ?? "")
+                    .ToArray();
+
+                void AssertChineseMonths()
+                {
+                    var labels = ReadYearMonthLabels();
+                    Assert.Equal(expectedMonths, labels);
+                    Assert.DoesNotContain(labels, l => l.Contains("Jan", StringComparison.OrdinalIgnoreCase)
+                        || l.Contains("Feb", StringComparison.OrdinalIgnoreCase));
+                }
+
+                void ClickInCalendar(Control target)
+                {
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    calendar.UpdateLayout();
+                    var topLevel = TopLevel.GetTopLevel(target)!;
+                    topLevel.UpdateLayout();
+                    var at = target.TranslatePoint(new Point(target.Bounds.Width / 2, target.Bounds.Height / 2), topLevel)!.Value;
+                    topLevel.MouseMove(at);
+                    topLevel.MouseDown(at, MouseButton.Left);
+                    topLevel.MouseUp(at, MouseButton.Left);
+                    Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                    calendar.UpdateLayout();
+                }
+
+                var headerText = headerBtn.Content?.ToString() ?? "";
+                Assert.Equal("2026年12月", headerText);
+                Assert.DoesNotContain("December", headerText, StringComparison.OrdinalIgnoreCase);
+
+                var weekdayHeaders = monthView.Children
+                    .Where(c => Grid.GetRow(c) == 0)
+                    .OrderBy(Grid.GetColumn)
+                    .Select(c => (c as TextBlock)?.Text ?? c.GetVisualDescendants().OfType<TextBlock>().FirstOrDefault()?.Text ?? c.DataContext?.ToString() ?? "")
+                    .ToArray();
+                Assert.Equal(["一", "二", "三", "四", "五", "六", "日"], weekdayHeaders);
+
+                // Navigating to next month also stays localized in zh-CN.
+                ClickInCalendar(nextBtn);
+                Assert.Equal("2027年1月", headerBtn.Content?.ToString());
+
+                // Switching to year view renders Chinese month labels (1月..12月) instead of Jan..Dec.
+                ClickInCalendar(headerBtn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Clicking next arrow in year view (2027 -> 2028) keeps all 12 months localized in zh-CN.
+                ClickInCalendar(nextBtn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2028", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Clicking previous arrow in year view (2028 -> 2027) also keeps all 12 months localized in zh-CN.
+                ClickInCalendar(prevBtn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Keyboard and mouse-wheel navigation in year view also preserve Chinese month labels.
+                var popupTopLevel = TopLevel.GetTopLevel(calendar)!;
+                calendar.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.PageDown, Source = calendar });
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                calendar.UpdateLayout();
+                Assert.Equal("2028", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Same-year keyboard arrow navigation also triggers UpdateYearMode without changing header text.
+                calendar.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Right, Source = calendar });
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                calendar.UpdateLayout();
+                Assert.Equal("2028", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Mouse-wheel navigation in year view (2028-02 wheel up -> 2027-10) also keeps Chinese month labels.
+                var yearViewCenter = yearView.TranslatePoint(new Point(yearView.Bounds.Width / 2, yearView.Bounds.Height / 2), popupTopLevel)!.Value;
+                popupTopLevel.MouseWheel(yearViewCenter, new Vector(0, 1));
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                calendar.UpdateLayout();
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                // Switching to decade view preserves numeric year labels instead of overwriting with month names.
+                ClickInCalendar(headerBtn);
+                Assert.Equal(CalendarMode.Decade, calendar.DisplayMode);
+                var decadeLabels = ReadYearMonthLabels();
+                Assert.All(decadeLabels, label => Assert.Matches(@"^\d{4}$", label));
+
+                // Clicking 2027 returns to year view with Chinese months, then picking 2月 -> day 18 saves yyyy-MM-dd.
+                var year2027Btn = yearView.Children.OfType<Avalonia.Controls.Primitives.CalendarButton>()
+                    .Single(b => Equals(b.Content?.ToString(), "2027"));
+                ClickInCalendar(year2027Btn);
+                Assert.Equal(CalendarMode.Year, calendar.DisplayMode);
+                Assert.Equal("2027", headerBtn.Content?.ToString());
+                AssertChineseMonths();
+
+                var febBtn = yearView.Children.OfType<Avalonia.Controls.Primitives.CalendarButton>()
+                    .Single(b => Equals(b.Content?.ToString(), "2月"));
+                ClickInCalendar(febBtn);
+                Assert.Equal(CalendarMode.Month, calendar.DisplayMode);
+                Assert.Equal("2027年2月", headerBtn.Content?.ToString());
+
+                var day18Btn = monthView.Children.OfType<Avalonia.Controls.Primitives.CalendarDayButton>()
+                    .Single(b => b.DataContext is DateTime d && d == new DateTime(2027, 2, 18));
+                ClickInCalendar(day18Btn);
+                Assert.Equal(new DateTime(2027, 2, 18), picker.SelectedDate?.Date);
+                Assert.Equal("2027-02-18", picker.Text);
+                var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                vm.PropertyChanged += (_, _) => { if (vm.Store.Todos.Single().Due == "2027-02-18") saved.TrySetResult(); };
+                Click(window, view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存")));
+                await saved.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                Assert.Equal("2027-02-18", (await new FocusTodoStoreRepository(paths).ReadAsync()).Todos.Single().Due);
+            }
+            finally { window.Close(); }
+        }
+        finally
+        {
+            System.Globalization.CultureInfo.CurrentCulture = originalCulture;
+            System.Globalization.CultureInfo.CurrentUICulture = originalUiCulture;
+        }
     }
 }

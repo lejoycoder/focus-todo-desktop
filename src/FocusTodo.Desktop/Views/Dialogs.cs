@@ -1,8 +1,12 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Primitives.PopupPositioning;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using FocusTodo.Core;
 using Lucide.Avalonia;
 using Ursa.Controls;
@@ -46,17 +50,35 @@ public partial class MainView
                 }
                 e.Handled = true;
             }
-            else if (e.Key == Key.Escape && !string.IsNullOrEmpty(vm.Query.Search))
+            else if (e.Key == Key.Escape)
             {
-                ApplySearchText("", fromDesktop: !IsDrawerMode);
-                DrawerSearchBorder.IsVisible = false;
-                e.Handled = true;
+                var openInlinePicker = this.GetVisualDescendants().OfType<CalendarDatePicker>()
+                    .FirstOrDefault(p => p.IsDropDownOpen);
+                if (openInlinePicker != null)
+                {
+                    openInlinePicker.IsDropDownOpen = false;
+                    e.Handled = true;
+                }
+                else if (!string.IsNullOrEmpty(vm.Query.Search))
+                {
+                    ApplySearchText("", fromDesktop: !IsDrawerMode);
+                    DrawerSearchBorder.IsVisible = false;
+                    e.Handled = true;
+                }
             }
             return;
         }
 
         if (e.Key == Key.Escape)
         {
+            var openPicker = Dialog.GetVisualDescendants().OfType<CalendarDatePicker>()
+                .FirstOrDefault(p => p.IsDropDownOpen);
+            if (openPicker != null)
+            {
+                openPicker.IsDropDownOpen = false;
+                e.Handled = true;
+                return;
+            }
             CloseDialog();
             e.Handled = true;
         }
@@ -186,6 +208,416 @@ public partial class MainView
         else Edit(null);
     }
 
+    internal static DateOnly NextMonday(DateOnly today)
+    {
+        int offset = ((int)DayOfWeek.Monday - (int)today.DayOfWeek + 7) % 7;
+        return today.AddDays(offset == 0 ? 7 : offset);
+    }
+
+    private sealed class DatePickerField
+    {
+        private static readonly CultureInfo ZhCnCulture = CultureInfo.GetCultureInfo("zh-CN");
+
+        public CalendarDatePicker Control { get; }
+
+        private readonly string? initialRawValue;
+        private readonly string defaultWatermark;
+        private readonly Action<bool> onCalendarOpenChanged;
+        private readonly Action? onChanged;
+        private TextBox? innerBox;
+        private Avalonia.Controls.Calendar? innerCalendar;
+        private CalendarItem? innerCalendarItem;
+        private Button? calendarHeaderButton;
+        private Grid? calendarMonthView;
+        private Grid? calendarYearView;
+        private bool localizingCalendar;
+        private string? invalidInput;
+        private bool suppressEvents;
+        private bool textEditedSinceSelection;
+        private bool userEdited;
+        private bool calendarOpen;
+
+        public DatePickerField(
+            string? name,
+            DateOnly? initialDate,
+            string? initialRawValue,
+            DateOnly fallbackDisplayDate,
+            string watermark,
+            Action<bool> onCalendarOpenChanged,
+            Action? onChanged)
+        {
+            this.initialRawValue = initialRawValue;
+            defaultWatermark = watermark;
+            this.onCalendarOpenChanged = onCalendarOpenChanged;
+            this.onChanged = onChanged;
+
+            Control = new CalendarDatePicker
+            {
+                Name = name,
+                SelectedDateFormat = CalendarDatePickerFormat.Custom,
+                CustomDateFormatString = "yyyy-MM-dd",
+                FirstDayOfWeek = DayOfWeek.Monday,
+                IsTodayHighlighted = true,
+                Watermark = initialDate == null && !string.IsNullOrEmpty(initialRawValue)
+                    ? initialRawValue
+                    : watermark,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                DisplayDate = (initialDate ?? fallbackDisplayDate).ToDateTime(TimeOnly.MinValue),
+                SelectedDate = initialDate?.ToDateTime(TimeOnly.MinValue)
+            };
+
+            Control.CalendarOpened += (_, _) =>
+            {
+                SetCalendarOpen(true);
+                LocalizeCalendar();
+            };
+            Control.CalendarClosed += (_, _) => SetCalendarOpen(false);
+            Control.DetachedFromVisualTree += (_, _) => SetCalendarOpen(false);
+
+            Control.TemplateApplied += (_, e) =>
+            {
+                if (e.NameScope.Find<Popup>("PART_Popup") is { } popup)
+                {
+                    popup.PlacementConstraintAdjustment =
+                        PopupPositionerConstraintAdjustment.SlideX |
+                        PopupPositionerConstraintAdjustment.FlipY |
+                        PopupPositionerConstraintAdjustment.SlideY;
+                }
+                if (e.NameScope.Find<TextBox>("PART_TextBox") is { } tb)
+                {
+                    innerBox = tb;
+                    tb.TextChanged += (_, _) => HandleInnerTextChanged();
+                }
+                if (e.NameScope.Find<Avalonia.Controls.Calendar>("PART_Calendar") is { } calendar)
+                    AttachCalendar(calendar);
+            };
+
+            Control.DateValidationError += (_, e) =>
+            {
+                invalidInput = e.Text;
+                textEditedSinceSelection = true;
+                MarkUserEdited();
+                suppressEvents = true;
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => suppressEvents = false);
+                this.onChanged?.Invoke();
+            };
+
+            Control.PropertyChanged += (_, e) =>
+            {
+                if (e.Property == CalendarDatePicker.SelectedDateProperty && !suppressEvents)
+                {
+                    invalidInput = null;
+                    textEditedSinceSelection = false;
+                    MarkUserEdited();
+                    this.onChanged?.Invoke();
+                }
+                else if (e.Property == CalendarDatePicker.TextProperty && innerBox == null && !suppressEvents)
+                {
+                    HandleInnerTextChanged();
+                }
+            };
+        }
+
+        private void AttachCalendar(Avalonia.Controls.Calendar calendar)
+        {
+            if (ReferenceEquals(innerCalendar, calendar)) return;
+            innerCalendar = calendar;
+            calendar.DisplayDateChanged += (_, _) => LocalizeCalendar();
+            calendar.DisplayModeChanged += (_, _) => LocalizeCalendar();
+            calendar.TemplateApplied += (_, e) =>
+            {
+                if (e.NameScope.Find<CalendarItem>("PART_CalendarItem") is { } item)
+                    AttachCalendarItem(item);
+            };
+            if (calendar.GetVisualDescendants().OfType<CalendarItem>().FirstOrDefault() is { } existing)
+                AttachCalendarItem(existing);
+        }
+
+        private void AttachCalendarItem(CalendarItem item)
+        {
+            if (ReferenceEquals(innerCalendarItem, item)) return;
+            innerCalendarItem = item;
+            item.TemplateApplied += (_, e) =>
+            {
+                BindCalendarItemParts(
+                    e.NameScope.Find<Button>("PART_HeaderButton"),
+                    e.NameScope.Find<Grid>("PART_MonthView"),
+                    e.NameScope.Find<Grid>("PART_YearView"));
+            };
+            var header = item.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Name == "PART_HeaderButton");
+            var month = item.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => g.Name == "PART_MonthView");
+            var year = item.GetVisualDescendants().OfType<Grid>().FirstOrDefault(g => g.Name == "PART_YearView");
+            if (header != null || month != null || year != null)
+                BindCalendarItemParts(header, month, year);
+        }
+
+        private void BindCalendarItemParts(Button? header, Grid? monthView, Grid? yearView)
+        {
+            if (!ReferenceEquals(calendarHeaderButton, header))
+            {
+                calendarHeaderButton = header;
+                if (calendarHeaderButton != null)
+                {
+                    calendarHeaderButton.PropertyChanged += (_, e) =>
+                    {
+                        if (e.Property == ContentControl.ContentProperty && !localizingCalendar)
+                            LocalizeCalendar();
+                    };
+                }
+            }
+            if (!ReferenceEquals(calendarMonthView, monthView))
+            {
+                calendarMonthView = monthView;
+                if (calendarMonthView != null)
+                {
+                    foreach (var child in calendarMonthView.Children)
+                    {
+                        if (Grid.GetRow(child) != 0) continue;
+                        child.PropertyChanged += (_, e) =>
+                        {
+                            if (e.Property == StyledElement.DataContextProperty && !localizingCalendar)
+                                LocalizeDayTitle(child);
+                        };
+                    }
+                }
+            }
+            if (!ReferenceEquals(calendarYearView, yearView))
+            {
+                calendarYearView = yearView;
+                if (calendarYearView != null)
+                {
+                    foreach (var button in calendarYearView.Children.OfType<CalendarButton>())
+                    {
+                        button.PropertyChanged += (_, e) =>
+                        {
+                            if (e.Property == ContentControl.ContentProperty && !localizingCalendar)
+                                LocalizeYearButton(button);
+                        };
+                    }
+                }
+            }
+            LocalizeCalendar();
+        }
+
+        private void LocalizeCalendar()
+        {
+            if (localizingCalendar || innerCalendar == null) return;
+            localizingCalendar = true;
+            try
+            {
+                var format = ZhCnCulture.DateTimeFormat;
+                if (calendarMonthView != null)
+                {
+                    int firstDay = (int)innerCalendar.FirstDayOfWeek;
+                    foreach (var child in calendarMonthView.Children)
+                    {
+                        if (Grid.GetRow(child) != 0) continue;
+                        ApplyDayTitle(child, format, firstDay);
+                    }
+                }
+
+                if (calendarHeaderButton != null && innerCalendar.DisplayMode == CalendarMode.Month)
+                {
+                    var expectedHeader = innerCalendar.DisplayDate.ToString(format.YearMonthPattern, ZhCnCulture);
+                    if (!Equals(calendarHeaderButton.Content, expectedHeader))
+                        calendarHeaderButton.Content = expectedHeader;
+                }
+
+                if (calendarYearView != null && innerCalendar.DisplayMode == CalendarMode.Year)
+                {
+                    foreach (var child in calendarYearView.Children.OfType<CalendarButton>())
+                        ApplyYearButton(child, format);
+                }
+            }
+            finally
+            {
+                localizingCalendar = false;
+            }
+        }
+
+        private void LocalizeDayTitle(Control child)
+        {
+            if (localizingCalendar || innerCalendar == null) return;
+            localizingCalendar = true;
+            try
+            {
+                ApplyDayTitle(child, ZhCnCulture.DateTimeFormat, (int)innerCalendar.FirstDayOfWeek);
+            }
+            finally
+            {
+                localizingCalendar = false;
+            }
+        }
+
+        private void LocalizeYearButton(CalendarButton button)
+        {
+            if (localizingCalendar || innerCalendar?.DisplayMode != CalendarMode.Year) return;
+            localizingCalendar = true;
+            try
+            {
+                ApplyYearButton(button, ZhCnCulture.DateTimeFormat);
+            }
+            finally
+            {
+                localizingCalendar = false;
+            }
+        }
+
+        private static void ApplyDayTitle(Control child, DateTimeFormatInfo format, int firstDay)
+        {
+            int col = Grid.GetColumn(child);
+            if (col is >= 0 and < 7)
+            {
+                var dayName = format.ShortestDayNames[(col + firstDay) % 7];
+                if (!Equals(child.DataContext, dayName))
+                    child.DataContext = dayName;
+            }
+        }
+
+        private static void ApplyYearButton(CalendarButton button, DateTimeFormatInfo format)
+        {
+            int index = Grid.GetRow(button) * 4 + Grid.GetColumn(button);
+            if (index is >= 0 and < 12)
+            {
+                var monthLabel = format.AbbreviatedMonthNames[index];
+                if (!Equals(button.Content, monthLabel))
+                    button.Content = monthLabel;
+            }
+        }
+
+        private void SetCalendarOpen(bool open)
+        {
+            if (open == calendarOpen) return;
+            calendarOpen = open;
+            onCalendarOpenChanged(open);
+        }
+
+        private void MarkUserEdited()
+        {
+            if (userEdited) return;
+            userEdited = true;
+            Control.Watermark = defaultWatermark;
+        }
+
+        private void HandleInnerTextChanged()
+        {
+            if (suppressEvents) return;
+            var raw = innerBox?.Text ?? Control.Text;
+            var normalizedRaw = string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+            var formattedSelected = Control.SelectedDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (!string.Equals(normalizedRaw, formattedSelected, StringComparison.Ordinal))
+            {
+                textEditedSinceSelection = true;
+                MarkUserEdited();
+            }
+
+            if (string.IsNullOrWhiteSpace(raw) || TryParseStrictDate(raw, out _))
+                invalidInput = null;
+            else
+                invalidInput = raw;
+            onChanged?.Invoke();
+        }
+
+        public DateOnly? CurrentDate()
+        {
+            if (!string.IsNullOrWhiteSpace(invalidInput)) return null;
+            if (textEditedSinceSelection)
+            {
+                var raw = innerBox?.Text ?? Control.Text;
+                return TryParseStrictDate(raw, out var typed) ? typed : null;
+            }
+            if (Control.SelectedDate is DateTime dt) return DateOnly.FromDateTime(dt);
+            return TryParseStrictDate(innerBox?.Text ?? Control.Text, out var parsed) ? parsed : null;
+        }
+
+        public bool HasAnyInput() =>
+            Control.SelectedDate != null ||
+            !string.IsNullOrWhiteSpace(innerBox?.Text ?? Control.Text) ||
+            !string.IsNullOrWhiteSpace(invalidInput) ||
+            (!userEdited && !string.IsNullOrEmpty(initialRawValue));
+
+        public void SetDate(DateOnly? date)
+        {
+            invalidInput = null;
+            textEditedSinceSelection = false;
+            MarkUserEdited();
+            suppressEvents = true;
+            try
+            {
+                if (date is { } d)
+                {
+                    var dt = d.ToDateTime(TimeOnly.MinValue);
+                    var formatted = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+                    Control.DisplayDate = dt;
+                    Control.SelectedDate = dt;
+                    if (innerBox != null)
+                    {
+                        Control.Text = formatted;
+                        innerBox.Text = formatted;
+                    }
+                }
+                else
+                {
+                    Control.SelectedDate = null;
+                    if (innerBox != null)
+                    {
+                        Control.Text = "";
+                        innerBox.Text = "";
+                    }
+                }
+            }
+            finally
+            {
+                suppressEvents = false;
+            }
+            onChanged?.Invoke();
+        }
+
+        public DateOnly? ResolveDate()
+        {
+            if (!string.IsNullOrWhiteSpace(invalidInput))
+                throw new ArgumentException("请使用 YYYY-MM-DD 日期格式");
+            if (textEditedSinceSelection)
+                return ParseDate(innerBox?.Text ?? Control.Text);
+            if (Control.SelectedDate is DateTime dt)
+                return DateOnly.FromDateTime(dt);
+            return ParseDate(innerBox?.Text ?? Control.Text);
+        }
+
+        public string? ResolveRawDue()
+        {
+            if (!userEdited && string.IsNullOrWhiteSpace(invalidInput))
+                return initialRawValue;
+            return ResolveDate()?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        }
+    }
+
+    private static bool TryParseStrictDate(string? value, out DateOnly date)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            date = default;
+            return false;
+        }
+        return DateOnly.TryParseExact(value.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
+    }
+
+    private void OnDatePickerCalendarOpenChanged(bool open)
+    {
+        openMenus = open ? openMenus + 1 : Math.Max(0, openMenus - 1);
+        Interaction(false);
+    }
+
+    private DatePickerField CreateDatePicker(string? name, DateOnly? initial, string watermark, Action? onChanged = null) =>
+        new(name, initial, initial?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), vm.TodayDate, watermark,
+            OnDatePickerCalendarOpenChanged, onChanged);
+
+    private DatePickerField CreateDatePicker(string? name, string? initialRawDue, string watermark, Action? onChanged = null)
+    {
+        DateOnly? initial = TryParseStrictDate(initialRawDue, out var parsed) ? parsed : null;
+        return new(name, initial, initialRawDue, vm.TodayDate, watermark, OnDatePickerCalendarOpenChanged, onChanged);
+    }
+
     private void Edit(Todo? item)
     {
         var input = new TextBox
@@ -197,8 +629,8 @@ public partial class MainView
             TextWrapping = TextWrapping.Wrap,
             VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Top,
             Padding = new Thickness(10, 9),
-            MinHeight = 132,
-            MaxHeight = 280
+            MinHeight = 124,
+            MaxHeight = 260
         };
         var lists = vm.Store.Lists.ToArray();
         var listIndex = Array.FindIndex(lists, l => l.Id == (item == null ? vm.CurrentList : item.List ?? "default"));
@@ -206,8 +638,78 @@ public partial class MainView
         var priority = Choice(PriorityLabels, Array.IndexOf(Priorities, item?.Priority ?? "none"));
         var originalTags = string.Join(", ", item?.Tags ?? []);
         var tags = new TextBox { Name = "Tags", Watermark = "多个标签以逗号分隔", Text = originalTags };
-        var due = new TextBox { Name = "Due", Watermark = "YYYY-MM-DD", Text = item?.Due };
         var bot = new TextBox { Name = "BotName", Watermark = "可选，输入 Bot 名称", Text = item?.Bot?.Name };
+
+        var today = vm.TodayDate;
+        var tomorrow = today.AddDays(1);
+        var nextMonday = NextMonday(today);
+
+        Button dueTodayBtn = null!, dueTomorrowBtn = null!, dueNextMonBtn = null!, dueClearBtn = null!;
+        DatePickerField dueField = null!;
+
+        void UpdateDuePresetStates()
+        {
+            if (dueTodayBtn == null || dueField == null) return;
+            var current = dueField.CurrentDate();
+            dueTodayBtn.Classes.Set("active", current == today);
+            dueTomorrowBtn.Classes.Set("active", current == tomorrow);
+            dueNextMonBtn.Classes.Set("active", current == nextMonday);
+            dueClearBtn.IsEnabled = dueField.HasAnyInput();
+        }
+
+        dueField = CreateDatePicker("Due", item?.Due, "选择或输入 YYYY-MM-DD", UpdateDuePresetStates);
+
+        Button PresetButton(string name, string label, DateOnly? target, bool isClear = false)
+        {
+            var btn = new Button
+            {
+                Name = name,
+                Content = label,
+                Classes = { "date-preset" }
+            };
+            if (isClear) btn.Classes.Add("clear");
+            btn.Click += (_, _) =>
+            {
+                dueField.SetDate(target);
+                dueField.Control.IsDropDownOpen = false;
+            };
+            return btn;
+        }
+
+        dueTodayBtn = PresetButton("DueToday", "今天", today);
+        dueTomorrowBtn = PresetButton("DueTomorrow", "明天", tomorrow);
+        dueNextMonBtn = PresetButton("DueNextMonday", "下周一", nextMonday);
+        dueClearBtn = PresetButton("DueClear", "清除", null, isClear: true);
+        ToolTip.SetTip(dueTodayBtn, today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        ToolTip.SetTip(dueTomorrowBtn, tomorrow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        ToolTip.SetTip(dueNextMonBtn, nextMonday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+        ToolTip.SetTip(dueClearBtn, "清除到期日");
+        UpdateDuePresetStates();
+
+        var presetsRow = Row(6);
+        presetsRow.VerticalAlignment = VerticalAlignment.Center;
+        presetsRow.Children.Add(dueTodayBtn);
+        presetsRow.Children.Add(dueTomorrowBtn);
+        presetsRow.Children.Add(dueNextMonBtn);
+        presetsRow.Children.Add(dueClearBtn);
+
+        Control dueContent;
+        if (IsDrawerMode)
+        {
+            dueContent = new StackPanel
+            {
+                Spacing = 8,
+                Children = { dueField.Control, presetsRow }
+            };
+        }
+        else
+        {
+            var dueRow = new Grid { ColumnDefinitions = new("*,8,Auto") };
+            dueRow.Children.Add(dueField.Control);
+            Grid.SetColumn(presetsRow, 2);
+            dueRow.Children.Add(presetsRow);
+            dueContent = dueRow;
+        }
 
         var twoCol = new Grid { ColumnDefinitions = new("*,10,*") };
         twoCol.Children.Add(LabeledField("分类", list));
@@ -215,11 +717,11 @@ public partial class MainView
         Grid.SetColumn(priField, 2);
         twoCol.Children.Add(priField);
 
-        var dueAndBot = new Grid { ColumnDefinitions = new("*,10,*") };
-        dueAndBot.Children.Add(LabeledField("到期日", due));
+        var tagsAndBot = new Grid { ColumnDefinitions = new("*,10,*") };
+        tagsAndBot.Children.Add(LabeledField("标签", tags));
         var botField = LabeledField("绑定 Bot", bot);
         Grid.SetColumn(botField, 2);
-        dueAndBot.Children.Add(botField);
+        tagsAndBot.Children.Add(botField);
 
         var form = new StackPanel
         {
@@ -228,8 +730,8 @@ public partial class MainView
             {
                 LabeledField("待办内容", input),
                 twoCol,
-                LabeledField("标签", tags),
-                dueAndBot
+                LabeledField("到期日", dueContent, "YYYY-MM-DD"),
+                tagsAndBot
             }
         };
 
@@ -242,13 +744,14 @@ public partial class MainView
             async () =>
             {
                 if (string.IsNullOrWhiteSpace(input.Text)) throw new ArgumentException("请输入待办内容");
+                var resolvedDue = dueField.ResolveRawDue();
                 var name = bot.Text?.Trim();
                 var edited = (item ?? new Todo(Guid.NewGuid().ToString("N"), "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) with
                 {
                     Text = input.Text == item?.Text ? item.Text : input.Text.Trim(),
                     List = lists[list.SelectedIndex].Id,
                     Tags = tags.Text == originalTags ? item?.Tags : SplitTags(tags.Text),
-                    Due = due.Text == item?.Due ? item?.Due : ParseDate(due.Text)?.ToString("yyyy-MM-dd"),
+                    Due = resolvedDue == item?.Due ? item?.Due : resolvedDue,
                     Priority = priority.SelectedIndex == 4 ? null : Priorities[priority.SelectedIndex],
                     Bot = string.IsNullOrEmpty(name) ? null : name == item?.Bot?.Name ? item.Bot : new BotRef(name)
                 };

@@ -165,4 +165,43 @@ public class DrawerTests
         idle.Bind(() => idleWakes++);
         Assert.Equal(0, idleWakes);
     }
+
+    [Theory]
+    [InlineData(420, 1920, 1040, 1.0, 420, 1500, 1040)]
+    [InlineData(420, 1920, 1040, 1.25, 420, 1395, 832)]
+    [InlineData(420, 1920, 1032, 1.5, 420, 1290, 688)]
+    [InlineData(420, 3200, 1904, 2.0, 420, 2360, 952)]
+    [InlineData(1140, 1920, 1040, 1.0, 560, 1360, 1040)]
+    [InlineData(1140, 1920, 1032, 1.5, 560, 1080, 688)]
+    [InlineData(200, 1920, 1040, 1.25, 360, 1470, 832)]
+    [InlineData(520, 600, 900, 1.25, 480, 0, 720)]
+    public void ComputeDrawerGeometryStaysStableAcrossDpiScalesWithoutSnowballing(
+        double requested, int areaW, int areaH, double scale,
+        double expectedDipW, int expectedPosX, double expectedDipH)
+    {
+        var area = new Avalonia.PixelRect(0, 0, areaW, areaH);
+        var first = DrawerShell.ComputeDrawerGeometry(requested, area, scale);
+        Assert.Equal(expectedDipW, first.Width);
+        Assert.Equal(expectedDipH, first.Height);
+        Assert.Equal(new Avalonia.PixelPoint(expectedPosX, 0), first.Position);
+
+        // Feeding the resulting logical DIP width back repeatedly must stay identical (no DPI snowball).
+        var second = DrawerShell.ComputeDrawerGeometry(first.Width, area, scale);
+        var third = DrawerShell.ComputeDrawerGeometry(second.Width, area, scale);
+        Assert.Equal(first, second);
+        Assert.Equal(first, third);
+    }
+
+    [Theory]
+    [InlineData(0, 420, 360)]
+    [InlineData(-80, 420, 360)]
+    [InlineData(200, 360, 360)]
+    [InlineData(900, 560, 560)]
+    public void ComputeDrawerGeometryDistinguishesConfigFallbackFromInteractiveDragClamp(
+        double requested, double expectedConfigWidth, double expectedInteractiveWidth)
+    {
+        var area = new Avalonia.PixelRect(0, 0, 1920, 1040);
+        Assert.Equal(expectedConfigWidth, DrawerShell.ComputeDrawerGeometry(requested, area, 1.0, fallbackNonPositiveToDefault: true).Width);
+        Assert.Equal(expectedInteractiveWidth, DrawerShell.ComputeDrawerGeometry(requested, area, 1.0, fallbackNonPositiveToDefault: false).Width);
+    }
 }
