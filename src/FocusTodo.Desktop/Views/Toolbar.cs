@@ -249,7 +249,11 @@ public partial class MainView
         };
     }
 
-    private void OnDrawerStateChanged() => Render();
+    private void OnDrawerStateChanged()
+    {
+        CancelAllSliceEffects();
+        Render();
+    }
 
     private void SelectSmartViewAndScroll(SmartView view)
     {
@@ -664,7 +668,7 @@ public partial class MainView
         var visibleItems = vm.VisibleCompleted.ToList();
         if (allCompleted.Count == 0 && openCount == 0)
         {
-            RenderEmptyState();
+            if (ActiveSliceCount == 0) RenderEmptyState();
             return;
         }
         if (allCompleted.Count == 0) return;

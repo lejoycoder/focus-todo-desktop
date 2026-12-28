@@ -15,6 +15,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     private long Now => clock.GetUtcNow().ToUnixTimeMilliseconds();
     private DateOnly Today => DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime);
     private DateOnly lastObservedDate = DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime);
+    public TimeProvider Clock => clock;
     public DateOnly TodayDate => Today;
 
     [ObservableProperty] private TodoQuery query = new();

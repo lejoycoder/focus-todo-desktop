@@ -743,4 +743,273 @@ public static class Capture
 
         ValidateOutput(directory, ShowcaseFiles);
     }
+
+    public static readonly IReadOnlyList<string> SliceKeyframeFiles =
+    [
+        "01-dark-slash-beam.png",
+        "02-dark-hitstop-seam.png",
+        "03-dark-split-slide.png",
+        "04-dark-combo-multi-slice.png",
+        "05-light-slash-beam.png",
+        "06-light-hitstop-seam.png",
+        "07-light-split-slide.png",
+        "08-settings-slice-toggles-dark.png",
+        "09-settings-slice-toggles-light.png"
+    ];
+
+    private sealed class DeterministicClock(DateTimeOffset startUtc) : TimeProvider
+    {
+        private long ticks = startUtc.UtcTicks;
+        public override DateTimeOffset GetUtcNow() => new(ticks, TimeSpan.Zero);
+        public override long GetTimestamp() => ticks;
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public void AdvanceMs(double ms) => ticks += (long)Math.Round(ms * TimeSpan.TicksPerMillisecond);
+    }
+
+    public static void RenderSliceKeyframes(MainViewModel sourceVm, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var scratchDir = Directory.CreateTempSubdirectory("focus-slice-keyframes-");
+        try
+        {
+            var previewNow = PreviewTimestamp(sourceVm.TodayDate);
+            var baseStore = sourceVm.Store;
+            var openCount = baseStore.Todos.Count(t => !t.Done && t.ArchivedAt == null);
+            if (openCount < 4)
+            {
+                baseStore = baseStore with
+                {
+                    Todos =
+                    [
+                        CreatePreviewNeedsTodo(previewNow),
+                        CreatePreviewExpandableTodo(previewNow),
+                        new Todo("slice-demo-1", "完成居合斜斩交互细节与刃光节奏精修\n验证起斩刃光、顿挫闪缝与上下半片错位滑落效果。", previewNow - 240_000)
+                        {
+                            Priority = "urgent",
+                            Bot = new("小星")
+                        },
+                        new Todo("slice-demo-2", "补充右键横划连斩手势与内置轻脆切割音效", previewNow - 180_000)
+                        {
+                            Priority = "high",
+                            Bot = new("Shirley")
+                        },
+                        CreatePreviewCompletedTodo(previewNow),
+                        .. baseStore.Todos
+                    ]
+                };
+            }
+
+            static void RunUntilCompleted(Task task)
+            {
+                var deadline = Environment.TickCount64 + 10_000;
+                while (!task.IsCompleted)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    if (task.IsCompleted) break;
+                    if (Environment.TickCount64 > deadline)
+                        throw new TimeoutException("Timed out waiting for headless capture task.");
+                    Thread.Sleep(2);
+                }
+                task.GetAwaiter().GetResult();
+            }
+
+            void RenderThemeSequence(
+                string theme,
+                string slashFile,
+                string hitStopFile,
+                string splitFile,
+                string? comboFile)
+            {
+                var runDir = Directory.CreateDirectory(Path.Combine(scratchDir.FullName, theme));
+                var storePath = new StorePaths(runDir.FullName);
+                File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(baseStore));
+
+                var clock = new DeterministicClock(DateTimeOffset.UtcNow);
+                var vm = new MainViewModel(storePath, clock);
+                RunUntilCompleted(vm.LoadAsync());
+                vm.Settings = vm.Settings with
+                {
+                    Theme = theme,
+                    SidebarCollapsed = false,
+                    CompleteSliceAnimationEnabled = true,
+                    CompleteSliceSoundEnabled = true
+                };
+
+                using var drawer = new DrawerStateMachine(clock);
+                drawer.ShowDesktop();
+                var view = new MainView(vm, drawer)
+                {
+                    MotionPreference = new Platform.FixedMotionPreference(false),
+                    SoundPlayer = Platform.SliceSoundController.Silent
+                };
+                var window = new Window
+                {
+                    Content = view,
+                    Width = 1140,
+                    Height = 740,
+                    SystemDecorations = SystemDecorations.None
+                };
+                window.Show();
+
+                void Pump()
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    window.UpdateLayout();
+                    AvaloniaHeadlessPlatform.ForceRenderTimerTick(16);
+                    Dispatcher.UIThread.RunJobs();
+                    window.UpdateLayout();
+                }
+
+                void DrainAndPump()
+                {
+                    Pump();
+                    RunUntilCompleted(view.DrainAsync());
+                    Pump();
+                }
+
+                void Save(string fileName)
+                {
+                    view.StepSliceAnimations();
+                    Pump();
+                    using var bitmap = Snapshot(view);
+                    bitmap.Save(Path.Combine(directory, fileName));
+                }
+
+                try
+                {
+                    Pump();
+                    // Trigger checkbox auto-center slice on the 2nd visible open row (clean mid-list framing).
+                    var cards = view.FindControl<StackPanel>("Cards")!
+                        .GetVisualDescendants().OfType<Border>()
+                        .Where(b => b.Tag is Todo t && !t.Done)
+                        .ToList();
+                    var targetCard = cards.Count >= 2 ? cards[1] : cards[0];
+                    var check = targetCard.GetVisualDescendants().OfType<CheckBox>()
+                        .Single(c => c.Name == "Complete");
+                    var pt = check.TranslatePoint(new Point(check.Bounds.Width / 2, check.Bounds.Height / 2), window)!.Value;
+                    window.MouseMove(pt);
+                    window.MouseDown(pt, MouseButton.Left);
+                    window.MouseUp(pt, MouseButton.Left);
+                    DrainAndPump();
+
+                    // Frame 1: Slash beam sweeping across row center (t = 54ms)
+                    clock.AdvanceMs(54);
+                    Save(slashFile);
+
+                    // Frame 2: Hit-stop seam highlight flash + micro-sparks (t = 108ms)
+                    clock.AdvanceMs(54);
+                    Save(hitStopFile);
+
+                    // Frame 3: Upper & lower halves cleanly split & offset sliding (t = 220ms)
+                    clock.AdvanceMs(112);
+                    Save(splitFile);
+
+                    // Optional Frame 4: Concurrent multi-slice + Combo badge + live right-drag trail
+                    if (comboFile != null)
+                    {
+                        // Finish first demo slice cleanly so combo scene showcases fresh multi-row slash cleanly.
+                        clock.AdvanceMs(240);
+                        view.StepSliceAnimations();
+                        Pump();
+
+                        var remaining = view.FindControl<StackPanel>("Cards")!
+                            .GetVisualDescendants().OfType<Border>()
+                            .Where(b => b.Tag is Todo t && !t.Done && b.IsHitTestVisible)
+                            .ToList();
+                        if (remaining.Count >= 2)
+                        {
+                            var rA = remaining[0];
+                            var rB = remaining[1];
+                            var pStart = rA.TranslatePoint(new Point(70, 6), window)!.Value;
+                            var pMid = rA.TranslatePoint(new Point(290, rA.Bounds.Height - 4), window)!.Value;
+                            var pEnd = rB.TranslatePoint(new Point(520, rB.Bounds.Height - 6), window)!.Value;
+
+                            window.MouseDown(pStart, MouseButton.Right);
+                            clock.AdvanceMs(14);
+                            window.MouseMove(pMid, RawInputModifiers.RightMouseButton);
+                            DrainAndPump();
+
+                            // Let rA enter Split phase (110ms) while dragging down into rB!
+                            clock.AdvanceMs(110);
+                            window.MouseMove(pEnd, RawInputModifiers.RightMouseButton);
+                            DrainAndPump();
+
+                            // Now rA is at ~190ms (clean diagonal split!) and rB is at ~80ms (gleaming slash/hit-stop!) + trail + 连斩 ×3!
+                            clock.AdvanceMs(80);
+                            Save(comboFile);
+                            window.MouseUp(pEnd, MouseButton.Right);
+                            Pump();
+                        }
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+
+            RenderThemeSequence(
+                "dark",
+                "01-dark-slash-beam.png",
+                "02-dark-hitstop-seam.png",
+                "03-dark-split-slide.png",
+                "04-dark-combo-multi-slice.png");
+
+            RenderThemeSequence(
+                "light",
+                "05-light-slash-beam.png",
+                "06-light-hitstop-seam.png",
+                "07-light-split-slide.png",
+                comboFile: null);
+
+            // Settings dialog screenshots (Dark & Light) showing both slice switches clearly
+            foreach (var (theme, fileName) in new[]
+            {
+                ("dark", "08-settings-slice-toggles-dark.png"),
+                ("light", "09-settings-slice-toggles-light.png")
+            })
+            {
+                var runDir = Directory.CreateDirectory(Path.Combine(scratchDir.FullName, "settings-" + theme));
+                var storePath = new StorePaths(runDir.FullName);
+                File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(baseStore));
+                var vm = new MainViewModel(storePath, TimeProvider.System);
+                RunUntilCompleted(vm.LoadAsync());
+                vm.Settings = vm.Settings with
+                {
+                    Theme = theme,
+                    SidebarCollapsed = false,
+                    CompleteSliceAnimationEnabled = true,
+                    CompleteSliceSoundEnabled = true
+                };
+                using var drawer = new DrawerStateMachine(TimeProvider.System);
+                drawer.ShowDesktop();
+                var view = new MainView(vm, drawer);
+                var window = new Window
+                {
+                    Content = view,
+                    Width = 1140,
+                    Height = 740,
+                    SystemDecorations = SystemDecorations.None
+                };
+                window.Show();
+                try
+                {
+                    view.ShowSettings();
+                    using var bitmap = Snapshot(view);
+                    bitmap.Save(Path.Combine(directory, fileName));
+                }
+                finally
+                {
+                    window.Close();
+                }
+            }
+        }
+        finally
+        {
+            try { scratchDir.Delete(true); }
+            catch { /* Best-effort temp cleanup. */ }
+        }
+
+        ValidateOutput(directory, SliceKeyframeFiles);
+    }
 }

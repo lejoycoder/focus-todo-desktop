@@ -19,7 +19,7 @@ public partial class MainView : UserControl
     private bool syncingSearch;
     private bool syncingQuickAdd;
     private (string Theme, bool IncludeArchived) appearance;
-    internal Task DrainAsync() => Task.WhenAll(pending);
+    public Task DrainAsync() => Task.WhenAll(pending);
 
     public bool IsDrawerMode => drawer != null && drawer.State != DrawerState.WideWindow;
 
@@ -61,6 +61,7 @@ public partial class MainView : UserControl
         SetupToolbar();
         SetupQuickAdd();
         SetupCardDrag();
+        SetupSliceEffects();
         SetupModalEvents();
 
         AddHandler(KeyDownEvent, HandleKey, RoutingStrategies.Tunnel);
@@ -103,10 +104,18 @@ public partial class MainView : UserControl
             RenderOrcaStatus();
             return;
         }
+        if (e.PropertyName is nameof(vm.Query) or nameof(vm.ActiveSmartView) or nameof(vm.ArchivedOnly))
+        {
+            CancelAllSliceEffects();
+        }
         if (e.PropertyName == nameof(vm.Settings))
         {
+            if (!vm.Settings.CompleteSliceAnimationEnabled)
+                CancelAllSliceEffects();
             var next = (vm.Settings.Theme, vm.Settings.IncludeArchived);
             if (next == appearance) return;
+            if (next.Theme != appearance.Theme)
+                CancelAllSliceEffects();
             appearance = next;
         }
         Render();
@@ -118,6 +127,7 @@ public partial class MainView : UserControl
         if (drawer != null) drawer.Changed -= OnDrawerStateChanged;
         DetachCardDragWindow();
         ClearCardDrag();
+        DisposeSliceEffects();
     }
 
     private void SetupChrome()
@@ -279,8 +289,7 @@ public partial class MainView : UserControl
         else
         {
             var openItems = vm.Open.ToList();
-            for (int i = 0; i < openItems.Count; i++)
-                AddHairlineRow(Card(openItems[i]), i > 0);
+            RenderOpenWithActiveSliceSpacers(openItems);
             RenderCompleted(openItems.Count);
         }
     }

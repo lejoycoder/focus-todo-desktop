@@ -52,6 +52,8 @@ public partial class App : Application
         if (NativeDesktop && OperatingSystem.IsWindows())
         {
             shell.View.Startup = new WindowsStartup();
+            shell.View.SoundPlayer = new SliceSoundController(new WindowsWaveOutSoundBackend());
+            shell.View.OwnsSoundPlayer = true;
             if (integration.HasTray && options.Tray)
             {
                 handle = shell.Main.TryGetPlatformHandle()?.Handle ?? 0;

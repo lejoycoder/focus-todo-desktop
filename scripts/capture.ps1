@@ -1,8 +1,16 @@
 ﻿param(
-    [string]$CaptureDir = (Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-desktop-variant-a-shots'),
-    [switch]$Showcase
+    [string]$CaptureDir = '',
+    [switch]$Showcase,
+    [switch]$SliceKeyframes
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($CaptureDir)) {
+    $CaptureDir = if ($SliceKeyframes) {
+        Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-slice-keyframes'
+    } else {
+        Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-desktop-variant-a-shots'
+    }
+}
 $dir = [IO.Directory]::CreateTempSubdirectory('focus-variant-a-demo-')
 Push-Location (Join-Path $PSScriptRoot '..')
 try {
@@ -110,7 +118,8 @@ try {
     $store | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $dir.FullName 'store.json') -Encoding utf8
     $runArgs = @('run', '--no-build', '--project', 'src/FocusTodo.Desktop', '--',
         '--capture-dir', $CaptureDir, '--data-dir', $dir.FullName, '--no-tray', '--no-hotkey', '--disable-orca')
-    if ($Showcase) { $runArgs += '--capture-showcase' }
+    if ($SliceKeyframes) { $runArgs += '--capture-slice-keyframes' }
+    elseif ($Showcase) { $runArgs += '--capture-showcase' }
     & dotnet @runArgs
     if ($LASTEXITCODE -ne 0) { throw "Capture failed ($LASTEXITCODE)." }
     Get-ChildItem -LiteralPath $CaptureDir -Filter '*.png' | Sort-Object Name | ForEach-Object FullName

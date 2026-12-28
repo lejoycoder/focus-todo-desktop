@@ -100,7 +100,11 @@ public partial class MainView
         }, RoutingStrategies.Bubble, handledEventsToo: true);
     }
 
-    private void OnCardDragWindowDeactivated(object? sender, EventArgs e) => ClearCardDrag();
+    private void OnCardDragWindowDeactivated(object? sender, EventArgs e)
+    {
+        ClearCardDrag();
+        CancelRightSlash();
+    }
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
@@ -117,6 +121,7 @@ public partial class MainView
     {
         DetachCardDragWindow();
         ClearCardDrag();
+        CancelAllSliceEffects();
         base.OnDetachedFromVisualTree(e);
     }
 
