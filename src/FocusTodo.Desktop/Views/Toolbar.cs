@@ -189,6 +189,7 @@ public partial class MainView
         // Refresh
         Refresh.Click += async (_, _) => await Run(async () =>
         {
+            vm.Bridge?.Catalog.ExpireAll();
             await vm.RefreshAsync();
             await vm.SyncAsync();
             Notify("清单已刷新");

@@ -1,4 +1,4 @@
-using System.Text.Json.Nodes;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using FocusTodo.Core;
 
@@ -6,23 +6,51 @@ namespace FocusTodo.Orca;
 
 internal static class ItemParser
 {
-    internal static string? Word(this JsonNode? node) =>
-        node is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s.Trim() : null;
-    internal static long? Number(this JsonNode? node) =>
-        node is JsonValue v && v.TryGetValue<long>(out var n) ? n : null;
-    internal static bool Flag(this JsonNode? node) => node is JsonValue v && v.TryGetValue<bool>(out var b) && b;
-    internal static IEnumerable<JsonObject> Rows(this JsonNode? node, string key) =>
-        ((node as JsonObject)?[key] as JsonArray)?.OfType<JsonObject>() ?? [];
+    internal static JsonElement Prop(this JsonElement element, string key) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(key, out var value) ? value : default;
 
-    static string? First(JsonObject? obj, params string[] keys) =>
-        keys.Select(k => obj?[k].Word()).FirstOrDefault(s => s != null);
+    internal static string? Word(this JsonElement element) =>
+        element.ValueKind == JsonValueKind.String && element.GetString() is string s && !string.IsNullOrWhiteSpace(s)
+            ? s.Trim()
+            : null;
 
-    static string? Text(JsonNode? node) => node.Word() ??
-        First(node as JsonObject, "question", "text", "prompt", "message", "summary") ??
-        ((node as JsonObject)?["questions"] as JsonArray)?.Select(Text).FirstOrDefault(s => s != null);
+    internal static long? Number(this JsonElement element) =>
+        element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var n) ? n : null;
 
-    static string? Decision(JsonObject d) => First(d, "question", "prompt", "text");
-    static string? Clip(string? s, int max)
+    internal static bool Flag(this JsonElement element) => element.ValueKind == JsonValueKind.True;
+
+    internal static IEnumerable<JsonElement> Rows(this JsonElement element, string key)
+    {
+        var arr = element.Prop(key);
+        if (arr.ValueKind != JsonValueKind.Array) yield break;
+        foreach (var item in arr.EnumerateArray())
+            if (item.ValueKind == JsonValueKind.Object) yield return item;
+    }
+
+    private static string? First(JsonElement obj, params string[] keys)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) return null;
+        foreach (var key in keys)
+            if (obj.Prop(key).Word() is string s) return s;
+        return null;
+    }
+
+    private static string? Text(JsonElement node)
+    {
+        if (node.Word() is string direct) return direct;
+        if (First(node, "question", "text", "prompt", "message", "summary") is string found) return found;
+        var questions = node.Prop("questions");
+        if (questions.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var q in questions.EnumerateArray())
+                if (Text(q) is string nested) return nested;
+        }
+        return null;
+    }
+
+    private static string? Decision(JsonElement d) => First(d, "question", "prompt", "text");
+
+    private static string? Clip(string? s, int max)
     {
         if (s == null || s.Length <= max) return s;
         int end = max - 1;
@@ -30,20 +58,31 @@ internal static class ItemParser
         return s[..end] + "…";
     }
 
-    static string? Line(string? s) => s == null ? null : Clip(Regex.Replace(s, @"\s+", " "), 180);
+    private static string? Line(string? s) => s == null ? null : Clip(Regex.Replace(s, @"\s+", " "), 180);
 
-    static string? Detail(JsonNode? node)
+    private static string? Detail(JsonElement node)
     {
-        var obj = node as JsonObject;
-        var full = node.Word() ?? obj?["text"].Word();
+        var full = node.Word() ?? node.Prop("text").Word();
         if (full == null)
         {
             List<string> parts = [];
-            var values = new[] { "gist", "prompt", "message", "summary" }.Select(k => obj?[k].Word())
-                .Concat(node.Rows("decisions").Select(Decision))
-                .Concat((obj?["questions"] as JsonArray)?.Select(Detail) ?? []);
-            foreach (var s in values)
+            void AddUnique(string? s)
+            {
                 if (s != null && !parts.Any(p => p.Contains(s))) parts.Add(s);
+            }
+            if (node.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var k in new[] { "gist", "prompt", "message", "summary" })
+                    AddUnique(node.Prop(k).Word());
+                foreach (var d in node.Rows("decisions"))
+                    AddUnique(Decision(d));
+                var questions = node.Prop("questions");
+                if (questions.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var q in questions.EnumerateArray())
+                        AddUnique(Detail(q));
+                }
+            }
             if (parts.Count == 0) return null;
             full = string.Join('\n', parts);
         }
@@ -51,29 +90,30 @@ internal static class ItemParser
             m => m.Value.Count(c => c == '\n') > 1 ? "\n\n" : "\n"), 800);
     }
 
-    public static BotItemLink? Parse(JsonObject item, string? fallback)
+    public static BotItemLink? Parse(JsonElement item, string? fallback)
     {
-        var owner = item["owner"] as JsonObject;
-        var name = owner?["name"].Word() ?? fallback;
-        var status = item["status"].Word();
-        if (name == null || item["uid"].Word() is not string uid || item["number"].Number() is not long n || n <= 0 ||
+        if (item.ValueKind != JsonValueKind.Object) return null;
+        var owner = item.Prop("owner");
+        var name = owner.Prop("name").Word() ?? fallback;
+        var status = item.Prop("status").Word();
+        if (name == null || item.Prop("uid").Word() is not string uid || item.Prop("number").Number() is not long n || n <= 0 ||
             status is not ("needs_you" or "in_progress" or "waiting" or "planned" or "done" or "canceled")) return null;
         var source = status switch
         {
-            "needs_you" => item["question"],
-            "waiting" => item["wait"],
-            "canceled" => item["closeNote"],
-            _ => null
+            "needs_you" => item.Prop("question"),
+            "waiting" => item.Prop("wait"),
+            "canceled" => item.Prop("closeNote"),
+            _ => default
         };
         var summary = Line(status == "needs_you" ?
             source.Rows("decisions").Select(Decision).FirstOrDefault(s => s != null) ??
-            (source as JsonObject)?["gist"].Word() ?? Text(source) ?? Text(item["wait"]) : Text(source));
-        var detail = Detail(source) ?? (status == "needs_you" ? Detail(item["wait"]) : null);
+            source.Prop("gist").Word() ?? Text(source) ?? Text(item.Prop("wait")) : Text(source));
+        var detail = Detail(source) ?? (status == "needs_you" ? Detail(item.Prop("wait")) : null);
         return new(name, n)
         {
-            Uid = uid, Status = status, Title = Line(item["title"].Word()) ?? $"Item #{n}",
-            BotId = owner?["botId"].Word(), ChatId = (item["chat"] as JsonObject)?["id"].Word(),
-            UpdatedAt = item["updatedAt"].Number(), Summary = summary, Detail = summary == detail ? null : detail
+            Uid = uid, Status = status, Title = Line(item.Prop("title").Word()) ?? $"Item #{n}",
+            BotId = owner.Prop("botId").Word(), ChatId = item.Prop("chat").Prop("id").Word(),
+            UpdatedAt = item.Prop("updatedAt").Number(), Summary = summary, Detail = summary == detail ? null : detail
         };
     }
 }

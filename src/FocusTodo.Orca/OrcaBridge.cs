@@ -8,13 +8,8 @@ public sealed partial class OrcaBridge(FocusTodoStoreRepository repo, OrcaCliCli
     private long Now => clock.GetUtcNow().ToUnixTimeMilliseconds();
     private readonly Cache<bool> sync = new(clock, 0);
 
-    static bool SameBot(BotChatLink chat, BotRef bot) =>
-        chat.Server == bot.Server && (chat.BotId != null && bot.Id != null
-            ? chat.BotId == bot.Id : chat.BotName.Equals(bot.Name, StringComparison.OrdinalIgnoreCase));
-
-    static bool SameChat(BotChatLink? chat, BotItemLink? item) =>
-        chat is { Server: null, ChatId: not null } && item != null && chat.ChatId == item.ChatId &&
-        SameBot(chat, new(item.BotName, item.BotId));
+    static bool SameBot(BotChatLink chat, BotRef bot) => OrcaCatalog.SameBot(chat, bot);
+    static bool SameChat(BotChatLink? chat, BotItemLink? item) => OrcaCatalog.SameChat(chat, item);
 
     private Todo Apply(Todo todo, BotItemLink found, bool autoTick)
     {
@@ -32,7 +27,8 @@ public sealed partial class OrcaBridge(FocusTodoStoreRepository repo, OrcaCliCli
 
     public Task<bool> SyncAsync(bool autoTick) => sync.Get(() => Task.Run(async () =>
     {
-        var items = await Catalog.ItemsAsync((await repo.ReadAsync()).Todos);
+        var snapshot = await repo.ReadAsync();
+        var items = await Catalog.ItemsAsync(snapshot.Todos, onlyBoundBots: true, includeClosed: false);
         if (items.Length == 0) return false;
         Todo Refresh(Todo todo)
         {
@@ -41,6 +37,17 @@ public sealed partial class OrcaBridge(FocusTodoStoreRepository repo, OrcaCliCli
                 todo.BotChat is { AutoBindSuppressed: false } ? items.FirstOrDefault(i => SameChat(todo.BotChat, i)) : null;
             return match == null ? todo : Apply(todo, match, autoTick);
         }
+        bool anyChanged = false;
+        foreach (var todo in snapshot.Todos)
+        {
+            if (!Equals(Refresh(todo), todo))
+            {
+                anyChanged = true;
+                break;
+            }
+        }
+        if (!anyChanged) return false;
+
         bool changed = false;
         await repo.UpdateAsync(store =>
         {

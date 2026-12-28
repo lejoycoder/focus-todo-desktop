@@ -162,19 +162,82 @@ public partial class MainView
         if (chat && choice != null) await vm.SyncAsync();
     }
 
+    private static PickerEntry[] MergePickerItems(BotItemLink[] activeItems, BotItemLink[] closedItems) =>
+        activeItems.Concat(closedItems)
+            .OrderByDescending(i => i.UpdatedAt)
+            .DistinctBy(i => i.Uid ?? $"{i.BotName.ToLowerInvariant()}#{i.ItemNumber}")
+            .OrderBy(i => i.Status switch { "needs_you" => 0, "in_progress" => 1, "waiting" => 2, "planned" => 3, _ => 4 })
+            .ThenByDescending(i => i.UpdatedAt)
+            .ThenByDescending(i => i.ItemNumber)
+            .Select(PickerEntry.ForItem)
+            .ToArray();
+
     private async Task PickAsync(Todo todo, bool chat)
     {
-        ShowPicker(todo, chat, []);
-        var version = dialogVersion;
-        var choices = chat
-            ? (await Bridge.Catalog.ChatsAsync()).Select(PickerEntry.ForChat)
-            : (await Bridge.Catalog.ItemsAsync(vm.Store.Todos)).Select(PickerEntry.ForItem);
-        if (version == dialogVersion) populatePicker?.Invoke(choices.ToArray());
+        if (chat)
+        {
+            ShowPicker(todo, true, []);
+            var chatVersion = dialogVersion;
+            var choices = (await Bridge.Catalog.ChatsAsync()).Select(PickerEntry.ForChat).ToArray();
+            if (chatVersion == dialogVersion) populatePicker?.Invoke(choices, null);
+            return;
+        }
+
+        bool loadedClosed = false;
+        bool loadingClosed = false;
+        BotItemLink[] activeItems = [];
+        BotItemLink[] closedItems = [];
+        var pickerVersion = dialogVersion + 1;
+
+        void PublishPicker()
+        {
+            if (pickerVersion != dialogVersion) return;
+            var activeRows = activeItems.Select(PickerEntry.ForItem).ToArray();
+            var mergedRows = loadedClosed ? MergePickerItems(activeItems, closedItems) : null;
+            populatePicker?.Invoke(activeRows, mergedRows);
+        }
+
+        async Task LoadItemsAsync(bool includeClosed)
+        {
+            if (includeClosed) loadingClosed = true;
+            try
+            {
+                var fetched = await Bridge.Catalog.ItemsAsync(vm.Store.Todos, onlyBoundBots: false, includeClosed: includeClosed);
+                if (pickerVersion != dialogVersion) return;
+                if (includeClosed)
+                {
+                    closedItems = fetched;
+                    loadedClosed = true;
+                }
+                else
+                {
+                    activeItems = fetched;
+                }
+                PublishPicker();
+            }
+            catch
+            {
+                if (includeClosed && pickerVersion == dialogVersion) PublishPicker();
+                throw;
+            }
+            finally
+            {
+                if (includeClosed) loadingClosed = false;
+            }
+        }
+
+        ShowPicker(todo, false, [], onIncludeClosedRequested: () =>
+        {
+            if (loadedClosed) return false;
+            if (!loadingClosed) _ = Run(() => LoadItemsAsync(includeClosed: true));
+            return true;
+        });
+        await LoadItemsAsync(includeClosed: false);
     }
 
-    private Action<PickerEntry[]>? populatePicker;
+    private Action<PickerEntry[], PickerEntry[]?>? populatePicker;
 
-    internal void ShowPicker(Todo todo, bool chat, PickerEntry[] choices)
+    internal void ShowPicker(Todo todo, bool chat, PickerEntry[] choices, Func<bool>? onIncludeClosedRequested = null)
     {
         var search = new TextBox
         {
@@ -193,10 +256,15 @@ public partial class MainView
             Background = Brushes.Transparent
         };
 
+        PickerEntry[] activeChoices = choices;
+        PickerEntry[]? mergedChoices = null;
+
         void Filter()
         {
+            bool includeClosed = closed.IsChecked == true;
+            var source = includeClosed ? (mergedChoices ?? activeChoices) : activeChoices;
             results.Items.Clear();
-            foreach (var entry in choices.Where(c => c.Matches(search.Text ?? "", closed.IsChecked == true)))
+            foreach (var entry in source.Where(c => c.Matches(search.Text ?? "", includeClosed)))
             {
                 bool needs = entry.Item?.Status == "needs_you";
                 bool inProgress = entry.Item?.Status == "in_progress";
@@ -257,9 +325,22 @@ public partial class MainView
             status.Text = results.Items.Count == 0 ? "暂无匹配结果" : $"本机 · {results.Items.Count} 条结果";
         }
 
-        populatePicker = rows => { choices = rows; Filter(); };
+        populatePicker = (activeRows, mergedRows) =>
+        {
+            activeChoices = activeRows;
+            mergedChoices = mergedRows;
+            Filter();
+        };
         search.TextChanged += (_, _) => Filter();
-        closed.IsCheckedChanged += (_, _) => Filter();
+        closed.IsCheckedChanged += (_, _) =>
+        {
+            if (closed.IsChecked == true && onIncludeClosedRequested?.Invoke() == true)
+            {
+                status.Text = "正在读取…";
+                return;
+            }
+            Filter();
+        };
         if (choices.Length > 0) Filter();
 
         var panel = new StackPanel
