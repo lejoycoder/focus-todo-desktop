@@ -45,8 +45,8 @@ public partial class MainView
         });
 
         // Sort
-        Sort.Click += (_, _) => ShowSortMenu(Sort);
-        DrawerSort.Click += (_, _) => ShowSortMenu(DrawerSort);
+        Sort.Flyout = BuildMenu(SortOptions);
+        DrawerSort.Flyout = BuildMenu(SortOptions);
 
         // Filter
         Filter.Click += (_, _) => Filters();
@@ -57,7 +57,7 @@ public partial class MainView
         DrawerAddButton.Click += (_, _) => Edit(null);
 
         // Drawer view selector flyout
-        DrawerViewSelector.Click += (_, _) => ShowDrawerNavigationMenu(DrawerViewSelector);
+        DrawerViewSelector.Flyout = BuildMenu(DrawerNavigationOptions, PlacementMode.BottomEdgeAlignedLeft);
 
         // Search (Desktop inline & Drawer collapsible)
         Search.TextChanged += (_, _) => ApplySearchText(Search.Text ?? "", fromDesktop: true);
@@ -130,15 +130,13 @@ public partial class MainView
         vm.Query = new() { List = vm.Query.List, Sort = vm.Query.Sort };
     }
 
-    private void ShowSortMenu(Control owner)
-    {
-        Menu(owner, Enum.GetValues<TodoSort>().Select(sort =>
+    private IEnumerable<object> SortOptions() =>
+        Enum.GetValues<TodoSort>().Select(sort =>
             MenuOption(SortNames[(int)sort], () => vm.Query = vm.Query with { Sort = sort },
                 vm.Query.Sort == sort ? LucideIconKind.Check : LucideIconKind.ArrowUpDown,
-                vm.Query.Sort == sort ? Paint("AccentInk") : null)));
-    }
+                vm.Query.Sort == sort ? Paint("AccentInk") : null));
 
-    private void ShowDrawerNavigationMenu(Control owner)
+    private IEnumerable<object> DrawerNavigationOptions()
     {
         List<object> items =
         [
@@ -159,7 +157,7 @@ public partial class MainView
         }
         items.Add(new Separator());
         items.Add(MenuOption("管理分类与导入导出", ShowManageCategories, LucideIconKind.Folders));
-        Menu(owner, items);
+        return items;
     }
 
     private void RenderNavigationCounts()
@@ -275,19 +273,21 @@ public partial class MainView
         return item;
     }
 
-    private void Menu(Control owner, IEnumerable<object> options) =>
-        BuildMenu(options).ShowAt(owner);
-
-    private MenuFlyout BuildMenu(IEnumerable<object> options)
+    private MenuFlyout BuildMenu(Func<IEnumerable<object>> options,
+        PlacementMode placement = PlacementMode.BottomEdgeAlignedRight)
     {
-        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        var menu = new MenuFlyout { Placement = placement };
+        // Initialize ItemCollection's observable AvaloniaList before CreatePresenter() binds
+        // MenuFlyoutPresenter.ItemsSource = menu.Items; otherwise Avalonia 11.3 captures
+        // ItemsSourceView.UninitializedSource and ignores items added during Opening.
+        menu.Items.Clear();
         menu.Opening += (_, _) =>
         {
-            if (menu.Items.Count == 0)
-                foreach (var option in options) menu.Items.Add(option);
+            menu.Items.Clear();
+            foreach (var option in options()) menu.Items.Add(option);
         };
-        menu.Opened += (_, _) => { menuOpen = true; Interaction(false); };
-        menu.Closed += (_, _) => { menuOpen = false; Interaction(false); };
+        menu.Opened += (_, _) => { openMenus++; Interaction(false); };
+        menu.Closed += (_, _) => { openMenus = Math.Max(0, openMenus - 1); Interaction(false); };
         return menu;
     }
 

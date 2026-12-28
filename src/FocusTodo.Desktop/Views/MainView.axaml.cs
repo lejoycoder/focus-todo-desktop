@@ -60,6 +60,7 @@ public partial class MainView : UserControl
         SetupChrome();
         SetupToolbar();
         SetupQuickAdd();
+        SetupCardDrag();
         SetupModalEvents();
 
         AddHandler(KeyDownEvent, HandleKey, RoutingStrategies.Tunnel);
@@ -110,6 +111,8 @@ public partial class MainView : UserControl
     {
         if (DataContext is MainViewModel model) model.PropertyChanged -= OnViewModelPropertyChanged;
         if (drawer != null) drawer.Changed -= OnDrawerStateChanged;
+        DetachCardDragWindow();
+        ClearCardDrag();
     }
 
     private void SetupChrome()
@@ -233,6 +236,7 @@ public partial class MainView : UserControl
         RenderOrcaStatus();
         SyncQuickAddInput();
 
+        ClearCardDrag();
         Cards.Children.Clear();
         if (vm.ArchivedOnly)
         {

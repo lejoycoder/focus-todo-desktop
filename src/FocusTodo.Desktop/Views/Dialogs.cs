@@ -15,10 +15,10 @@ public partial class MainView
     private bool sendDialog;
     private int dialogVersion;
     private TextBox? editor;
-    private bool menuOpen;
+    private int openMenus;
 
     private void Interaction(bool editing) =>
-        drawer.SetInteraction(editing, Overlay.IsVisible || menuOpen || pickingFile);
+        drawer.SetInteraction(editing, Overlay.IsVisible || openMenus > 0 || pickingFile);
 
     private void SetupModalEvents()
     {
@@ -195,6 +195,8 @@ public partial class MainView
             Watermark = "第一行作为标题，下一行可输入 Markdown 或 - [ ] 子任务",
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
+            VerticalContentAlignment = Avalonia.Layout.VerticalAlignment.Top,
+            Padding = new Thickness(10, 9),
             MinHeight = 132,
             MaxHeight = 280
         };
