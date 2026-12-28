@@ -144,4 +144,25 @@ public class DrawerTests
             dirB.Delete(true);
         }
     }
+
+    [Fact]
+    public void WakeSignalBufferReplaysPendingStartupSignalOnceAndForwardsSubsequentSignals()
+    {
+        var buffer = new FocusTodo.Desktop.Platform.WakeSignalBuffer();
+        buffer.Signal();
+        buffer.Signal();
+
+        int wakes = 0;
+        buffer.Bind(() => wakes++);
+        Assert.Equal(1, wakes);
+
+        buffer.Signal();
+        Assert.Equal(2, wakes);
+
+        // No extra replay when already drained before binding a new buffer.
+        var idle = new FocusTodo.Desktop.Platform.WakeSignalBuffer();
+        int idleWakes = 0;
+        idle.Bind(() => idleWakes++);
+        Assert.Equal(0, idleWakes);
+    }
 }

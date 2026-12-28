@@ -420,4 +420,29 @@ public class OrcaTests : IDisposable
         var error = await Assert.ThrowsAsync<OrcaException>(() => call.WaitAsync(TimeSpan.FromSeconds(3)));
         Assert.Contains("超时", error.Message);
     }
+
+    [Fact]
+    public async Task OpenBotOnlyTodoOpensLocalBotWindowAndOnlyHintsRemoteServer()
+    {
+        var repo = new FocusTodoStoreRepository(paths);
+        List<string> calls = [];
+        int focuses = 0;
+        var bridge = new OrcaBridge(repo, new(new Runner(p =>
+        {
+            calls.Add(string.Join(" ", p.ArgumentList));
+            return Ok("{}");
+        })), clock, () => { focuses++; return Task.CompletedTask; });
+
+        var local = new Todo("local", "本地 Bot") { Bot = new("Desk") };
+        var localResult = await bridge.OpenAsync(local, true);
+        Assert.Equal(["open --new-window --bot Desk --json"], calls);
+        Assert.Equal(1, focuses);
+        Assert.DoesNotContain("未绑定", localResult);
+
+        var remote = new Todo("remote", "远程 Bot") { Bot = new("Desk", "d", "lab") };
+        var remoteResult = await bridge.OpenAsync(remote, true);
+        Assert.Single(calls);
+        Assert.Equal(1, focuses);
+        Assert.Contains("lab", remoteResult);
+    }
 }

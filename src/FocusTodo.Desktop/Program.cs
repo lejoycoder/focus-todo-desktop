@@ -25,8 +25,8 @@ public static class Program
                 return 0;
             }
 
-            Action? onWake = null;
-            using var instance = SingleInstanceGuard.TryAcquire(options.Paths.Directory, () => onWake?.Invoke());
+            var wake = new WakeSignalBuffer();
+            using var instance = SingleInstanceGuard.TryAcquire(options.Paths.Directory, wake.Signal);
             if (OperatingSystem.IsWindows() && instance == null) return 0;
 
             if (options.Theme != null) vm.Settings = vm.Settings with { Theme = options.Theme };
@@ -36,7 +36,7 @@ public static class Program
                 Options = options,
                 Model = vm,
                 NativeDesktop = true,
-                RegisterWakeHandler = handler => onWake = handler
+                RegisterWakeHandler = wake.Bind
             }).UsePlatformDetect()
               .StartWithClassicDesktopLifetime([], ShutdownMode.OnExplicitShutdown);
         }

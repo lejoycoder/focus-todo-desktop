@@ -204,16 +204,7 @@ public partial class MainView
                 var topRow = Row(7);
                 if (entry.Item != null)
                 {
-                    var stateText = entry.Item.Status switch
-                    {
-                        "needs_you" => "Needs you",
-                        "in_progress" => "进行中",
-                        "waiting" => "等待中",
-                        "planned" => "计划中",
-                        "done" => "已完成",
-                        "canceled" => "已取消",
-                        _ => entry.Item.Status ?? "事项"
-                    };
+                    var stateText = ItemStatusLabel(entry.Item.Status, entry.Item.Status);
                     var badge = new Border
                     {
                         Background = Paint(toneBg),

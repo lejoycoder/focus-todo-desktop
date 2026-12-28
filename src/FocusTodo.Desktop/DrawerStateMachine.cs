@@ -7,6 +7,7 @@ public sealed class DrawerStateMachine(TimeProvider clock, Action<Action>? dispa
     private ITimer? timer;
     private bool outside, blocked;
 
+    public TimeProvider Clock => clock;
     public int CollapseDelayMs { get; set; } = 350;
 
     public void SetInteraction(bool editing, bool popup)

@@ -61,3 +61,37 @@ public sealed class SingleInstanceGuard : IDisposable
         mutex.Dispose();
     }
 }
+
+public sealed class WakeSignalBuffer
+{
+    private readonly object gate = new();
+    private Action? handler;
+    private bool pending;
+
+    public void Signal()
+    {
+        Action? target;
+        lock (gate)
+        {
+            target = handler;
+            if (target == null)
+            {
+                pending = true;
+                return;
+            }
+        }
+        target();
+    }
+
+    public void Bind(Action onWake)
+    {
+        bool replay;
+        lock (gate)
+        {
+            handler = onWake;
+            replay = pending;
+            pending = false;
+        }
+        if (replay) onWake();
+    }
+}

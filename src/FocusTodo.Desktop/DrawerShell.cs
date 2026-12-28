@@ -15,8 +15,11 @@ namespace FocusTodo.Desktop;
 
 public sealed class DrawerShell : IDisposable
 {
+    private static readonly TimeSpan TrayDoubleClickGuard = TimeSpan.FromMilliseconds(500);
     private readonly MainViewModel vm;
     private readonly DrawerStateMachine drawer;
+    private readonly TimeProvider clock;
+    private long? lastTrayRestoreStamp;
     private readonly Ellipse dot = new() { Width = 6, Height = 6, Fill = Brush.Parse("#FFC067") };
     private readonly Border grip = new()
     {
@@ -38,10 +41,11 @@ public sealed class DrawerShell : IDisposable
     public Window Main { get; } = new() { Title = "Focus Todo", ShowActivated = false };
     public MainView View { get; }
 
-    public DrawerShell(MainViewModel vm, DrawerStateMachine drawer)
+    public DrawerShell(MainViewModel vm, DrawerStateMachine drawer, TimeProvider? clock = null)
     {
         this.vm = vm;
         this.drawer = drawer;
+        this.clock = clock ?? drawer.Clock;
         Edge.Content = new Border
         {
             Background = Brush.Parse("#CC5769F5"), CornerRadius = new(6, 0, 0, 6),
@@ -94,9 +98,12 @@ public sealed class DrawerShell : IDisposable
         drawer.CollapseDelayMs = vm.Settings.DrawerCollapseDelayMs;
         drawer.InitializePin(vm.Settings.Pinned);
         var effective = mode ?? vm.Settings.DefaultWindowMode;
-        if (effective is "desktop" or "wide") drawer.ShowDesktop();
-        else if (effective == "expanded") drawer.ShowDrawer();
-        else if (vm.Settings.Pinned) drawer.ShowDrawer();
+        if (effective == "expanded") drawer.ShowDrawer();
+        else if (effective == "drawer")
+        {
+            if (vm.Settings.Pinned) drawer.ShowDrawer();
+        }
+        else drawer.ShowDesktop();
         drawer.Changed += Apply;
         Apply();
     }
@@ -134,15 +141,30 @@ public sealed class DrawerShell : IDisposable
         if (drawer.State == DrawerState.Collapsed || !Main.IsVisible || Main.WindowState == WindowState.Minimized)
         {
             RestoreAndActivate();
+            lastTrayRestoreStamp = clock.GetTimestamp();
+            return;
+        }
+        if (lastTrayRestoreStamp is { } restored && clock.GetElapsedTime(restored) < TrayDoubleClickGuard)
+        {
+            RestoreAndActivate();
             return;
         }
         if (drawer.IsDesktopMode)
         {
-            if (Main.IsActive) drawer.HideToTray();
-            else RestoreAndActivate();
+            if (Main.IsActive)
+            {
+                lastTrayRestoreStamp = null;
+                drawer.HideToTray();
+            }
+            else
+            {
+                RestoreAndActivate();
+                lastTrayRestoreStamp = clock.GetTimestamp();
+            }
         }
         else
         {
+            lastTrayRestoreStamp = null;
             drawer.ToggleVisibility();
         }
     }

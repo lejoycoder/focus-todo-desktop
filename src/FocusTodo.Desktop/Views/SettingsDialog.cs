@@ -81,7 +81,7 @@ public partial class MainView
         {
             Name = "ThemeChoice",
             ItemsSource = new[] { "深色", "浅色" },
-            SelectedIndex = settings.Theme == "dark" ? 0 : 1,
+            SelectedIndex = settings.Theme == "light" ? 1 : 0,
             Width = controlWidth
         };
         var collapseDelay = new NumericUpDown

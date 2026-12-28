@@ -319,25 +319,6 @@
         <ScrollViewer Grid.Row="4" x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
           <StackPanel x:Name="Cards" Margin="28,0,28,24" Spacing="9"/>
         </ScrollViewer>
-
-        <!-- Floating Undo / Feedback Toast -->
-        <Border Grid.Row="4" x:Name="ToastBar" IsVisible="False"
-                HorizontalAlignment="Center" VerticalAlignment="Bottom"
-                Margin="16,0,16,18" Padding="14,10" CornerRadius="9"
-                Background="{DynamicResource BgToast}"
-                BorderBrush="{DynamicResource BorderHover}" BorderThickness="1">
-          <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
-            <lucide:LucideIcon Kind="CircleCheck" Size="16" StrokeWidth="1.85"
-                               Foreground="{DynamicResource InkToast}"/>
-            <TextBlock x:Name="ToastText" Foreground="{DynamicResource InkToast}" FontSize="13"
-                       VerticalAlignment="Center" MaxWidth="360" TextWrapping="Wrap"/>
-            <Button x:Name="Undo" IsVisible="False" Classes="ghost" Padding="4,1" MinHeight="20"
-                    Foreground="{DynamicResource InkToast}" FontWeight="SemiBold">
-              <TextBlock Text="撤销" TextDecorations="Underline" FontSize="13"
-                         Foreground="{DynamicResource InkToast}"/>
-            </Button>
-          </StackPanel>
-        </Border>
       </Grid>
     </Grid>
 
@@ -370,6 +351,25 @@
           </Border>
         </Grid>
       </Border>
+    </Border>
+
+    <!-- Floating Undo / Feedback Toast (above modal overlay so dialog validation errors stay visible) -->
+    <Border Grid.RowSpan="2" x:Name="ToastBar" IsVisible="False"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom"
+            Margin="16,0,16,18" Padding="14,10" CornerRadius="9"
+            Background="{DynamicResource BgToast}"
+            BorderBrush="{DynamicResource BorderHover}" BorderThickness="1">
+      <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+        <lucide:LucideIcon Kind="CircleCheck" Size="16" StrokeWidth="1.85"
+                           Foreground="{DynamicResource InkToast}"/>
+        <TextBlock x:Name="ToastText" Foreground="{DynamicResource InkToast}" FontSize="13"
+                   VerticalAlignment="Center" MaxWidth="360" TextWrapping="Wrap"/>
+        <Button x:Name="Undo" IsVisible="False" Classes="ghost" Padding="4,1" MinHeight="20"
+                Foreground="{DynamicResource InkToast}" FontWeight="SemiBold">
+          <TextBlock Text="撤销" TextDecorations="Underline" FontSize="13"
+                     Foreground="{DynamicResource InkToast}"/>
+        </Button>
+      </StackPanel>
     </Border>
   </Grid>
 </UserControl>

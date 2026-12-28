@@ -39,6 +39,8 @@ public sealed class DesktopSettingsStore(StorePaths paths)
                 doc.RootElement.TryGetProperty("settingsVersion", out var v) && v.TryGetInt32(out var parsed)
                 ? parsed : 0;
             var loaded = JsonSerializer.Deserialize<DesktopSettings>(json, StoreJson.Options) ?? new();
+            if (version > DesktopSettings.CurrentVersion)
+                return loaded with { SettingsVersion = version };
             if (version < DesktopSettings.CurrentVersion)
             {
                 bool legacyDefaultSize = loaded.WideWidth == 920 && loaded.WideHeight == 780 &&
@@ -63,5 +65,7 @@ public sealed class DesktopSettingsStore(StorePaths paths)
     }
 
     public Task SaveAsync(DesktopSettings settings) => AtomicFile.WriteAsync(paths.SettingsFile,
-        JsonSerializer.Serialize(settings with { SettingsVersion = DesktopSettings.CurrentVersion }, StoreJson.Options) + "\n");
+        JsonSerializer.Serialize(
+            settings with { SettingsVersion = Math.Max(settings.SettingsVersion, DesktopSettings.CurrentVersion) },
+            StoreJson.Options) + "\n");
 }

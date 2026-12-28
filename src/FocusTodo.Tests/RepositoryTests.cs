@@ -389,4 +389,32 @@ public class RepositoryTests : IDisposable
         var after = await repo.SaveAsync(before, before with { Todos = [before.Todos[0], new("early", "", 1)] });
         Assert.Equal(["TODO-9", "TODO-8"], after.Todos.Select(t => t.Ref));
     }
+
+    [Fact]
+    public async Task FutureSettingsVersionPreservesVersionUnknownFieldsModeAndThemeOnReadAndSave()
+    {
+        var store = new DesktopSettingsStore(paths);
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {
+              "settingsVersion": 3,
+              "defaultWindowMode": "floating",
+              "theme": "solarized",
+              "pinned": false,
+              "futureOption": { "enabled": true, "level": 7 }
+            }
+            """);
+        var loaded = await store.ReadAsync();
+        Assert.Equal(3, loaded.SettingsVersion);
+        Assert.Equal("floating", loaded.DefaultWindowMode);
+        Assert.Equal("solarized", loaded.Theme);
+        Assert.Equal(7, loaded.Extra!["futureOption"].GetProperty("level").GetInt32());
+
+        await store.SaveAsync(loaded with { Pinned = true });
+        using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(paths.SettingsFile));
+        Assert.Equal(3, doc.RootElement.GetProperty("settingsVersion").GetInt32());
+        Assert.Equal("floating", doc.RootElement.GetProperty("defaultWindowMode").GetString());
+        Assert.Equal("solarized", doc.RootElement.GetProperty("theme").GetString());
+        Assert.True(doc.RootElement.GetProperty("pinned").GetBoolean());
+        Assert.Equal(7, doc.RootElement.GetProperty("futureOption").GetProperty("level").GetInt32());
+    }
 }

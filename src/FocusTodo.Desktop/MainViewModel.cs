@@ -85,15 +85,24 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     public int ListOpenCount(string listId) => Store.Todos.Count(t => !t.Done && t.ArchivedAt == null &&
         (t.List ?? "default") == listId);
 
+    private int submittingQuickAdd;
+
     public async Task<bool> SubmitQuickAddAsync()
     {
-        var text = QuickAddDraft.Trim();
+        var raw = QuickAddDraft;
+        var text = raw.Trim();
         if (string.IsNullOrEmpty(text)) return false;
-        var list = Query.List;
-        await AddAsync(new Todo(NewId(), text, Now) { List = list });
-        QuickAddDraft = "";
-        if (ActiveSmartView != SmartView.All) SelectSmartView(SmartView.All);
-        return true;
+        if (Interlocked.CompareExchange(ref submittingQuickAdd, 1, 0) != 0) return false;
+        try
+        {
+            var list = Query.List;
+            await AddAsync(new Todo(NewId(), text, Now) { List = list });
+            if (string.Equals(QuickAddDraft, raw, StringComparison.Ordinal))
+                QuickAddDraft = "";
+            if (ActiveSmartView != SmartView.All) SelectSmartView(SmartView.All);
+            return true;
+        }
+        finally { Volatile.Write(ref submittingQuickAdd, 0); }
     }
 
     private void Display(FocusTodoStore store)
@@ -140,8 +149,10 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         try
         {
             var result = await repository.SaveAsync(before, after);
+            var hadUndo = undo != null;
             undo = label == null ? null : (undoBefore ?? before, after, previousSort);
             UndoLabel = label;
+            if (label != null || hadUndo) UndoRevision++;
             Display(result);
         }
         finally { writes.Release(); }
@@ -180,6 +191,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     private (FocusTodoStore Before, FocusTodoStore After, TodoSort? Sort)? undo;
     [ObservableProperty] private string? undoLabel;
+    [ObservableProperty] private long undoRevision;
 
     public async Task UndoAsync()
     {

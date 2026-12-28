@@ -76,7 +76,8 @@ public partial class MainView : UserControl
             SyncQuickAddInput();
             return;
         }
-        if (e.PropertyName == nameof(vm.UndoLabel))
+        if (e.PropertyName == nameof(vm.UndoLabel)) return;
+        if (e.PropertyName == nameof(vm.UndoRevision))
         {
             if (vm.UndoLabel is { } label) Notify(label, withUndo: true);
             else if (Undo.IsVisible)

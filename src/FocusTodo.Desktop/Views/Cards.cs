@@ -60,12 +60,78 @@ public partial class MainView
         return text;
     }
 
+    private static LinearGradientBrush FadeMask() => new()
+    {
+        StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+        EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+        GradientStops = [new(Colors.Black, 0.60), new(Colors.Transparent, 1)]
+    };
+
+    private StackPanel BuildLinesStack(Todo item, string[] lines, int startIndex, bool drawerMode,
+        out int steps, out int complete)
+    {
+        var body = new StackPanel { Spacing = 3 };
+        steps = 0;
+        complete = 0;
+        for (int lineIndex = startIndex; lineIndex < lines.Length; lineIndex++)
+        {
+            int capturedIndex = lineIndex;
+            var line = lines[lineIndex];
+            var step = MainViewModel.Step.Match(line);
+            if (!step.Success)
+            {
+                if (string.IsNullOrWhiteSpace(line) && lineIndex == lines.Length - 1) continue;
+                body.Children.Add(Markdown(line, first: false, done: item.Done, drawerMode: drawerMode));
+                continue;
+            }
+            var subDone = step.Groups[1].Value != " ";
+            steps++;
+            if (subDone) complete++;
+            var check = new CheckBox
+            {
+                Content = Markdown(step.Groups[2].Value, first: false, done: subDone, drawerMode: drawerMode),
+                IsChecked = subDone,
+                MinHeight = 22,
+                Padding = new Thickness(6, 0, 0, 0),
+                VerticalContentAlignment = VerticalAlignment.Center
+            };
+            check.Click += async (_, _) => await Run(() => vm.ToggleStepAsync(item, capturedIndex));
+            body.Children.Add(check);
+        }
+        return body;
+    }
+
+    private StackPanel BuildExpandFooter(Todo item, Button expand, bool expanded, int steps, int complete)
+    {
+        var expandContent = Row(4);
+        expandContent.Children.Add(Label(expanded ? "收起" : "展开", "AccentInk", 12));
+        expandContent.Children.Add(Icons.Create(expanded ? LucideIconKind.ChevronUp : LucideIconKind.ChevronDown,
+            13, Paint("AccentInk")));
+        expand.Content = expandContent;
+        expand.IsVisible = expanded;
+        expand.Click += (_, _) => vm.ToggleExpanded(item);
+
+        var footerRow = Row(12);
+        footerRow.Children.Add(expand);
+        if (steps > 0)
+        {
+            var subCount = Row(5);
+            subCount.Children.Add(Icons.Create(LucideIconKind.ListChecks, 13, Paint("InkMuted")));
+            subCount.Children.Add(Label($"子任务 {complete} / {steps}", "InkMuted", 12));
+            footerRow.Children.Add(subCount);
+        }
+        footerRow.IsVisible = expanded || steps > 0;
+        return footerRow;
+    }
+
     private Border Card(Todo item)
     {
         bool drawerMode = IsDrawerMode;
         var lines = item.Text.ReplaceLineEndings("\n").Split('\n');
-        var titleLine = lines.Length > 0 ? lines[0] : "";
-        var bodyLines = lines.Length > 1 ? lines[1..] : [];
+        bool firstIsStep = lines.Length > 0 && MainViewModel.Step.IsMatch(lines[0]);
+        bool hasBody = !firstIsStep && lines.Skip(1).Any(l => !string.IsNullOrWhiteSpace(l));
+        bool expanded = vm.IsExpanded(item);
+        double indent = drawerMode ? 28 : 31;
 
         // Main CheckBox (Semi CheckBox with Indigo primary check)
         var doneCheck = new CheckBox
@@ -81,17 +147,16 @@ public partial class MainView
         ToolTip.SetTip(doneCheck, item.Done ? "重开待办" : "完成待办");
         doneCheck.Click += async (_, _) => await Run(() => vm.ToggleDoneAsync(item));
 
-        // Title
-        var titleBlock = Markdown(titleLine, first: true, done: item.Done, drawerMode: drawerMode);
-        titleBlock.VerticalAlignment = VerticalAlignment.Center;
-        titleBlock.DoubleTapped += (_, _) => Edit(item);
-
         // Right icon actions: Paper Plane (Send) + Three Dots (More)
         var actions = Row(2);
         actions.VerticalAlignment = VerticalAlignment.Top;
-        var sendTip = item.BotChat != null
-            ? $"续发到『{item.BotChat.Title ?? item.BotChat.BotName}』"
-            : "发送到 Orca";
+        var canResume = item.BotChat is { } linkedChat &&
+            Orca.OrcaBridge.CanResume(item, new(linkedChat.BotName, linkedChat.BotId, linkedChat.Server));
+        var sendTip = canResume
+            ? $"续发到『{item.BotChat!.Title ?? item.BotChat.BotName}』"
+            : item.BotChat?.Server is { } remoteServer
+                ? $"发送到 Orca（远程 {remoteServer} 仅支持新建）"
+                : "发送到 Orca";
         var send = IconActionButton(LucideIconKind.Send, () => Send(item), drawerMode ? 15 : 16, tip: sendTip);
         send.Name = "Send";
         send.Width = drawerMode ? 26 : 29;
@@ -105,134 +170,151 @@ public partial class MainView
         more.Flyout = BuildMenu(CardOptions(item));
         actions.Children.Add(more);
 
-        var metaPanel = BuildMetaStrip(item);
-        bool singleCategoryMeta = drawerMode && metaPanel.Children.Count == 1 && metaPanel.Tag as string == "cat-only";
-
-        // First row layout
-        var cardStack = new StackPanel { Spacing = drawerMode ? 5 : 6 };
-        if (drawerMode)
-        {
-            var topGrid = new Grid { ColumnDefinitions = new("Auto,*,Auto,Auto") };
-            topGrid.Children.Add(doneCheck);
-            var titleWrap = new Border { Margin = new Thickness(9, 0, 6, 0), Child = titleBlock };
-            Grid.SetColumn(titleWrap, 1);
-            topGrid.Children.Add(titleWrap);
-            if (singleCategoryMeta)
-            {
-                metaPanel.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(metaPanel, 2);
-                topGrid.Children.Add(metaPanel);
-            }
-            Grid.SetColumn(actions, 3);
-            topGrid.Children.Add(actions);
-            cardStack.Children.Add(topGrid);
-
-            if (!singleCategoryMeta && metaPanel.Children.Count > 0)
-            {
-                metaPanel.Margin = new Thickness(28, 0, 0, 0);
-                cardStack.Children.Add(metaPanel);
-            }
-        }
-        else
-        {
-            var topGrid = new Grid { ColumnDefinitions = new("Auto,*,Auto,Auto") };
-            topGrid.Children.Add(doneCheck);
-            var titleWrap = new Border { Margin = new Thickness(11, 0, 12, 0), Child = titleBlock };
-            Grid.SetColumn(titleWrap, 1);
-            topGrid.Children.Add(titleWrap);
-            if (metaPanel.Children.Count > 0)
-            {
-                metaPanel.VerticalAlignment = VerticalAlignment.Center;
-                metaPanel.Margin = new Thickness(0, 0, 10, 0);
-                Grid.SetColumn(metaPanel, 2);
-                topGrid.Children.Add(metaPanel);
-            }
-            Grid.SetColumn(actions, 3);
-            topGrid.Children.Add(actions);
-            cardStack.Children.Add(topGrid);
-        }
-
-        double indent = drawerMode ? 28 : 31;
-
-        // Body & subtasks preview (indented neatly under title)
+        var metaPanel = BuildMetaStrip(item, out bool inlineFriendly);
         var expand = new Button { Name = "ExpandText", Classes = { "ghost" }, Padding = new Thickness(0), MinHeight = 20 };
-        if (bodyLines.Length > 0)
-        {
-            var body = new StackPanel { Spacing = 3 };
-            int steps = 0, complete = 0;
-            for (int i = 0; i < bodyLines.Length; i++)
-            {
-                int lineIndex = i + 1;
-                var line = bodyLines[i];
-                var step = MainViewModel.Step.Match(line);
-                if (!step.Success)
-                {
-                    if (string.IsNullOrWhiteSpace(line) && i == bodyLines.Length - 1) continue;
-                    body.Children.Add(Markdown(line, first: false, done: item.Done, drawerMode: drawerMode));
-                    continue;
-                }
-                var subDone = step.Groups[1].Value != " ";
-                steps++;
-                if (subDone) complete++;
-                var check = new CheckBox
-                {
-                    Content = Markdown(step.Groups[2].Value, first: false, done: subDone, drawerMode: drawerMode),
-                    IsChecked = subDone,
-                    MinHeight = 22,
-                    Padding = new Thickness(6, 0, 0, 0),
-                    VerticalContentAlignment = VerticalAlignment.Center
-                };
-                check.Click += async (_, _) => await Run(() => vm.ToggleStepAsync(item, lineIndex));
-                body.Children.Add(check);
-            }
 
-            bool expanded = vm.IsExpanded(item);
+        Control topContent;
+        StackPanel? extraSection = null;
+        StackPanel? standaloneFooter = null;
+
+        if (firstIsStep)
+        {
+            var body = BuildLinesStack(item, lines, 0, drawerMode, out int steps, out int complete);
             var preview = new Border
             {
                 Name = "Preview",
                 ClipToBounds = true,
-                Child = new StackPanel { Children = { body } },
-                MaxHeight = expanded ? double.PositiveInfinity : (drawerMode ? 88 : 94)
+                VerticalAlignment = VerticalAlignment.Top,
+                Child = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Children = { body } },
+                MaxHeight = expanded ? double.PositiveInfinity : (drawerMode ? 104 : 112)
             };
-
-            var expandContent = Row(4);
-            expandContent.Children.Add(Label(expanded ? "收起" : "展开", "AccentInk", 12));
-            expandContent.Children.Add(Icons.Create(expanded ? LucideIconKind.ChevronUp : LucideIconKind.ChevronDown,
-                13, Paint("AccentInk")));
-            expand.Content = expandContent;
-            expand.IsVisible = expanded;
-            expand.Click += (_, _) => vm.ToggleExpanded(item);
-
-            var footerRow = Row(12);
-            footerRow.Children.Add(expand);
-            if (steps > 0)
-            {
-                var subCount = Row(5);
-                subCount.Children.Add(Icons.Create(LucideIconKind.ListChecks, 13, Paint("InkMuted")));
-                subCount.Children.Add(Label($"子任务 {complete} / {steps}", "InkMuted", 12));
-                footerRow.Children.Add(subCount);
-            }
-
+            var footerRow = BuildExpandFooter(item, expand, expanded, steps, complete);
+            footerRow.Margin = new Thickness(indent, 0, 0, 0);
             body.SizeChanged += (_, e) =>
             {
                 if (expanded) return;
                 bool clipped = e.NewSize.Height > preview.MaxHeight + 1;
                 expand.IsVisible = clipped;
                 footerRow.IsVisible = clipped || steps > 0;
-                preview.OpacityMask = !clipped ? null : new LinearGradientBrush
-                {
-                    StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-                    EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-                    GradientStops = [new(Colors.Black, 0.60), new(Colors.Transparent, 1)]
-                };
+                preview.OpacityMask = clipped ? FadeMask() : null;
             };
-
-            footerRow.IsVisible = expanded || steps > 0;
-            var extraPanel = new StackPanel { Margin = new Thickness(indent, 0, 0, 0), Spacing = 4 };
-            extraPanel.Children.Add(preview);
-            extraPanel.Children.Add(footerRow);
-            cardStack.Children.Add(extraPanel);
+            topContent = preview;
+            standaloneFooter = footerRow;
         }
+        else if (!hasBody)
+        {
+            var titleLine = lines.Length > 0 ? lines[0] : "";
+            var titleBlock = Markdown(titleLine, first: true, done: item.Done, drawerMode: drawerMode);
+            titleBlock.VerticalAlignment = VerticalAlignment.Top;
+            titleBlock.DoubleTapped += (_, _) => Edit(item);
+            var preview = new Border
+            {
+                Name = "Preview",
+                ClipToBounds = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Children = { titleBlock } },
+                MaxHeight = expanded ? double.PositiveInfinity : (drawerMode ? 96 : 106)
+            };
+            var footerRow = BuildExpandFooter(item, expand, expanded, 0, 0);
+            footerRow.Margin = new Thickness(indent, 0, 0, 0);
+            titleBlock.SizeChanged += (_, e) =>
+            {
+                if (expanded) return;
+                bool clipped = e.NewSize.Height > preview.MaxHeight + 1;
+                expand.IsVisible = clipped;
+                footerRow.IsVisible = clipped;
+                preview.OpacityMask = clipped ? FadeMask() : null;
+            };
+            topContent = preview;
+            standaloneFooter = footerRow;
+        }
+        else
+        {
+            var titleBlock = Markdown(lines[0], first: true, done: item.Done, drawerMode: drawerMode);
+            titleBlock.VerticalAlignment = VerticalAlignment.Top;
+            titleBlock.DoubleTapped += (_, _) => Edit(item);
+            var titleClip = new Border
+            {
+                ClipToBounds = true,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Children = { titleBlock } },
+                MaxHeight = expanded ? double.PositiveInfinity : (drawerMode ? 44 : 48)
+            };
+            topContent = titleClip;
+
+            var body = BuildLinesStack(item, lines, 1, drawerMode, out int steps, out int complete);
+            var preview = new Border
+            {
+                Name = "Preview",
+                ClipToBounds = true,
+                Child = new StackPanel { VerticalAlignment = VerticalAlignment.Top, Children = { body } },
+                MaxHeight = expanded ? double.PositiveInfinity : (drawerMode ? 88 : 94)
+            };
+            var footerRow = BuildExpandFooter(item, expand, expanded, steps, complete);
+            double titleHeight = 0, bodyHeight = 0;
+            void UpdateClip()
+            {
+                if (expanded) return;
+                bool titleClipped = titleHeight > titleClip.MaxHeight + 1;
+                bool bodyClipped = bodyHeight > preview.MaxHeight + 1;
+                bool anyClipped = titleClipped || bodyClipped;
+                expand.IsVisible = anyClipped;
+                footerRow.IsVisible = anyClipped || steps > 0;
+                titleClip.OpacityMask = titleClipped ? FadeMask() : null;
+                preview.OpacityMask = bodyClipped ? FadeMask() : null;
+            }
+            titleBlock.SizeChanged += (_, e) => { titleHeight = e.NewSize.Height; UpdateClip(); };
+            body.SizeChanged += (_, e) => { bodyHeight = e.NewSize.Height; UpdateClip(); };
+
+            extraSection = new StackPanel { Margin = new Thickness(indent, 0, 0, 0), Spacing = 4 };
+            extraSection.Children.Add(preview);
+            extraSection.Children.Add(footerRow);
+        }
+
+        bool inlineMeta = !firstIsStep && inlineFriendly && metaPanel.Children.Count > 0;
+
+        // First row layout: protected [CheckBox] | [Title (*, MinWidth)] | [Optional compact meta] | [Send + More]
+        var cardStack = new StackPanel { Spacing = drawerMode ? 5 : 6 };
+        var topGrid = new Grid();
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition(1, GridUnitType.Star) { MinWidth = drawerMode ? 110 : 160 });
+        if (inlineMeta) topGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        topGrid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+
+        topGrid.Children.Add(doneCheck);
+        var titleWrap = new Border
+        {
+            Margin = new Thickness(drawerMode ? 9 : 11, 0, inlineMeta ? (drawerMode ? 6 : 12) : 8, 0),
+            Child = topContent
+        };
+        Grid.SetColumn(titleWrap, 1);
+        topGrid.Children.Add(titleWrap);
+
+        if (inlineMeta)
+        {
+            metaPanel.VerticalAlignment = VerticalAlignment.Top;
+            metaPanel.MaxWidth = drawerMode ? 104 : 240;
+            metaPanel.Margin = new Thickness(0, drawerMode ? 4 : 5, drawerMode ? 4 : 10, 0);
+            Grid.SetColumn(metaPanel, 2);
+            topGrid.Children.Add(metaPanel);
+            Grid.SetColumn(actions, 3);
+        }
+        else
+        {
+            Grid.SetColumn(actions, 2);
+        }
+        topGrid.Children.Add(actions);
+        cardStack.Children.Add(topGrid);
+
+        if (firstIsStep && standaloneFooter != null) cardStack.Children.Add(standaloneFooter);
+        if (!inlineMeta && metaPanel.Children.Count > 0)
+        {
+            metaPanel.Margin = new Thickness(indent, 0, 0, 0);
+            cardStack.Children.Add(metaPanel);
+        }
+        if (!firstIsStep && standaloneFooter != null) cardStack.Children.Add(standaloneFooter);
+
+        if (extraSection != null) cardStack.Children.Add(extraSection);
 
         // Orca Bot Item Status Strip OR Bound Chat Link (item covers chat when same ChatId)
         if (item.BotItem is { } link)
@@ -249,7 +331,8 @@ public partial class MainView
         }
         else if (item.Bot is { } bot)
         {
-            var botBtn = BuildChatLink(item, bot.Name, "在 Orca 中打开 Bot", true);
+            var tip = bot.Server != null ? $"位于服务器 {bot.Server}" : "在 Orca 中打开 Bot";
+            var botBtn = BuildChatLink(item, bot.Name, tip, true);
             botBtn.Margin = new Thickness(indent, 1, 0, 0);
             cardStack.Children.Add(botBtn);
         }
@@ -291,16 +374,27 @@ public partial class MainView
         return card;
     }
 
-    private WrapPanel BuildMetaStrip(Todo item)
+    private WrapPanel BuildMetaStrip(Todo item, out bool inlineFriendly)
     {
+        bool drawerMode = IsDrawerMode;
         var meta = new WrapPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var today = DateOnly.FromDateTime(DateTime.Now);
+        bool hasPriority = item.Priority is "urgent" or "high";
+        bool hasDue = item.Due != null;
+        bool hasTags = item.Tags is { Length: > 0 };
+        var listId = item.List ?? "default";
+        var list = vm.Query.List != listId ? vm.Store.Lists.FirstOrDefault(l => l.Id == listId) : null;
+
+        inlineFriendly = drawerMode
+            ? !hasPriority && !hasDue && !hasTags && list != null && list.Title.Length <= 8
+            : !hasTags && (list == null || list.Title.Length <= 10);
+        double rowGap = inlineFriendly ? 0 : 4;
 
         // Priority (red flag for urgent / high; muted for medium / low when explicitly set)
-        if (item.Priority is "urgent" or "high")
+        if (hasPriority)
         {
             var p = Row(4);
-            p.Margin = new Thickness(0, 0, 12, 0);
+            p.Margin = new Thickness(0, 0, 12, rowGap);
             p.Children.Add(Icons.Create(LucideIconKind.Flag, 13, Paint("RedInk")));
             p.Children.Add(Label(item.Priority == "urgent" ? "紧急" : "高优先级", "RedInk", 12));
             meta.Children.Add(p);
@@ -319,7 +413,7 @@ public partial class MainView
             }
             var colorKey = urgentDue ? "AmberInk" : "InkMuted";
             var d = Row(4);
-            d.Margin = new Thickness(0, 0, 12, 0);
+            d.Margin = new Thickness(0, 0, 12, rowGap);
             d.Children.Add(Icons.Create(LucideIconKind.CalendarDays, 13, Paint(colorKey)));
             d.Children.Add(Label(formatted, colorKey, 12));
             meta.Children.Add(d);
@@ -327,39 +421,43 @@ public partial class MainView
 
         // Category dot + name (only when viewing smart views / all, never duplicate when inside that category)
         bool hasNonCategory = meta.Children.Count > 0;
-        var listId = item.List ?? "default";
-        if (vm.Query.List != listId)
+        if (list != null)
         {
-            var list = vm.Store.Lists.FirstOrDefault(l => l.Id == listId);
-            if (list != null)
+            var cat = Row(5);
+            cat.Margin = new Thickness(0, 0, hasNonCategory ? 10 : 6, rowGap);
+            cat.Children.Add(new Ellipse
             {
-                var cat = Row(5);
-                cat.Margin = new Thickness(0, 0, hasNonCategory ? 10 : 6, 0);
-                cat.Children.Add(new Ellipse
-                {
-                    Width = 7, Height = 7, Fill = Paint(CategoryColorKey(list.Id)),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                cat.Children.Add(Label(list.Title, "InkMuted", 12));
-                meta.Children.Add(cat);
-                if (!hasNonCategory && (IsDrawerMode || item.Tags is not { Length: > 0 }))
-                    meta.Tag = "cat-only";
-            }
+                Width = 7, Height = 7, Fill = Paint(CategoryColorKey(list.Id)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var catLabel = Label(list.Title, "InkMuted", 12);
+            catLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+            catLabel.MaxLines = 1;
+            catLabel.MaxWidth = inlineFriendly ? (drawerMode ? 88 : 120) : (drawerMode ? 240 : 320);
+            cat.Children.Add(catLabel);
+            ToolTip.SetTip(cat, list.Title);
+            meta.Children.Add(cat);
         }
 
-        // Tags (subtle compact chips if user added tags)
-        if (!IsDrawerMode && item.Tags is { Length: > 0 } tags)
+        // Tags (compact capped chips with ellipsis and tooltip)
+        if (item.Tags is { Length: > 0 } tags)
         {
             foreach (var tag in tags.Take(3))
             {
-                meta.Children.Add(new Border
+                var tagLabel = Label("#" + tag, "InkMuted", 11.5);
+                tagLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+                tagLabel.MaxLines = 1;
+                tagLabel.MaxWidth = drawerMode ? 120 : 160;
+                var chip = new Border
                 {
                     Background = Paint("BgControl"),
                     CornerRadius = new CornerRadius(5),
                     Padding = new Thickness(6, 1),
-                    Margin = new Thickness(0, 0, 6, 0),
-                    Child = Label("#" + tag, "InkMuted", 11.5)
-                });
+                    Margin = new Thickness(0, 0, 6, rowGap),
+                    Child = tagLabel
+                };
+                ToolTip.SetTip(chip, "#" + tag);
+                meta.Children.Add(chip);
             }
         }
 
@@ -388,22 +486,24 @@ public partial class MainView
         return btn;
     }
 
+    private static string ItemStatusLabel(string? status, string? fallback = null) => status switch
+    {
+        "needs_you" => "Needs you",
+        "in_progress" => "进行中",
+        "waiting" => "等待中",
+        "planned" => "计划中",
+        "done" => "已完成",
+        "canceled" => "已取消",
+        _ => fallback ?? "事项"
+    };
+
     private Button BuildItemStatus(Todo item, BotItemLink link)
     {
         bool needs = link.Status == "needs_you";
         bool inProgress = link.Status == "in_progress";
         var toneInk = needs ? "AmberInk" : inProgress ? "BlueInk" : "InkMuted";
         var toneBg = needs ? "AmberBg" : inProgress ? "BlueBg" : "BgControl";
-        var statusText = link.Status switch
-        {
-            "needs_you" => "Needs you",
-            "in_progress" => "进行中",
-            "waiting" => "等待中",
-            "planned" => "计划中",
-            "done" => "已完成",
-            "canceled" => "已取消",
-            _ => "事项"
-        };
+        var statusText = ItemStatusLabel(link.Status);
 
         var pillContent = Row(4);
         pillContent.Children.Add(Icons.Create(
