@@ -15,7 +15,11 @@ public sealed record CaptureReport(
     IReadOnlyList<string> Files,
     int CardMenuItemCount,
     string NeedsTooltipText,
-    bool UsedMemoryPreview);
+    bool UsedMemoryPreview,
+    string? ExpandedTodoId = null,
+    int ExpandedSubtaskCount = 0,
+    int VisibleCompletedCount = 0,
+    bool CompletedTimePillsVisible = false);
 
 public static class Capture
 {
@@ -42,8 +46,35 @@ public static class Capture
         "10-needs-tooltip-dark.png"
     ];
 
-    private static Todo CreatePreviewNeedsTodo() => new("capture-preview-needs",
-        "拍板 Focus Todo 桌面版 UI 细节精修方向\n对比三套结构原型，确认主窗口排版、无框细线层次与抽屉切换手感。")
+    private static long PreviewTimestamp(DateOnly today)
+    {
+        var noon = today.ToDateTime(new TimeOnly(12, 0));
+        return new DateTimeOffset(noon, TimeZoneInfo.Local.GetUtcOffset(noon)).ToUnixTimeMilliseconds();
+    }
+
+    private static bool IsExpandableTodo(Todo todo)
+    {
+        var lines = todo.Text.ReplaceLineEndings("\n").Split('\n');
+        if (lines.Length == 0) return false;
+        bool firstIsStep = MainViewModel.Step.IsMatch(lines[0]);
+        int start = firstIsStep ? 0 : 1;
+        int subtasks = 0;
+        int prose = 0;
+        for (int i = start; i < lines.Length; i++)
+        {
+            if (string.IsNullOrWhiteSpace(lines[i])) continue;
+            if (MainViewModel.Step.IsMatch(lines[i])) subtasks++;
+            else prose++;
+        }
+        return subtasks > 2 || prose > (subtasks > 0 ? 2 : 3);
+    }
+
+    private static int SubtaskCount(Todo todo) =>
+        todo.Text.ReplaceLineEndings("\n").Split('\n').Count(l => MainViewModel.Step.IsMatch(l));
+
+    private static Todo CreatePreviewNeedsTodo(long now) => new("capture-preview-needs",
+        "拍板 Focus Todo 桌面版 UI 细节精修方向\n对比三套结构原型，确认主窗口排版、无框细线层次与抽屉切换手感。",
+        now - 540_000)
     {
         Priority = "high",
         Bot = new("Shirley"),
@@ -55,6 +86,23 @@ public static class Capture
             Summary = "三套 UI 原型你更倾向哪一套作为最终骨架？",
             Detail = "三套 UI 原型你更倾向哪一套作为最终骨架？\n\nA 采用方案 A（静墨清单 · 无框细线阅读流）（推荐）\nB 采用方案 B（双栏工作台 · 极窄图标栏 + 右侧直编）\nC 采用方案 C（态势分流 · 去侧边栏 + 需决策置顶）"
         }
+    };
+
+    private static Todo CreatePreviewExpandableTodo(long now) => new("capture-preview-checklist",
+        "激光标定界面与整体风格对齐模板管理页\n把视觉密度和交互手势统一收口，减少现场调机误操作：\n- [x] 标题字号与卡片外间距对齐模板管理页\n- [x] 允许用户戳点直接落在 Z=0 位置\n- [ ] 按住 Alt 时的十字光标改为高对比不透明色\n- [ ] 移除图片编辑区多余的「草稿/已应用」角标",
+        now - 3_600_000)
+    {
+        Priority = "medium",
+        Bot = new("小星")
+    };
+
+    private static Todo CreatePreviewCompletedTodo(long now) => new("capture-preview-done",
+        "修复打开对话触发 Orca 新窗口的问题（统一同窗切页）",
+        now - 200_000)
+    {
+        Done = true,
+        DoneAt = now - 120_000,
+        Bot = new("Shirley")
     };
 
     public static RenderTargetBitmap Snapshot(MainView view)
@@ -91,11 +139,39 @@ public static class Capture
         Directory.CreateDirectory(directory);
         using var drawer = new DrawerStateMachine(TimeProvider.System);
         drawer.ShowDesktop();
-        vm.Settings = vm.Settings with { Theme = "dark", SidebarCollapsed = false };
         var originalStore = vm.Store;
+        var originalSettings = vm.Settings;
+        var originalCompletedScope = vm.CompletedScope;
+        var originalShowCompleted = vm.ShowCompleted;
+        var previewNow = PreviewTimestamp(vm.TodayDate);
         bool previewInjected = false;
         int cardMenuItemCount = 0;
         string needsTooltipText = "";
+        string? expandedTodoId = null;
+        int expandedSubtaskCount = 0;
+        int visibleCompletedCount = 0;
+        bool completedTimePillsVisible = false;
+        Todo? expandTarget = null;
+
+        // Ensure all 3 core capture scenarios exist in memory before rendering; never mutate disk.
+        var activeTodos = originalStore.Todos.Where(t => t.ArchivedAt == null).ToList();
+        var additions = new List<Todo>();
+        if (!activeTodos.Any(t => !t.Done && t.BotItem?.Status == "needs_you"))
+            additions.Add(CreatePreviewNeedsTodo(previewNow));
+        if (!activeTodos.Any(t => !t.Done && IsExpandableTodo(t)))
+            additions.Add(CreatePreviewExpandableTodo(previewNow));
+        if (!activeTodos.Any(t => t.Done && TodoQuery.MatchesCompletedRange(t, DoneRange.LastSevenDays, vm.TodayDate)))
+            additions.Add(CreatePreviewCompletedTodo(previewNow));
+        if (additions.Count > 0)
+        {
+            vm.SwapMemoryStoreForPreview(originalStore with
+            {
+                Todos = [.. additions, .. originalStore.Todos]
+            });
+            previewInjected = true;
+        }
+
+        vm.Settings = vm.Settings with { Theme = "dark", SidebarCollapsed = false };
 
         var view = new MainView(vm, drawer);
         var window = new Window
@@ -135,17 +211,6 @@ public static class Capture
             return bytes;
         }
 
-        void EnsureMemoryPreview(Todo previewTodo)
-        {
-            if (previewInjected) return;
-            vm.SwapMemoryStoreForPreview(originalStore with
-            {
-                Todos = [previewTodo, .. originalStore.Todos]
-            });
-            previewInjected = true;
-            Pump();
-        }
-
         try
         {
             // 1. Standard desktop window (Dark)
@@ -171,12 +236,49 @@ public static class Capture
             drawer.ShowDesktop();
             window.Width = 1140;
             window.Height = 900;
-            var longest = vm.Open.MaxBy(t => t.Text.Length);
-            if (longest != null && !vm.IsExpanded(longest)) vm.ToggleExpanded(longest);
             vm.CompletedScope = CompletedTimeScope.LastSevenDays;
             vm.ShowCompleted = true;
-            Dispatcher.UIThread.RunJobs();
-            window.UpdateLayout();
+            Pump();
+
+            var cardsPanel = view.FindControl<StackPanel>("Cards")!;
+            expandTarget = cardsPanel.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Tag is Todo t && !t.Done &&
+                            b.GetVisualDescendants().OfType<Button>().Any(btn => btn.Name == "ExpandText" && btn.IsVisible))
+                .Select(b => (Todo)b.Tag!)
+                .OrderByDescending(SubtaskCount)
+                .ThenByDescending(t => t.Text.Length)
+                .FirstOrDefault();
+            if (expandTarget == null)
+                throw new InvalidOperationException("Offscreen capture failed: no expandable open card available for 05-expanded-and-completed.png.");
+
+            if (!vm.IsExpanded(expandTarget)) vm.ToggleExpanded(expandTarget);
+            Pump();
+
+            var expandedCard = cardsPanel.GetVisualDescendants().OfType<Border>()
+                .FirstOrDefault(b => b.Tag is Todo t && t.Id == expandTarget.Id);
+            var collapseBtn = expandedCard?.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(btn => btn.Name == "ExpandText" && btn.IsVisible);
+            bool showsCollapseLabel = collapseBtn?.GetVisualDescendants().OfType<TextBlock>()
+                .Any(tb => tb.Text == "收起") == true;
+            if (expandedCard == null || !vm.IsExpanded(expandTarget) || !showsCollapseLabel)
+                throw new InvalidOperationException("Offscreen capture failed: target card did not render in expanded state for 05-expanded-and-completed.png.");
+
+            var completedHeader = cardsPanel.GetVisualDescendants().OfType<Button>()
+                .FirstOrDefault(b => b.Name == "CompletedHeader" && b.IsVisible);
+            string[] pillNames = ["DoneScopeToday", "DoneScopeWeek", "DoneScopeAll"];
+            bool allPillsVisible = pillNames.All(name =>
+                cardsPanel.GetVisualDescendants().OfType<Button>().Any(b => b.Name == name && b.IsVisible));
+            int renderedCompletedCount = cardsPanel.GetVisualDescendants().OfType<Border>()
+                .Count(b => b.Tag is Todo t && t.Done && b.IsVisible);
+            if (completedHeader == null || !vm.CompletedVisible || !allPillsVisible || renderedCompletedCount == 0)
+                throw new InvalidOperationException("Offscreen capture failed: completed section or time range pills missing in 05-expanded-and-completed.png.");
+
+            expandedTodoId = expandTarget.Id;
+            expandedSubtaskCount = expandedCard.GetVisualDescendants().OfType<CheckBox>()
+                .Count(c => c.Name != "Complete" && c.IsVisible);
+            visibleCompletedCount = renderedCompletedCount;
+            completedTimePillsVisible = allPillsVisible;
+
             var scroller = view.FindControl<ScrollViewer>("Scroller");
             if (scroller != null && scroller.ScrollBarMaximum.Y > 0)
                 scroller.Offset = new Vector(0, Math.Min(200, scroller.ScrollBarMaximum.Y));
@@ -185,18 +287,18 @@ public static class Capture
 
             if (dialogs)
             {
-                if (longest != null && vm.IsExpanded(longest)) vm.ToggleExpanded(longest);
+                if (vm.IsExpanded(expandTarget)) vm.ToggleExpanded(expandTarget);
                 vm.CompletedScope = CompletedTimeScope.All;
                 vm.ShowCompleted = false;
                 window.Width = 1140;
                 window.Height = 740;
-
-                var previewTodo = CreatePreviewNeedsTodo();
+                Pump();
 
                 // 6. Send to Orca dialog (Dark)
                 var todo = vm.Open.FirstOrDefault(t => t.BotChat != null && t.BotItem?.Status == "needs_you")
                     ?? vm.Open.FirstOrDefault(t => t.BotChat != null)
-                    ?? previewTodo;
+                    ?? vm.Open.FirstOrDefault()
+                    ?? CreatePreviewNeedsTodo(previewNow);
                 view.Send(todo);
                 Save("06-send-dialog-dark.png");
 
@@ -221,16 +323,8 @@ public static class Capture
                 view.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
                 Pump();
 
-                // 9. Open card "..." MenuFlyout (Dark) — inject in-memory preview if store has no visible card
-                Button? FindMoreButton() => view.FindControl<StackPanel>("Cards")!
-                    .GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Name == "More");
-
-                var more = FindMoreButton();
-                if (more == null)
-                {
-                    EnsureMemoryPreview(previewTodo);
-                    more = FindMoreButton();
-                }
+                // 9. Open card "..." MenuFlyout (Dark)
+                var more = cardsPanel.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Name == "More");
                 if (more?.Flyout is not MenuFlyout flyout)
                     throw new InvalidOperationException("Offscreen capture failed: no card '...' MenuFlyout available for 09-card-menu-dark.png.");
 
@@ -254,16 +348,8 @@ public static class Capture
                 }
 
                 // 10. Open Needs you hover Tooltip card (Dark) — match ONLY true needs-you-strip controls
-                Button? FindNeedsYouButton() => view.FindControl<StackPanel>("Cards")!
-                    .GetVisualDescendants().OfType<Button>()
+                var needsBtn = cardsPanel.GetVisualDescendants().OfType<Button>()
                     .FirstOrDefault(b => b.Classes.Contains("needs-you-strip"));
-
-                var needsBtn = FindNeedsYouButton();
-                if (needsBtn == null)
-                {
-                    EnsureMemoryPreview(previewTodo);
-                    needsBtn = FindNeedsYouButton();
-                }
                 if (needsBtn == null)
                     throw new InvalidOperationException("Offscreen capture failed: no Needs you trigger available for 10-needs-tooltip-dark.png.");
 
@@ -296,6 +382,10 @@ public static class Capture
         }
         finally
         {
+            if (expandTarget != null && vm.IsExpanded(expandTarget)) vm.ToggleExpanded(expandTarget);
+            vm.CompletedScope = originalCompletedScope;
+            vm.ShowCompleted = originalShowCompleted;
+            vm.Settings = originalSettings;
             window.Close();
             if (previewInjected) vm.SwapMemoryStoreForPreview(originalStore);
         }
@@ -306,6 +396,10 @@ public static class Capture
             expected.Select(name => Path.Combine(directory, name)).ToArray(),
             cardMenuItemCount,
             needsTooltipText,
-            previewInjected);
+            previewInjected,
+            expandedTodoId,
+            expandedSubtaskCount,
+            visibleCompletedCount,
+            completedTimePillsVisible);
     }
 }

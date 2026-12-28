@@ -685,6 +685,10 @@ public class ViewTests : IDisposable
         var report = Capture.RenderWithReport(vm, output, dialogs: true);
 
         Assert.True(report.UsedMemoryPreview);
+        Assert.False(string.IsNullOrWhiteSpace(report.ExpandedTodoId));
+        Assert.True(report.ExpandedSubtaskCount >= 4, $"Expected >= 4 expanded subtasks in 05, got {report.ExpandedSubtaskCount}");
+        Assert.True(report.VisibleCompletedCount >= 1, $"Expected >= 1 visible completed item in 05, got {report.VisibleCompletedCount}");
+        Assert.True(report.CompletedTimePillsVisible, "Expected completed time range pills visible in 05");
         Assert.True(report.CardMenuItemCount >= 5);
         Assert.Contains("Needs you", report.NeedsTooltipText);
         Assert.Equal(Capture.ContractFiles.Count, report.Files.Count);
@@ -717,6 +721,10 @@ public class ViewTests : IDisposable
         var report = Capture.RenderWithReport(vm, output, dialogs: true);
 
         Assert.True(report.UsedMemoryPreview);
+        Assert.False(string.IsNullOrWhiteSpace(report.ExpandedTodoId));
+        Assert.True(report.ExpandedSubtaskCount >= 4, $"Expected >= 4 expanded subtasks in 05, got {report.ExpandedSubtaskCount}");
+        Assert.True(report.VisibleCompletedCount >= 1, $"Expected >= 1 visible completed item in 05, got {report.VisibleCompletedCount}");
+        Assert.True(report.CompletedTimePillsVisible, "Expected completed time range pills visible in 05");
         Assert.True(report.CardMenuItemCount >= 5);
         Assert.Contains("Needs you", report.NeedsTooltipText);
         Assert.Contains("需你决策", report.NeedsTooltipText);
@@ -1540,27 +1548,39 @@ public class ViewTests : IDisposable
                     $"Double-clicking {controlName} falsely opened the Edit dialog");
             }
 
+            async Task SettleAsync()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                await vm.RefreshAsync();
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
             // 1. Subtask CheckBox
             var subCheck = Card().GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name != "Complete");
             DoubleClick(window, subCheck);
+            await SettleAsync();
             AssertEditDialogDidNotOpen("subtask CheckBox");
 
             // 2. Expand/Collapse button
             var expand = Card().GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText");
             Assert.True(expand.IsVisible);
             DoubleClick(window, expand);
+            await SettleAsync();
             AssertEditDialogDidNotOpen("ExpandText Button");
 
             // 3. Needs you / Item jump button
             var itemBtn = Card().GetVisualDescendants().OfType<TextBlock>()
                 .Single(t => t.Text == "等待决策").FindAncestorOfType<Button>()!;
             DoubleClick(window, itemBtn);
+            await SettleAsync();
             AssertEditDialogDidNotOpen("Item status Button");
 
             // 4. Bound Chat link button
             var chatBtn = Card().GetVisualDescendants().OfType<TextBlock>()
                 .Single(t => t.Text == "另一会话").FindAncestorOfType<Button>()!;
             DoubleClick(window, chatBtn);
+            await SettleAsync();
             AssertEditDialogDidNotOpen("Chat link Button");
 
             // 5. Paper-plane Send button (opens Send dialog, never Edit dialog)
@@ -1570,19 +1590,20 @@ public class ViewTests : IDisposable
             if (view.FindControl<Border>("Overlay")!.IsVisible)
             {
                 window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             }
+            await SettleAsync();
 
             // 6. More ("...") menu button
             var moreBtn = Card().GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
             DoubleClick(window, moreBtn);
             AssertEditDialogDidNotOpen("More Button");
             moreBtn.Flyout?.Hide();
-            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            await SettleAsync();
 
             // 7. Main CheckBox (Complete)
             var mainCheck = Card().GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
             DoubleClick(window, mainCheck);
+            await SettleAsync();
             AssertEditDialogDidNotOpen("Complete CheckBox");
         }
         finally { window.Close(); }
@@ -2099,6 +2120,127 @@ public class ViewTests : IDisposable
                 .ToList();
             Assert.Contains(optionEBorders, b =>
                 b.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == "推荐"));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task NeedsYouTooltipWithSixLongOptionsInCompactDrawerScrollsWithoutClippingViewport()
+    {
+        var body = "先保留当前系统，同时把测试迁移到独立环境。通过全量回归后，逐步将新流程开放给首批使用者，收集反馈后继续推广。如遇状态同步异常，保留旧流程并按记录回滚，每个阶段均需复核交互与历史数据。";
+        var detail = string.Join("\n",
+            "请选择交付方式：",
+            "",
+            $"A 备选方案 1。{body}",
+            $"B 备选方案 2。{body}",
+            $"C 备选方案 3。{body}",
+            $"D 备选方案 4。{body}",
+            $"E 备选方案 5。{body}",
+            $"F 备选方案 6。{body}（推荐）");
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("six-long", "确认交付方式", 1)
+        {
+            BotItem = new("Sam", 42)
+            {
+                Status = "needs_you",
+                Summary = "请选择交付方式",
+                Detail = detail
+            }
+        });
+        await vm.AddAsync(new Todo("three-short", "确认配色", 2)
+        {
+            BotItem = new("Sam", 43)
+            {
+                Status = "needs_you",
+                Summary = "请选择主题色",
+                Detail = "请选择主题色：\n\nA 深钴蓝（推荐）\nB 静墨灰\nC 暖琥珀"
+            }
+        });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDrawer();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 380, Height = 580 };
+        window.Show();
+        try
+        {
+            void Pump()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(30);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            Pump();
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Button FindNeedsButton(string todoId) => cards.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is Todo t && t.Id == todoId)
+                .GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Classes.Contains("needs-you-strip"));
+
+            // 1. Six ~100-char options in 380x580 drawer: scrollable, unclipped, all 6 + recommendation present
+            var longBtn = FindNeedsButton("six-long");
+            var longTip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(longBtn));
+            ToolTip.SetIsOpen(longBtn, true);
+            try
+            {
+                Pump();
+                Assert.True(ToolTip.GetIsOpen(longBtn));
+
+                var scroller = Assert.Single(longTip.GetVisualDescendants().OfType<ScrollViewer>());
+                Assert.Equal(ScrollBarVisibility.Auto, scroller.VerticalScrollBarVisibility);
+                Assert.InRange(scroller.Bounds.Height, 120, 240.5);
+                Assert.True(scroller.Extent.Height > scroller.Viewport.Height + 100,
+                    $"Expected long options to overflow viewport for scrolling: extent={scroller.Extent.Height}, viewport={scroller.Viewport.Height}");
+                Assert.True(scroller.ScrollBarMaximum.Y > 0);
+
+                var tooltipHost = Assert.IsType<ToolTip>(longTip.FindAncestorOfType<ToolTip>());
+                Assert.True(tooltipHost.Bounds.Height < window.Height - 40,
+                    $"Tooltip height ({tooltipHost.Bounds.Height}) too tall for 580px drawer viewport");
+                var bottomInWindow = tooltipHost.TranslatePoint(new Point(0, tooltipHost.Bounds.Height), window);
+                Assert.NotNull(bottomInWindow);
+                Assert.True(bottomInWindow.Value.Y <= window.Height + 0.5,
+                    $"Tooltip bottom ({bottomInWindow.Value.Y}) clipped past drawer viewport height ({window.Height})");
+
+                // Scroll to the bottom to verify option F is reachable inside the ScrollViewer
+                scroller.Offset = new Vector(0, scroller.ScrollBarMaximum.Y);
+                Pump();
+                Assert.True(scroller.Offset.Y > 0);
+
+                var renderedTexts = longTip.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text ?? "").ToList();
+                foreach (var prefix in new[] { "A 备选方案 1", "B 备选方案 2", "C 备选方案 3", "D 备选方案 4", "E 备选方案 5", "F 备选方案 6" })
+                    Assert.Contains(renderedTexts, text => text.Contains(prefix, StringComparison.Ordinal));
+
+                var optionFBorders = longTip.GetVisualDescendants().OfType<Border>()
+                    .Where(b => b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text?.Contains("F 备选方案 6") == true))
+                    .ToList();
+                Assert.Contains(optionFBorders, b =>
+                    b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "推荐"));
+            }
+            finally
+            {
+                ToolTip.SetIsOpen(longBtn, false);
+                Pump();
+            }
+
+            // 2. Short options still render at natural compact height with no redundant scrollbar
+            var shortBtn = FindNeedsButton("three-short");
+            var shortTip = Assert.IsAssignableFrom<Control>(ToolTip.GetTip(shortBtn));
+            ToolTip.SetIsOpen(shortBtn, true);
+            try
+            {
+                Pump();
+                var shortScroller = Assert.Single(shortTip.GetVisualDescendants().OfType<ScrollViewer>());
+                Assert.Equal(0, shortScroller.ScrollBarMaximum.Y);
+                Assert.True(shortScroller.Bounds.Height < 180,
+                    $"Expected short options to size to content, got height={shortScroller.Bounds.Height}");
+            }
+            finally
+            {
+                ToolTip.SetIsOpen(shortBtn, false);
+                Pump();
+            }
         }
         finally { window.Close(); }
     }

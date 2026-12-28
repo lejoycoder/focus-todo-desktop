@@ -762,16 +762,13 @@ public partial class MainView
                     Child = rowChild
                 });
             }
-            Control optionsHost = options.Count > 6
-                ? new ScrollViewer
-                {
-                    MaxHeight = 340,
-                    HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
-                    VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-                    Content = optsStack
-                }
-                : optsStack;
-            panel.Children.Add(optionsHost);
+            panel.Children.Add(new ScrollViewer
+            {
+                MaxHeight = 220,
+                HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+                VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+                Content = optsStack
+            });
         }
 
         panel.Children.Add(new Border
