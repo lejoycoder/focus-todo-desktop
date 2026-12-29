@@ -12,12 +12,13 @@ public record LaunchOptions(
     bool DisableOrca = false,
     bool CaptureShowcase = false,
     bool CaptureSliceKeyframes = false,
-    bool CaptureDrawerKeyframes = false)
+    bool CaptureDrawerKeyframes = false,
+    bool CaptureEnterKeyframes = false)
 {
     public static LaunchOptions Parse(string[] args)
     {
         string? directory = null, theme = null, capture = null, mode = null;
-        bool tray = true, hotkey = true, offline = false, showcase = false, sliceKeyframes = false, drawerKeyframes = false;
+        bool tray = true, hotkey = true, offline = false, showcase = false, sliceKeyframes = false, drawerKeyframes = false, enterKeyframes = false;
         for (int i = 0; i < args.Length; i++)
         {
             string Value() => ++i < args.Length && !args[i].StartsWith("--") && !string.IsNullOrWhiteSpace(args[i])
@@ -33,14 +34,15 @@ public record LaunchOptions(
                 case "--capture-showcase": showcase = true; break;
                 case "--capture-slice-keyframes": sliceKeyframes = true; break;
                 case "--capture-drawer-keyframes": drawerKeyframes = true; break;
+                case "--capture-enter-keyframes": enterKeyframes = true; break;
                 case "--window-mode": mode = Value(); break;
                 default: throw new ArgumentException($"未知参数 {args[i]}");
             }
         }
         if (theme is not (null or "dark" or "light") || mode is not (null or "desktop" or "wide" or "drawer" or "expanded"))
             throw new ArgumentException("无效的主题或窗口模式");
-        if ((showcase || sliceKeyframes || drawerKeyframes) && capture == null)
-            throw new ArgumentException("--capture-showcase / --capture-slice-keyframes / --capture-drawer-keyframes 需要配合 --capture-dir 使用");
+        if ((showcase || sliceKeyframes || drawerKeyframes || enterKeyframes) && capture == null)
+            throw new ArgumentException("--capture-showcase / --capture-slice-keyframes / --capture-drawer-keyframes / --capture-enter-keyframes 需要配合 --capture-dir 使用");
         if (capture != null)
         {
             var home = StorePaths.Resolve(environment: "").Directory;
@@ -49,6 +51,6 @@ public record LaunchOptions(
             tray = hotkey = false;
         }
         return new(StorePaths.Resolve(directory), mode, theme, tray, hotkey, capture, offline || capture != null,
-            showcase, sliceKeyframes, drawerKeyframes);
+            showcase, sliceKeyframes, drawerKeyframes, enterKeyframes);
     }
 }

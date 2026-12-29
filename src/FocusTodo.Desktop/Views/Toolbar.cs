@@ -255,6 +255,7 @@ public partial class MainView
     private void OnDrawerStateChanged()
     {
         CancelAllSliceEffects();
+        CancelAllEnterEffects();
         Render();
     }
 

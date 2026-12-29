@@ -2,11 +2,14 @@
     [string]$CaptureDir = '',
     [switch]$Showcase,
     [switch]$SliceKeyframes,
-    [switch]$DrawerKeyframes
+    [switch]$DrawerKeyframes,
+    [switch]$EnterKeyframes
 )
 $ErrorActionPreference = 'Stop'
 if ([string]::IsNullOrWhiteSpace($CaptureDir)) {
-    $CaptureDir = if ($DrawerKeyframes) {
+    $CaptureDir = if ($EnterKeyframes) {
+        Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-pr4-shots'
+    } elseif ($DrawerKeyframes) {
         Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-drawer-keyframes'
     } elseif ($SliceKeyframes) {
         Join-Path $env:LOCALAPPDATA 'Temp\focus-todo-slice-keyframes'
@@ -121,7 +124,8 @@ try {
     $store | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $dir.FullName 'store.json') -Encoding utf8
     $runArgs = @('run', '--no-build', '--project', 'src/FocusTodo.Desktop', '--',
         '--capture-dir', $CaptureDir, '--data-dir', $dir.FullName, '--no-tray', '--no-hotkey', '--disable-orca')
-    if ($DrawerKeyframes) { $runArgs += '--capture-drawer-keyframes' }
+    if ($EnterKeyframes) { $runArgs += '--capture-enter-keyframes' }
+    elseif ($DrawerKeyframes) { $runArgs += '--capture-drawer-keyframes' }
     elseif ($SliceKeyframes) { $runArgs += '--capture-slice-keyframes' }
     elseif ($Showcase) { $runArgs += '--capture-showcase' }
     & dotnet @runArgs

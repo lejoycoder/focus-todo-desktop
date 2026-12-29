@@ -169,11 +169,13 @@ public partial class MainView : UserControl
         vm.PropertyChanged += OnViewModelPropertyChanged;
 
         SetupChrome();
-        SetupToast(clock ?? model.Clock ?? TimeProvider.System);
+        var effectiveClock = clock ?? model.Clock ?? TimeProvider.System;
+        SetupToast(effectiveClock);
         SetupToolbar();
         SetupQuickAdd();
         SetupCardDrag();
         SetupSliceEffects();
+        SetupEnterEffects(effectiveClock);
         SetupModalEvents();
 
         AddHandler(KeyDownEvent, HandleKey, RoutingStrategies.Tunnel);
@@ -213,9 +215,16 @@ public partial class MainView : UserControl
             RenderOrcaStatus();
             return;
         }
-        if (e.PropertyName is nameof(vm.Query) or nameof(vm.ActiveSmartView) or nameof(vm.ArchivedOnly) or nameof(vm.IsGroupCollapsed))
+        if (e.PropertyName is nameof(vm.Query) or nameof(vm.ActiveSmartView) or nameof(vm.ArchivedOnly))
         {
             CancelAllSliceEffects();
+            CancelAllEnterEffects();
+        }
+        if (e.PropertyName == nameof(vm.IsGroupCollapsed))
+        {
+            CancelAllSliceEffects();
+            if (!expandingGroupForInteractiveAdd)
+                CancelAllEnterEffects();
         }
         if (e.PropertyName == nameof(vm.Settings))
         {
@@ -224,7 +233,10 @@ public partial class MainView : UserControl
             var next = (vm.Settings.Theme, vm.Settings.IncludeArchived, vm.Settings.GroupByCategory);
             if (next == appearance) return;
             if (next.Theme != appearance.Theme || next.GroupByCategory != appearance.GroupByCategory)
+            {
                 CancelAllSliceEffects();
+                CancelAllEnterEffects();
+            }
             appearance = next;
         }
         Render();
@@ -238,6 +250,7 @@ public partial class MainView : UserControl
         DetachCardDragWindow();
         ClearCardDrag();
         DisposeSliceEffects();
+        DisposeEnterEffects();
     }
 
     private void SetupChrome()
@@ -329,8 +342,11 @@ public partial class MainView : UserControl
         }
         await Run(async () =>
         {
-            if (await vm.SubmitQuickAddAsync())
+            if (await vm.SubmitQuickAddItemAsync() is { } createdId)
+            {
                 Notify("已添加待办");
+                OnInteractiveTodoAdded(createdId);
+            }
         });
     }
 
@@ -384,6 +400,7 @@ public partial class MainView : UserControl
         Cards.Children.Clear();
         if (vm.ArchivedOnly)
         {
+            BeginEnterRenderPass(null);
             var archivedItems = vm.Open.Concat(vm.Completed).ToList();
             for (int i = 0; i < archivedItems.Count; i++)
                 AddHairlineRow(Card(archivedItems[i]), i > 0);
@@ -391,6 +408,7 @@ public partial class MainView : UserControl
         }
         else if (vm.ActiveSmartView == SmartView.TodayDone)
         {
+            BeginEnterRenderPass(null);
             var todayItems = vm.VisibleCompleted.ToList();
             for (int i = 0; i < todayItems.Count; i++)
                 AddHairlineRow(Card(todayItems[i]), i > 0);

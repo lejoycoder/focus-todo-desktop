@@ -1256,4 +1256,287 @@ public static class Capture
 
         ValidateOutput(directory, DrawerKeyframeFiles);
     }
+
+    public static readonly IReadOnlyList<string> EnterKeyframeFiles =
+    [
+        "01-dark-enter-mid-140ms.png",
+        "02-dark-enter-glow-scroll-320ms.png",
+        "03-light-grouped-enter-180ms.png"
+    ];
+
+    public static void RenderEnterKeyframes(MainViewModel sourceVm, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        var scratchDir = Directory.CreateTempSubdirectory("focus-enter-keyframes-");
+        try
+        {
+            var previewNow = PreviewTimestamp(sourceVm.TodayDate);
+            var todayStr = sourceVm.TodayDate.ToString("yyyy-MM-dd");
+
+            static void Pump(Window window)
+            {
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(16);
+                Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+            }
+
+            static void DrainAndPump(MainView view, Window window)
+            {
+                Pump(window);
+                WaitForUiTask(view.DrainAsync(), "headless enter keyframe task");
+                Pump(window);
+            }
+
+            // 1. Dark theme · Mid-enter keyframe (t = 140ms): smooth expand, gentle slide/fade & peak cobalt glow.
+            {
+                var runDir = Directory.CreateDirectory(Path.Combine(scratchDir.FullName, "dark-mid"));
+                var storePath = new StorePaths(runDir.FullName);
+                var demoStore = new FocusTodoStore
+                {
+                    Lists = [new("default", "收件箱")],
+                    Todos =
+                    [
+                        new Todo("e1", "整理下周版本评审议程并同步给各模块负责人", previewNow - 600_000)
+                        {
+                            Priority = "high",
+                            Due = todayStr,
+                            Bot = new("Shirley")
+                        },
+                        new Todo("e2", "核对鞋面打粗测试集与边缘反光异常基准数据", previewNow - 400_000)
+                        {
+                            Priority = "medium",
+                            Bot = new("小星")
+                        },
+                        new Todo("e3", "回归右侧抽屉透明宿主滑入与完成居合斜切动效", previewNow - 200_000)
+                        {
+                            Bot = new("Turtle")
+                        }
+                    ]
+                };
+                File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(demoStore));
+
+                var clock = new DeterministicClock(DateTimeOffset.UtcNow);
+                var vm = new MainViewModel(storePath, clock);
+                WaitForUiTask(vm.LoadAsync(), "headless enter keyframe load");
+                vm.Settings = vm.Settings with { Theme = "dark", SidebarCollapsed = false };
+                vm.Query = vm.Query with { Sort = TodoSort.Newest };
+
+                using var drawer = new DrawerStateMachine(clock);
+                drawer.ShowDesktop();
+                var view = new MainView(vm, drawer, clock)
+                {
+                    MotionPreference = new Platform.FixedMotionPreference(false)
+                };
+                var window = new Window
+                {
+                    Content = view,
+                    Width = 1140,
+                    Height = 740,
+                    SystemDecorations = SystemDecorations.None
+                };
+                window.Show();
+                try
+                {
+                    Pump(window);
+                    var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+                    quickInput.Focus();
+                    quickInput.Text = "确认「方案 A · 柔和落墨」新增待办入场节奏与钴蓝微光层次\n平滑撑开行高、-8 DIP 轻柔下沉淡入，完成后自动收敛释放定时器。";
+                    window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+                    DrainAndPump(view, window);
+
+                    clock.AdvanceMs(140);
+                    view.StepEnterAnimation();
+                    Pump(window);
+
+                    using var bitmap = Snapshot(view);
+                    bitmap.Save(Path.Combine(directory, EnterKeyframeFiles[0]));
+                }
+                finally { window.Close(); }
+            }
+
+            // 2. Dark theme · Settled glow fading + offscreen auto-scroll into viewport (t = 320ms).
+            {
+                var runDir = Directory.CreateDirectory(Path.Combine(scratchDir.FullName, "dark-scroll"));
+                var storePath = new StorePaths(runDir.FullName);
+                var longTodos = new List<Todo>
+                {
+                    CreatePreviewNeedsTodo(previewNow),
+                    new Todo("s01", "核对高频任务看板与顶部快速录入连续回车焦点保持", previewNow - 900_000) { Priority = "urgent", Bot = new("小星") },
+                    new Todo("s02", "确认激光标定界面与模板管理页视觉密度对齐方案", previewNow - 850_000) { Priority = "high", Due = todayStr, Bot = new("Shirley") },
+                    new Todo("s03", "收口运动准入入口并清理冗余防呆补丁", previewNow - 800_000) { Priority = "high", Bot = new("Turtle") }
+                };
+                string[] extraTitles =
+                [
+                    "补充 CLI 与桌面端 store.lock 并发竞争回归用例",
+                    "核对深浅双主题 Tooltip 表面与文字对比度（WCAG AA）",
+                    "验证窗口最小化至托盘后 8 秒内存静默回收流程",
+                    "整理第三方图标许可声明 THIRD-PARTY-NOTICES.txt",
+                    "核对高 DPI 缩放下右侧边缘触发条 1px 放行表现",
+                    "排查 Bot 事项历史补查节流缓存与手动刷新失效逻辑",
+                    "复核应用设置中热键注册状态实时反馈文案",
+                    "确认底部 ToastBar 悬停暂停倒计时与错误态警示样式",
+                    "整理本周现场调试问题单与优先级重排结论",
+                    "验证归档待办与已完成区间自定义日期选择器边界",
+                    "检查单分类与多分类视图下侧栏智能收敛显示"
+                ];
+                for (int i = 0; i < extraTitles.Length; i++)
+                    longTodos.Add(new Todo($"s{i + 4:00}", extraTitles[i], previewNow - 700_000 + i * 10_000));
+
+                var longStore = new FocusTodoStore
+                {
+                    Lists = [new("default", "收件箱")],
+                    Todos = longTodos
+                };
+                File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(longStore));
+
+                var clock = new DeterministicClock(DateTimeOffset.UtcNow);
+                var vm = new MainViewModel(storePath, clock);
+                WaitForUiTask(vm.LoadAsync(), "headless enter scroll load");
+                vm.Settings = vm.Settings with { Theme = "dark", SidebarCollapsed = false };
+
+                using var drawer = new DrawerStateMachine(clock);
+                drawer.ShowDesktop();
+                var view = new MainView(vm, drawer, clock)
+                {
+                    MotionPreference = new Platform.FixedMotionPreference(false)
+                };
+                var window = new Window
+                {
+                    Content = view,
+                    Width = 1140,
+                    Height = 640,
+                    SystemDecorations = SystemDecorations.None
+                };
+                window.Show();
+                try
+                {
+                    Pump(window);
+                    var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+                    quickInput.Focus();
+                    quickInput.Text = "长列表超屏新增待办：自动滚入视口并保留柔和钴蓝微光落点提示";
+                    window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+                    DrainAndPump(view, window);
+
+                    // Step cleanly through expansion (140ms -> 280ms) to glow decay keyframe (320ms).
+                    clock.AdvanceMs(140);
+                    view.StepEnterAnimation();
+                    Pump(window);
+                    clock.AdvanceMs(140);
+                    view.StepEnterAnimation();
+                    Pump(window);
+                    clock.AdvanceMs(40);
+                    view.StepEnterAnimation();
+                    Pump(window);
+
+                    var scroller = view.FindControl<ScrollViewer>("Scroller")!;
+                    if (scroller.Offset.Y <= 50.0)
+                        throw new InvalidOperationException($"Expected offscreen auto-scroll to advance Scroller.Offset.Y, got {scroller.Offset.Y}.");
+
+                    using var bitmap = Snapshot(view);
+                    bitmap.Save(Path.Combine(directory, EnterKeyframeFiles[1]));
+                }
+                finally { window.Close(); }
+            }
+
+            // 3. Light theme · Grouped mode enter keyframe (t = 180ms): auto-expanded category + light cobalt glow contrast.
+            {
+                var runDir = Directory.CreateDirectory(Path.Combine(scratchDir.FullName, "light-grouped"));
+                var storePath = new StorePaths(runDir.FullName);
+                var groupedStore = new FocusTodoStore
+                {
+                    Lists =
+                    [
+                        new("default", "收件箱"),
+                        new("dev", "产品研发"),
+                        new("team", "团队协作")
+                    ],
+                    Todos =
+                    [
+                        CreatePreviewNeedsTodo(previewNow) with { List = "dev" },
+                        new Todo("g-def-1", "核对下周客户现场回访日程与演示环境清单", previewNow - 500_000)
+                        {
+                            Priority = "medium"
+                        },
+                        new Todo("g-dev-1", "完善跨分类分组折叠态与行内无冲突色标徽章验收", previewNow - 420_000)
+                        {
+                            List = "dev",
+                            Priority = "high",
+                            Bot = new("小星")
+                        },
+                        new Todo("g-team-1", "同步设计系统语义色规范，避免分类色与告警色撞车", previewNow - 320_000)
+                        {
+                            List = "team",
+                            Priority = "low",
+                            Bot = new("Turtle")
+                        }
+                    ]
+                };
+                File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(groupedStore));
+
+                var clock = new DeterministicClock(DateTimeOffset.UtcNow);
+                var vm = new MainViewModel(storePath, clock);
+                WaitForUiTask(vm.LoadAsync(), "headless enter grouped load");
+                vm.Settings = vm.Settings with { Theme = "light", SidebarCollapsed = false, GroupByCategory = true };
+
+                using var drawer = new DrawerStateMachine(clock);
+                drawer.ShowDesktop();
+                var view = new MainView(vm, drawer, clock)
+                {
+                    MotionPreference = new Platform.FixedMotionPreference(false)
+                };
+                var window = new Window
+                {
+                    Content = view,
+                    Width = 1140,
+                    Height = 740,
+                    SystemDecorations = SystemDecorations.None
+                };
+                window.Show();
+                try
+                {
+                    Pump(window);
+                    // Collapse "产品研发" first to also demonstrate automatic group expansion on interactive create.
+                    vm.ToggleGroupCollapsed(TodoGroupSection.CategoryGroupKey("dev"));
+                    Pump(window);
+
+                    var addBtn = view.FindControl<Button>("AddButton")!;
+                    var addPt = addBtn.TranslatePoint(new Point(addBtn.Bounds.Width / 2, addBtn.Bounds.Height / 2), window)!.Value;
+                    window.MouseMove(addPt);
+                    window.MouseDown(addPt, MouseButton.Left);
+                    window.MouseUp(addPt, MouseButton.Left);
+                    Pump(window);
+
+                    var editor = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+                    editor.Text = "浅色主题分组模式下新增待办入场微光对比度与自动展开验证";
+                    var listCombo = view.GetVisualDescendants().OfType<ComboBox>()
+                        .First(c => c.ItemsSource is string[] arr && arr.Contains("产品研发"));
+                    listCombo.SelectedIndex = Array.IndexOf((string[])listCombo.ItemsSource!, "产品研发");
+                    var saveBtn = view.GetVisualDescendants().OfType<Button>().Single(b => Equals(b.Content, "保存"));
+                    var savePt = saveBtn.TranslatePoint(new Point(saveBtn.Bounds.Width / 2, saveBtn.Bounds.Height / 2), window)!.Value;
+                    window.MouseMove(savePt);
+                    window.MouseDown(savePt, MouseButton.Left);
+                    window.MouseUp(savePt, MouseButton.Left);
+                    window.MouseMove(new Point(2, 2));
+                    DrainAndPump(view, window);
+
+                    clock.AdvanceMs(180);
+                    view.StepEnterAnimation();
+                    Pump(window);
+
+                    using var bitmap = Snapshot(view);
+                    bitmap.Save(Path.Combine(directory, EnterKeyframeFiles[2]));
+                }
+                finally { window.Close(); }
+            }
+        }
+        finally
+        {
+            try { scratchDir.Delete(true); }
+            catch { /* Best-effort temp cleanup. */ }
+        }
+
+        ValidateOutput(directory, EnterKeyframeFiles);
+    }
 }
