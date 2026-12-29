@@ -606,6 +606,11 @@ public class ViewTests : IDisposable
     public async Task CreateListFromToolbarAndEditWithMetadata()
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """{"ok":true,"result":{"bots":[{"name":"Zoey","id":"z-1"}]}}""",
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
         using var drawer = new DrawerStateMachine(TimeProvider.System);
         drawer.ShowDesktop();
         var view = new MainView(vm, drawer);
@@ -625,18 +630,21 @@ public class ViewTests : IDisposable
             await created.Task.WaitAsync(TimeSpan.FromSeconds(4));
             Assert.Equal("迭代", vm.Store.Lists.Last().Title);
             view.QuickAdd();
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
             Field("Editor").Focus();
             Field("Editor").Text = "排期";
             Field("Tags").Text = "版本, 发布";
             view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(x => x.Name == "Due").Text = "2027-01-31";
-            Field("BotName").Text = "Zoey";
+            var botCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(x => x.Name == "BotChoice");
+            botCombo.SelectedIndex = 1;
             var added = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             vm.PropertyChanged += (_, _) => { if (vm.Open.Any()) added.TrySetResult(); };
             window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
             await added.Task.WaitAsync(TimeSpan.FromSeconds(4));
             var todo = Assert.Single(vm.Open);
-            Assert.Equal("Zoey", todo.Bot?.Name);
+            Assert.Equal(new BotRef("Zoey", "z-1", null), todo.Bot);
             Assert.Equal("2027-01-31", todo.Due);
             Assert.Equal(["版本", "发布"], todo.Tags!);
         }
@@ -4507,5 +4515,1192 @@ public class ViewTests : IDisposable
             Assert.Equal(2, results.Items.Count);
         }
         finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task EditDialogLoadsOnlineBotsWithLocalRemotePausedDistinctionAndSavesFullBotRefOrClears()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """
+                {"ok":true,"result":{"bots":[
+                    {"name":"Alpha","id":"a-1","paused":false},
+                    {"name":"Alpha","id":"a-1","paused":false},
+                    {"name":"Alpha","id":"a-remote","server":"server-b","paused":true},
+                    {"name":"Beta","id":"b-1","paused":false}
+                ]}}
+                """,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t1", "待编辑任务", 1) { Bot = new("Alpha", "a-1", null) });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        OpenCardEditor(shell);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var labels = botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray();
+        Assert.Equal(["不绑 Bot", "Alpha · 本机", "Alpha · server-b（暂停）", "Beta · 本机"], labels);
+        Assert.Equal("Alpha · 本机", botCombo.SelectedItem?.ToString());
+
+        // Switch to remote paused Bot and save -> writes full BotRef(Name, Id, Server)
+        botCombo.SelectedIndex = 2;
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+        Assert.Equal(new BotRef("Alpha", "a-remote", "server-b"), Assert.Single(vm.Open).Bot);
+
+        // Reopen -> matches remote Bot by (Server, Id), then pick "不绑 Bot" to clear
+        OpenCardEditor(shell);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        Assert.Equal("Alpha · server-b（暂停）", botCombo.SelectedItem?.ToString());
+        botCombo.SelectedIndex = 0;
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+        Assert.Null(Assert.Single(vm.Open).Bot);
+    }
+
+    [AvaloniaFact]
+    public async Task EditDialogPreservesUnmatchedLegacyBotAndOriginalBotMetadataWhenUnchanged()
+    {
+        var external = new FocusTodoStoreRepository(paths);
+        await File.WriteAllTextAsync(paths.StoreFile, """
+            {
+              "schemaVersion": 1,
+              "lists": [{"id": "default", "title": "Focus Todo"}],
+              "todos": [
+                {
+                  "id": "t-legacy",
+                  "text": "历史旧Bot待办",
+                  "createdAt": 1,
+                  "bot": {"name": "LegacyBot", "id": "old-id", "customMeta": "keep-legacy"}
+                },
+                {
+                  "id": "t-matched",
+                  "text": "命中在线待办",
+                  "createdAt": 2,
+                  "bot": {"name": "Alpha", "customMeta": "keep-matched"}
+                },
+                {
+                  "id": "t-concurrent",
+                  "text": "并发合并待办",
+                  "createdAt": 3,
+                  "bot": {"name": "Alpha"}
+                }
+              ]
+            }
+            """);
+
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.RefreshAsync();
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """{"ok":true,"result":{"bots":[{"name":"Alpha","id":"a-1","paused":false}]}}""",
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        void OpenEditByTitle(string titleText)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+            var row = shell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Text == titleText);
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(shell.Main, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+            edit.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+        }
+
+        // 1. Legacy Bot not in online list -> preserved with compat label and intact Extra after title edit
+        OpenEditByTitle("历史旧Bot待办");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var legacyCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var legacyLabels = legacyCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray();
+        Assert.Equal(["不绑 Bot", "LegacyBot（已保存 · 未在当前列表中）", "Alpha · 本机"], legacyLabels);
+        Assert.Equal("LegacyBot（已保存 · 未在当前列表中）", legacyCombo.SelectedItem?.ToString());
+
+        var editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "历史旧Bot待办（已改标题）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedLegacy = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-legacy");
+        Assert.Equal("历史旧Bot待办（已改标题）", savedLegacy.Text);
+        Assert.Equal("LegacyBot", savedLegacy.Bot?.Name);
+        Assert.Equal("old-id", savedLegacy.Bot?.Id);
+        Assert.Equal("keep-legacy", savedLegacy.Bot?.Extra?["customMeta"].GetString());
+
+        // 2. Matched online Bot without user change -> preserves original BotRef & Extra
+        OpenEditByTitle("命中在线待办");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var matchedCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        Assert.Equal("Alpha · 本机", matchedCombo.SelectedItem?.ToString());
+        editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "命中在线待办（已改标题）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedMatched = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-matched");
+        Assert.Equal("命中在线待办（已改标题）", savedMatched.Text);
+        Assert.Equal("Alpha", savedMatched.Bot?.Name);
+        Assert.Null(savedMatched.Bot?.Id);
+        Assert.Equal("keep-matched", savedMatched.Bot?.Extra?["customMeta"].GetString());
+
+        // 3. Concurrent external Bot edit while dialog is open -> title-only edit does not clobber external Bot
+        OpenEditByTitle("并发合并待办");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var beforeDisk = await external.ReadAsync();
+        await external.SaveAsync(beforeDisk, beforeDisk with
+        {
+            Todos = beforeDisk.Todos.Select(t => t.Id == "t-concurrent"
+                ? t with { Bot = new BotRef("ExternalBot", "ext-9", null) }
+                : t).ToList()
+        });
+        await vm.RefreshAsync();
+
+        editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "并发合并待办（已改标题）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedConcurrent = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-concurrent");
+        Assert.Equal("并发合并待办（已改标题）", savedConcurrent.Text);
+        Assert.Equal(new BotRef("ExternalBot", "ext-9", null), savedConcurrent.Bot);
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditDialogOfflineOrBotsAsyncFailurePreservesSavedBotAndMergesActiveBotsWithoutBlocking(bool simulateFailure)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        if (simulateFailure)
+        {
+            vm.Connect(new(new CallbackRunner(_ => """{"ok":false,"error":{"code":"UNAVAILABLE","message":"Orca offline"}}""")),
+                () => Task.CompletedTask);
+        }
+        await vm.AddAsync(new Todo("t1", "主待办", 1) { Bot = new("SavedBot", "s-1", null) });
+        await vm.AddAsync(new Todo("t2", "同伴待办", 2) { Bot = new("LocalPeer") });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        void OpenFirstEditor()
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+            var row = shell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "t1");
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(shell.Main, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+            edit.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+        }
+
+        OpenFirstEditor();
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var labels = botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray();
+        Assert.Equal(["不绑 Bot", "SavedBot（已保存 · 未在当前列表中）", "LocalPeer"], labels);
+        Assert.Equal("SavedBot（已保存 · 未在当前列表中）", botCombo.SelectedItem?.ToString());
+
+        var hint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+        Assert.True(hint.IsVisible);
+        Assert.Contains("已有候选", hint.Text);
+        Assert.False(shell.View.FindControl<Border>("ToastBar")!.IsVisible);
+
+        // Save title edit -> preserves SavedBot with Id
+        var editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "主待办（已改）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+        Assert.Equal(new BotRef("SavedBot", "s-1", null), vm.Store.Todos.Single(t => t.Id == "t1").Bot);
+
+        // Reopen and switch to LocalPeer candidate -> saves LocalPeer cleanly
+        OpenFirstEditor();
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        botCombo.SelectedIndex = 2;
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+        Assert.Equal(new BotRef("LocalPeer"), vm.Store.Todos.Single(t => t.Id == "t1").Bot);
+    }
+
+    [AvaloniaFact]
+    public async Task EditDialogAsyncBotsLoadDoesNotOverwriteUserChoiceAndIgnoresStaleDialogCallback()
+    {
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new AsyncCallbackRunner((cmd, _) => cmd switch
+        {
+            "bot list --json" => gate.Task,
+            _ => Task.FromResult("""{"ok":true,"result":{}}""")
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t1", "竞态待办", 1) { Bot = new("Alpha", "a-1", null) });
+        await vm.AddAsync(new Todo("t2", "同伴待办", 2) { Bot = new("Beta") });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        void OpenEditorFor(string id)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+            var row = shell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id);
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(shell.Main, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+            edit.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+        }
+
+        // 1. User changes from Alpha to "不绑 Bot" BEFORE BotsAsync completes -> callback must NOT revert to Alpha
+        OpenEditorFor("t1");
+        var botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        Assert.Equal("Alpha", botCombo.SelectedItem?.ToString());
+        botCombo.SelectedIndex = 0; // user explicitly selects "不绑 Bot"
+
+        gate.SetResult("""
+            {"ok":true,"result":{"bots":[
+                {"name":"Alpha","id":"a-1","paused":false},
+                {"name":"Beta","id":"b-1","paused":false},
+                {"name":"Gamma","id":"g-1","paused":false}
+            ]}}
+            """);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        Assert.Equal("不绑 Bot", botCombo.SelectedItem?.ToString());
+        Assert.Equal(["不绑 Bot", "Alpha · 本机", "Beta · 本机", "Gamma · 本机"],
+            botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray());
+
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+        Assert.Null(vm.Store.Todos.Single(t => t.Id == "t1").Bot);
+
+        // 2. Expire cache; user picks Beta before load finishes -> callback keeps Beta (upgraded to online Beta · 本机)
+        vm.Bridge!.Catalog.ExpireAll();
+        gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        OpenEditorFor("t1");
+        botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var betaIndex = botCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "Beta");
+        Assert.True(betaIndex > 0);
+        botCombo.SelectedIndex = betaIndex;
+
+        gate.SetResult("""
+            {"ok":true,"result":{"bots":[
+                {"name":"Alpha","id":"a-1","paused":false},
+                {"name":"Beta","id":"b-1","paused":false}
+            ]}}
+            """);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        Assert.Equal("Beta · 本机", botCombo.SelectedItem?.ToString());
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+        Assert.Equal(new BotRef("Beta", "b-1", null), vm.Store.Todos.Single(t => t.Id == "t1").Bot);
+
+        // 3. Closing dialog while load is in flight -> stale callback must NOT mutate closed dialog's ComboBox
+        vm.Bridge!.Catalog.ExpireAll();
+        gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        OpenEditorFor("t2");
+        var closedCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var beforeCloseItems = closedCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray();
+        shell.View.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.False(shell.View.FindControl<Border>("Overlay")!.IsVisible);
+
+        gate.SetResult("""{"ok":true,"result":{"bots":[{"name":"StaleBot","id":"s-9","paused":false}]}}""");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        Assert.False(shell.View.FindControl<Border>("Overlay")!.IsVisible);
+        Assert.Equal(beforeCloseItems, closedCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray());
+    }
+
+    [AvaloniaFact]
+    public async Task FullFormCreatePreselectsFocusedOrQuickAddBot()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """
+                {"ok":true,"result":{"bots":[
+                    {"name":"Shirley","id":"s-local","paused":false},
+                    {"name":"Shirley","id":"s-remote","server":"server-b","paused":false},
+                    {"name":"Nova","id":"n-1","paused":false}
+                ]}}
+                """,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("seed", "已有任务", 1) { Bot = new("Shirley") });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            // 1. Focused local Bot via sidebar -> Edit(null) preselects matched online local Shirley
+            vm.ToggleBotFocus("Shirley");
+            window.UpdateLayout();
+            Click(window, view.FindControl<Button>("AddButton")!);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var botCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+            Assert.Equal("Shirley · 本机", botCombo.SelectedItem?.ToString());
+
+            var editor = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+            editor.Focus();
+            editor.Text = "聚焦后完整弹窗新建";
+            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.RefreshAsync();
+            Assert.Equal(new BotRef("Shirley", "s-local", null),
+                vm.Store.Todos.Single(t => t.Text == "聚焦后完整弹窗新建").Bot);
+
+            // 2. QuickAddBot set to local-only Bot not in online list -> Edit(null) keeps local selection
+            vm.QuickAddBot = "LocalOnlyBot";
+            Click(window, view.FindControl<Button>("AddButton")!);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            botCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+            Assert.Equal("LocalOnlyBot", botCombo.SelectedItem?.ToString());
+            editor = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+            editor.Focus();
+            editor.Text = "本地自定义Bot新建";
+            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.RefreshAsync();
+            Assert.Equal(new BotRef("LocalOnlyBot"),
+                vm.Store.Todos.Single(t => t.Text == "本地自定义Bot新建").Bot);
+
+            // 3. QuickAddBotRef set to remote Bot -> Edit(null) aligns to remote online entry
+            vm.QuickAddBotRef = new BotRef("Shirley", "s-remote", "server-b");
+            Click(window, view.FindControl<Button>("AddButton")!);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            botCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+            Assert.Equal("Shirley · server-b", botCombo.SelectedItem?.ToString());
+            editor = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+            editor.Focus();
+            editor.Text = "远程预选新建";
+            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.RefreshAsync();
+            Assert.Equal(new BotRef("Shirley", "s-remote", "server-b"),
+                vm.Store.Todos.Single(t => t.Text == "远程预选新建").Bot);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task QuickAddBotButtonListsNewOnlineOrcaBotsWithLocalRemotePausedAndSavesFullBotRef()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """
+                {"ok":true,"result":{"bots":[
+                    {"name":"Shirley","id":"s-1","paused":false},
+                    {"name":"BrandNew","id":"new-1","paused":false},
+                    {"name":"BrandNew","id":"new-1","paused":false},
+                    {"name":"BrandNew","id":"new-remote","server":"server-b","paused":true}
+                ]}}
+                """,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("seed-1", "已有 Shirley 任务", 1) { Bot = new("Shirley") });
+        await vm.AddAsync(new Todo("seed-2", "历史本地 Bot 任务", 2) { Bot = new("OfflineOnlyBot") });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var botBtn = view.FindControl<Button>("QuickAddBotButton")!;
+            Click(window, botBtn);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var presenter = AssertOpenMenuFlyoutPresenter(window, botBtn.Flyout as MenuFlyout);
+            var headers = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Select(m => m.Header as string ?? "").ToArray();
+            Assert.Equal(
+                ["不绑 Bot", "Shirley · 本机", "BrandNew · 本机", "BrandNew · server-b（暂停）", "OfflineOnlyBot"],
+                headers);
+
+            var remoteNewOption = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Single(m => Equals(m.Header, "BrandNew · server-b（暂停）"));
+            Click(window, remoteNewOption);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal("BrandNew", vm.QuickAddBot);
+            Assert.Equal(new BotRef("BrandNew", "new-remote", "server-b"), vm.QuickAddBotRef);
+            Assert.Contains("BrandNew · server-b", botBtn.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "快速录入远程新Bot";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.RefreshAsync();
+            Assert.Equal(new BotRef("BrandNew", "new-remote", "server-b"),
+                vm.Store.Todos.Single(t => t.Text == "快速录入远程新Bot").Bot);
+
+            // Reopen with warm cache and switch to local BrandNew
+            Click(window, botBtn);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            presenter = AssertOpenMenuFlyoutPresenter(window, botBtn.Flyout as MenuFlyout);
+            var localNewOption = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Single(m => Equals(m.Header, "BrandNew · 本机"));
+            Click(window, localNewOption);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            quickInput.Focus();
+            quickInput.Text = "快速录入本机新Bot";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.RefreshAsync();
+            Assert.Equal(new BotRef("BrandNew", "new-1", null),
+                vm.Store.Todos.Single(t => t.Text == "快速录入本机新Bot").Bot);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuickAddBotButtonFallsBackToActiveBotsWithoutBlockingWhenOfflineOrFailed(bool simulateFailure)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        if (simulateFailure)
+        {
+            vm.Connect(new(new CallbackRunner(_ => """{"ok":false,"error":{"code":"UNAVAILABLE","message":"Orca offline"}}""")),
+                () => Task.CompletedTask);
+        }
+        await vm.AddAsync(new Todo("seed-1", "任务一", 1) { Bot = new("Shirley") });
+        await vm.AddAsync(new Todo("seed-2", "任务二", 2) { Bot = new("小星") });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var botBtn = view.FindControl<Button>("QuickAddBotButton")!;
+            Click(window, botBtn);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.False(view.FindControl<Border>("ToastBar")!.IsVisible);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, botBtn.Flyout as MenuFlyout);
+            var headers = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Select(m => m.Header as string ?? "").ToArray();
+            Assert.Equal(["不绑 Bot", "Shirley", "小星"], headers);
+
+            var xiaoXingOption = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Single(m => Equals(m.Header, "小星"));
+            Click(window, xiaoXingOption);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "离线回退录入";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.RefreshAsync();
+            Assert.Equal(new BotRef("小星"), vm.Store.Todos.Single(t => t.Text == "离线回退录入").Bot);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task EditDialogBotDropdownAndQuickAddBotMenuRenderVisiblyWithoutBindingErrors()
+    {
+        var errors = new BindingErrors();
+        var originalSink = Logger.Sink;
+        Logger.Sink = errors;
+
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """
+                {"ok":true,"result":{"bots":[
+                    {"name":"Shirley","id":"s-1","paused":false},
+                    {"name":"小星","id":"x-1","paused":false},
+                    {"name":"Turtle","id":"t-1","paused":true},
+                    {"name":"Nova","id":"n-1","paused":false},
+                    {"name":"Shirley","id":"s-remote","server":"server-b","paused":false}
+                ]}}
+                """,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.CreateListAsync("产品研发");
+        var devList = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("t1", "升级编辑弹窗与顶部快速录入 Bot 下拉选择器\n- [x] 编辑弹窗改为异步 ComboBox\n- [ ] 核对离屏截图排版与深浅色对比度", 1)
+        {
+            List = devList,
+            Priority = "high",
+            Due = vm.TodayDate.ToString("yyyy-MM-dd"),
+            Tags = ["桌面端", "Bot联动"],
+            Bot = new("LegacyBot", "old-1", null)
+        });
+        await vm.AddAsync(new Todo("t2", "核对远程与本机同名 Bot 去重展示", 2)
+        {
+            List = devList,
+            Priority = "medium",
+            Bot = new("Shirley", "s-1", null)
+        });
+        await vm.AddAsync(new Todo("t3", "同步本机小星最新待办状态", 3)
+        {
+            Bot = new("小星", "x-1", null)
+        });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740, SystemDecorations = SystemDecorations.None };
+        window.Show();
+        try
+        {
+            byte[] CaptureFrame()
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick(30);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                using var frame = window.CaptureRenderedFrame()!;
+                using var ms = new MemoryStream();
+                frame.Save(ms);
+                return ms.ToArray();
+            }
+
+            // 1. QuickAddBotButton menu opens visibly with online Bots (including brand-new Nova & remote Shirley)
+            var beforeMenu = CaptureFrame();
+            var botBtn = view.FindControl<Button>("QuickAddBotButton")!;
+            Click(window, botBtn);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            var afterMenu = CaptureFrame();
+            Assert.False(beforeMenu.AsSpan().SequenceEqual(afterMenu));
+            var quickPresenter = AssertOpenMenuFlyoutPresenter(window, botBtn.Flyout as MenuFlyout);
+            var quickHeaders = quickPresenter.GetVisualDescendants().OfType<MenuItem>()
+                .Select(m => m.Header as string ?? "").ToArray();
+            Assert.Equal(
+                ["不绑 Bot", "Shirley · 本机", "小星 · 本机", "Turtle · 本机（暂停）", "Nova · 本机", "Shirley · server-b", "LegacyBot"],
+                quickHeaders);
+            Assert.IsType<MenuFlyout>(botBtn.Flyout).Hide();
+
+            // 2. Edit dialog BotChoice dropdown opens visibly with preserved + online Bots
+            var firstRow = view.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "t1");
+            var more = firstRow.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(window, more);
+            var cardMenu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var editItem = cardMenu.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "编辑"));
+            editItem.RaiseEvent(new(MenuItem.ClickEvent));
+            cardMenu.Hide();
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var botCombo = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+            var beforeDropdown = CaptureFrame();
+            botCombo.IsDropDownOpen = true;
+            var afterDropdown = CaptureFrame();
+            Assert.False(beforeDropdown.AsSpan().SequenceEqual(afterDropdown));
+            botCombo.IsDropDownOpen = false;
+
+            // Escape closes open BotChoice dropdown before closing modal
+            botCombo.IsDropDownOpen = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(botCombo.IsDropDownOpen);
+            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
+
+            Assert.Empty(errors.Errors);
+        }
+        finally
+        {
+            window.Close();
+            Logger.Sink = originalSink;
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task EditDialogSwitchingAwayAndBackToOriginalBotPreservesExtraMetadataAndConcurrentMerge()
+    {
+        var external = new FocusTodoStoreRepository(paths);
+        await File.WriteAllTextAsync(paths.StoreFile, """
+            {
+              "schemaVersion": 1,
+              "lists": [{"id": "default", "title": "Focus Todo"}],
+              "todos": [
+                {
+                  "id": "t-extra",
+                  "text": "含扩展字段待办",
+                  "createdAt": 1,
+                  "bot": {"name": "Alpha", "id": "a-1", "extensionField": "keep"}
+                },
+                {
+                  "id": "t-no-id",
+                  "text": "缺Id含扩展字段待办",
+                  "createdAt": 2,
+                  "bot": {"name": "Alpha", "extensionField": "keep-no-id"}
+                },
+                {
+                  "id": "t-concurrent",
+                  "text": "并发修改待办",
+                  "createdAt": 3,
+                  "bot": {"name": "Alpha", "id": "a-1", "extensionField": "keep-concurrent"}
+                }
+              ]
+            }
+            """);
+
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.RefreshAsync();
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """
+                {"ok":true,"result":{"bots":[
+                    {"name":"Alpha","id":"a-1","paused":false},
+                    {"name":"Beta","id":"b-1","paused":false}
+                ]}}
+                """,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        void OpenEditById(string todoId)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+            var row = shell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == todoId);
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(shell.Main, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+            edit.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+        }
+
+        // 1. Original Bot with Id + Extra: switch to Beta -> switch back to Alpha -> edit title -> save
+        OpenEditById("t-extra");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var alphaIdx = botCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "Alpha · 本机");
+        var betaIdx = botCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "Beta · 本机");
+        Assert.True(alphaIdx > 0 && betaIdx > 0);
+        Assert.Equal(alphaIdx, botCombo.SelectedIndex);
+
+        botCombo.SelectedIndex = betaIdx;
+        botCombo.SelectedIndex = alphaIdx;
+
+        var editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "含扩展字段待办（已改标题）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+
+        var savedExtra = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-extra");
+        Assert.Equal("含扩展字段待办（已改标题）", savedExtra.Text);
+        Assert.Equal("Alpha", savedExtra.Bot?.Name);
+        Assert.Equal("a-1", savedExtra.Bot?.Id);
+        Assert.Equal("keep", savedExtra.Bot?.Extra?["extensionField"].GetString());
+
+        // 2. Original Bot missing Id + Extra: switch to Beta -> switch back to Alpha -> edit title -> save
+        OpenEditById("t-no-id");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        alphaIdx = botCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "Alpha · 本机");
+        betaIdx = botCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "Beta · 本机");
+        botCombo.SelectedIndex = betaIdx;
+        botCombo.SelectedIndex = alphaIdx;
+
+        editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "缺Id含扩展字段待办（已改标题）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+
+        var savedNoId = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-no-id");
+        Assert.Equal("缺Id含扩展字段待办（已改标题）", savedNoId.Text);
+        Assert.Equal("Alpha", savedNoId.Bot?.Name);
+        Assert.Equal("keep-no-id", savedNoId.Bot?.Extra?["extensionField"].GetString());
+
+        // 3. Concurrent external Bot edit while dialog open: switching away and back preserves external Bot
+        OpenEditById("t-concurrent");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var beforeDisk = await external.ReadAsync();
+        await external.SaveAsync(beforeDisk, beforeDisk with
+        {
+            Todos = beforeDisk.Todos.Select(t => t.Id == "t-concurrent"
+                ? t with { Bot = new BotRef("ExternalBot", "ext-9", null) }
+                : t).ToList()
+        });
+        await vm.RefreshAsync();
+
+        botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        alphaIdx = botCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "Alpha · 本机");
+        betaIdx = botCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "Beta · 本机");
+        botCombo.SelectedIndex = betaIdx;
+        botCombo.SelectedIndex = alphaIdx;
+
+        editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "并发修改待办（已改标题）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+
+        var savedConcurrent = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-concurrent");
+        Assert.Equal("并发修改待办（已改标题）", savedConcurrent.Text);
+        Assert.Equal(new BotRef("ExternalBot", "ext-9", null), savedConcurrent.Bot);
+    }
+
+    [AvaloniaFact]
+    public async Task EditDialogOnlineMissingSavedBotMergesLocalActiveBotsWithFullIdentityAndShowsHint()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """
+                {"ok":true,"result":{"bots":[
+                    {"name":"Alpha","id":"a-1","paused":false},
+                    {"name":"Beta","id":"b-1","paused":false}
+                ]}}
+                """,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("t-legacy", "遗留待办", 1) { Bot = new("Legacy", "old-1", null) });
+        await vm.AddAsync(new Todo("t-local", "本地同伴待办", 2) { Bot = new("LocalPeer") });
+        await vm.AddAsync(new Todo("t-remote", "远程同伴待办", 3) { Bot = new("RemotePeer", "rp-1", "server-b") });
+        await vm.AddAsync(new Todo("t-online", "在线命中待办", 4) { Bot = new("Alpha", "a-1", null) });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        void OpenEditById(string todoId)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+            var row = shell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == todoId);
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(shell.Main, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+            edit.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+        }
+
+        // 1. Saved Legacy missing from online catalog -> includes preserved Legacy, online Bots, and local ActiveBots + visible hint
+        OpenEditById("t-legacy");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var labels = botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray();
+        Assert.Equal(
+            ["不绑 Bot", "Legacy（已保存 · 未在当前列表中）", "Alpha · 本机", "Beta · 本机", "LocalPeer", "RemotePeer · server-b"],
+            labels);
+        Assert.Equal("Legacy（已保存 · 未在当前列表中）", botCombo.SelectedItem?.ToString());
+
+        var hint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+        Assert.True(hint.IsVisible);
+        Assert.Contains("不在当前 Orca 列表中", hint.Text);
+        Assert.False(shell.View.FindControl<Border>("ToastBar")!.IsVisible);
+
+        // Selecting local RemotePeer carries full BotRef(Name, Id, Server)
+        botCombo.SelectedIndex = 5;
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+        Assert.Equal(new BotRef("RemotePeer", "rp-1", "server-b"), vm.Store.Todos.Single(t => t.Id == "t-legacy").Bot);
+
+        // 2. Warm-cache path when saved Bot IS missing from online catalog still shows hint and merges local candidates
+        OpenEditById("t-legacy");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        hint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+        Assert.Equal("RemotePeer · server-b（已保存 · 未在当前列表中）", botCombo.SelectedItem?.ToString());
+        Assert.Contains("LocalPeer", botCombo.Items.Cast<object>().Select(x => x.ToString() ?? ""));
+        Assert.True(hint.IsVisible);
+        Assert.Contains("不在当前 Orca 列表中", hint.Text);
+        shell.View.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        // 3. Warm-cache path when saved Bot IS in online catalog hides hint while still merging local ActiveBots without duplicating Alpha
+        OpenEditById("t-online");
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        botCombo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        hint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+        Assert.Equal(
+            ["不绑 Bot", "Alpha · 本机", "Beta · 本机", "RemotePeer · server-b", "LocalPeer"],
+            botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray());
+        Assert.Equal("Alpha · 本机", botCombo.SelectedItem?.ToString());
+        Assert.False(hint.IsVisible);
+        shell.View.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+        // 4. Offline mode selecting local RemotePeer also preserves full BotRef(Name, Id, Server)
+        var offlineVm = new MainViewModel(paths, TimeProvider.System);
+        await offlineVm.RefreshAsync();
+        using var offlineDrawer = new DrawerStateMachine(TimeProvider.System);
+        using var offlineShell = new DrawerShell(offlineVm, offlineDrawer);
+        offlineShell.Start("desktop");
+
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        offlineShell.Main.UpdateLayout();
+        var offlineRow = offlineShell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+            .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "t-local");
+        var offlineMore = offlineRow.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+        Click(offlineShell.Main, offlineMore);
+        var offlineMenu = Assert.IsType<MenuFlyout>(offlineMore.Flyout);
+        offlineMenu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑").RaiseEvent(new(MenuItem.ClickEvent));
+        offlineMenu.Hide();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        offlineShell.Main.UpdateLayout();
+
+        var offlineCombo = offlineShell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+        var remoteIdx = offlineCombo.Items.Cast<object>().ToList().FindIndex(x => x.ToString() == "RemotePeer · server-b");
+        Assert.True(remoteIdx > 0);
+        offlineCombo.SelectedIndex = remoteIdx;
+        offlineShell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await offlineShell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await offlineVm.RefreshAsync();
+        Assert.Equal(new BotRef("RemotePeer", "rp-1", "server-b"), offlineVm.Store.Todos.Single(t => t.Id == "t-local").Bot);
+    }
+
+    [AvaloniaFact]
+    public async Task SidebarSameNameBotFocusResetsQuickAddRemoteBotIdentityBeforeEnterSubmit()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        vm.Connect(new(new CallbackRunner(cmd => cmd switch
+        {
+            "bot list --json" => """
+                {"ok":true,"result":{"bots":[
+                    {"name":"Alpha","id":"local-id","paused":false},
+                    {"name":"Alpha","id":"remote-id","server":"server-b","paused":false}
+                ]}}
+                """,
+            _ => """{"ok":true,"result":{}}"""
+        })), () => Task.CompletedTask);
+        await vm.AddAsync(new Todo("seed-local", "本机 Alpha 任务", 1) { Bot = new("Alpha", "local-id", null) });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+
+            // 1. Manually pick remote "Alpha · server-b" from QuickAddBotButton menu under All Todos
+            var botBtn = view.FindControl<Button>("QuickAddBotButton")!;
+            Click(window, botBtn);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var presenter = AssertOpenMenuFlyoutPresenter(window, botBtn.Flyout as MenuFlyout);
+            var remoteOption = presenter.GetVisualDescendants().OfType<MenuItem>()
+                .Single(m => Equals(m.Header, "Alpha · server-b"));
+            Click(window, remoteOption);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal(new BotRef("Alpha", "remote-id", "server-b"), vm.QuickAddBotRef);
+            Assert.Contains("Alpha · server-b", botBtn.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+
+            // 2. Click sidebar "Alpha" focus button (aggregated by name)
+            var alphaFocusBtn = view.FindControl<StackPanel>("BotFocusPanel")!.GetVisualDescendants()
+                .OfType<TextBlock>().Single(t => t.Text == "Alpha").FindAncestorOfType<Button>()!;
+            Click(window, alphaFocusBtn);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal("Alpha", vm.Query.Bot);
+            Assert.Equal(new BotRef("Alpha"), vm.QuickAddBotRef);
+            Assert.DoesNotContain("Alpha · server-b", botBtn.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+            Assert.Contains("Alpha", botBtn.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text));
+
+            // 3. Submit via Enter in QuickAddInput -> must NOT inherit remote-id or server-b
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "侧栏同名聚焦后录入";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+            await vm.RefreshAsync();
+
+            var created = vm.Store.Todos.Single(t => t.Text == "侧栏同名聚焦后录入");
+            Assert.Equal(new BotRef("Alpha"), created.Bot);
+            Assert.Null(created.Bot?.Id);
+            Assert.Null(created.Bot?.Server);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditDialogMissingIdPreservedBotDoesNotShadowCompleteLocalCandidateAndAllowsExplicitUpgrade(bool warmCache)
+    {
+        var external = new FocusTodoStoreRepository(paths);
+        await File.WriteAllTextAsync(paths.StoreFile, """
+            {
+              "schemaVersion": 1,
+              "lists": [{"id": "default", "title": "Focus Todo"}],
+              "todos": [
+                {
+                  "id": "t-legacy-noid",
+                  "text": "缺Id遗留待办",
+                  "createdAt": 1,
+                  "bot": {"name": "Legacy", "server": "server-b", "legacyMeta": "keep-original"}
+                },
+                {
+                  "id": "t-legacy-full",
+                  "text": "完整身份同伴待办",
+                  "createdAt": 2,
+                  "bot": {"name": "Legacy", "id": "legacy-stable-id", "server": "server-b"}
+                }
+              ]
+            }
+            """);
+
+        const string onlineJson = """
+            {"ok":true,"result":{"bots":[
+                {"name":"OnlineOther","id":"other-1","paused":false}
+            ]}}
+            """;
+
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.RefreshAsync();
+        vm.Connect(new(new AsyncCallbackRunner((cmd, _) => cmd switch
+        {
+            "bot list --json" => warmCache ? Task.FromResult(onlineJson) : gate.Task,
+            _ => Task.FromResult("""{"ok":true,"result":{}}""")
+        })), () => Task.CompletedTask);
+
+        if (warmCache)
+        {
+            var warmed = await vm.Bridge!.Catalog.BotsAsync();
+            Assert.Single(warmed);
+            Assert.True(vm.Bridge.Catalog.BotsAsync().IsCompletedSuccessfully);
+        }
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        async Task<(ComboBox BotCombo, TextBlock Hint)> OpenLegacyEditorAsync()
+        {
+            if (!warmCache)
+            {
+                vm.Bridge!.Catalog.ExpireAll();
+                gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+            var row = shell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "t-legacy-noid");
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(shell.Main, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+            edit.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+
+            if (!warmCache)
+            {
+                var loadingHint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+                Assert.True(loadingHint.IsVisible);
+                Assert.Contains("正在刷新", loadingHint.Text);
+                gate.SetResult(onlineJson);
+                await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                shell.Main.UpdateLayout();
+            }
+
+            var combo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+            var hint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+            return (combo, hint);
+        }
+
+        // 1. Both preserved (missing Id) and complete local candidate coexist; unchanged save preserves original binding + Extra
+        var (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        Assert.Contains("不在当前 Orca 列表中", hint.Text);
+        Assert.Equal(
+            ["不绑 Bot", "Legacy · server-b（已保存 · 未在当前列表中）", "OnlineOther · 本机", "Legacy · server-b"],
+            botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray());
+        Assert.Equal(1, botCombo.SelectedIndex);
+        Assert.Equal("Legacy · server-b（已保存 · 未在当前列表中）", botCombo.SelectedItem?.ToString());
+
+        var editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "缺Id遗留待办（未改选）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedUnchanged = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-legacy-noid");
+        Assert.Equal("缺Id遗留待办（未改选）", savedUnchanged.Text);
+        Assert.Equal("Legacy", savedUnchanged.Bot?.Name);
+        Assert.Null(savedUnchanged.Bot?.Id);
+        Assert.Equal("server-b", savedUnchanged.Bot?.Server);
+        Assert.Equal("keep-original", savedUnchanged.Bot?.Extra?["legacyMeta"].GetString());
+
+        // 2. Switching away to OnlineOther and back to preserved option still preserves original binding + Extra
+        (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        botCombo.SelectedIndex = 2;
+        botCombo.SelectedIndex = 1;
+        editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "缺Id遗留待办（选回兼容项）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedBack = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-legacy-noid");
+        Assert.Equal("缺Id遗留待办（选回兼容项）", savedBack.Text);
+        Assert.Equal("Legacy", savedBack.Bot?.Name);
+        Assert.Null(savedBack.Bot?.Id);
+        Assert.Equal("server-b", savedBack.Bot?.Server);
+        Assert.Equal("keep-original", savedBack.Bot?.Extra?["legacyMeta"].GetString());
+
+        // 3. Explicitly choosing the complete local candidate upgrades saved Bot with full Id and Server
+        (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        Assert.Equal("Legacy · server-b", botCombo.Items[3]?.ToString());
+        botCombo.SelectedIndex = 3;
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedUpgraded = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-legacy-noid");
+        Assert.Equal("Legacy", savedUpgraded.Bot?.Name);
+        Assert.Equal("legacy-stable-id", savedUpgraded.Bot?.Id);
+        Assert.Equal("server-b", savedUpgraded.Bot?.Server);
+
+        // 4. Reopening after upgrade deduplicates same-Id local candidate normally
+        (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        Assert.Equal(
+            ["不绑 Bot", "Legacy · server-b（已保存 · 未在当前列表中）", "OnlineOther · 本机"],
+            botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray());
+        Assert.Equal(1, botCombo.SelectedIndex);
+        shell.View.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
     }
 }
