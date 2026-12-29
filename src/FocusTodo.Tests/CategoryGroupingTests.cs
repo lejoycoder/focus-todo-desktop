@@ -246,8 +246,11 @@ public class CategoryGroupingTests : IDisposable
             new CardDropResolution(CardDropActionKind.MoveToCategory, "dev"),
             CategoryGroupProjection.ResolveDropOnCard(def1, dev1, isGroupedOpenView: true, pinNeedsYou: true));
         Assert.Equal(
-            new CardDropResolution(CardDropActionKind.None),
+            new CardDropResolution(CardDropActionKind.MoveToCategory, "dev"),
             CategoryGroupProjection.ResolveDropOnCard(def1, needDev, isGroupedOpenView: true, pinNeedsYou: true));
+        Assert.Equal(
+            new CardDropResolution(CardDropActionKind.None),
+            CategoryGroupProjection.ResolveDropOnCard(def1, needDef, isGroupedOpenView: true, pinNeedsYou: true));
         Assert.Equal(
             new CardDropResolution(CardDropActionKind.Reorder),
             CategoryGroupProjection.ResolveDropOnCard(needDef, needDev, isGroupedOpenView: true, pinNeedsYou: true));

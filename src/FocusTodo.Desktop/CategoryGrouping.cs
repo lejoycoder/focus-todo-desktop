@@ -159,21 +159,15 @@ public static class CategoryGroupProjection
         bool sourcePinned = pinNeedsYou && source.ArchivedAt == null && source.BotItem?.Status == "needs_you";
         bool targetPinned = pinNeedsYou && target.ArchivedAt == null && target.BotItem?.Status == "needs_you";
 
-        if (targetPinned)
-            return sourcePinned ? new(CardDropActionKind.Reorder) : new(CardDropActionKind.None);
+        if (sourcePinned && targetPinned)
+            return new(CardDropActionKind.Reorder);
 
         var sourceList = string.IsNullOrEmpty(source.List) ? "default" : source.List;
         var targetList = string.IsNullOrEmpty(target.List) ? "default" : target.List;
 
-        if (sourcePinned)
-        {
-            return string.Equals(sourceList, targetList, StringComparison.Ordinal)
-                ? new(CardDropActionKind.None)
-                : new(CardDropActionKind.MoveToCategory, targetList);
-        }
+        if (!string.Equals(sourceList, targetList, StringComparison.Ordinal))
+            return new(CardDropActionKind.MoveToCategory, targetList);
 
-        return string.Equals(sourceList, targetList, StringComparison.Ordinal)
-            ? new(CardDropActionKind.Reorder)
-            : new(CardDropActionKind.MoveToCategory, targetList);
+        return new(sourcePinned || targetPinned ? CardDropActionKind.None : CardDropActionKind.Reorder);
     }
 }

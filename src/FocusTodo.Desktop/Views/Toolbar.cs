@@ -806,6 +806,8 @@ public partial class MainView
         Cards.Children.Add(empty);
     }
 
+    private static double CompletedHeaderTopMargin(bool hasOpenItems) => hasOpenItems ? 16 : 6;
+
     private void RenderCompleted(int openCount)
     {
         var allCompleted = vm.Completed.ToList();
@@ -881,7 +883,7 @@ public partial class MainView
         {
             BorderBrush = Paint("BorderHairline"),
             BorderThickness = new Thickness(0, 1, 0, 0),
-            Margin = new Thickness(0, openCount > 0 ? 16 : 6, 0, 4),
+            Margin = new Thickness(0, CompletedHeaderTopMargin(openCount > 0), 0, 4),
             Padding = new Thickness(0, 11, 0, 2),
             Child = Between(header, rightBar)
         };

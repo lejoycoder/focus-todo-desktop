@@ -6736,12 +6736,12 @@ public class ViewTests : IDisposable
                 .Single(b => b.Name == "GroupHeader" &&
                              b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
 
-            void DragControlTo(Control source, Control target)
+            void DragControlTo(Control source, Control target, double startX = 120)
             {
                 Avalonia.Threading.Dispatcher.UIThread.RunJobs();
                 window.UpdateLayout();
                 // Start near the text center of the card (avoid checkbox/buttons on the edges)
-                var start = source.TranslatePoint(new Point(Math.Min(120, source.Bounds.Width * 0.4), source.Bounds.Height * 0.5), window)!.Value;
+                var start = source.TranslatePoint(new Point(Math.Min(startX, source.Bounds.Width * 0.4), source.Bounds.Height * 0.5), window)!.Value;
                 var end = target.TranslatePoint(new Point(Math.Min(120, target.Bounds.Width * 0.4), target.Bounds.Height * 0.5), window)!.Value;
                 window.MouseMove(start);
                 window.MouseDown(start, MouseButton.Left);
@@ -6788,22 +6788,73 @@ public class ViewTests : IDisposable
             Click(window, HeaderOf("产品研发"));
             window.UpdateLayout();
 
-            // 5. Dragging onto "需我决策" pinned group header, a needs_you card, or own category header does NOT trigger illegal move
+            // 5. The pinned header has no category to move into.
             long revBefore = vm.UndoRevision;
             DragControlTo(CardOf("def-1"), HeaderOf("需我决策"));
             await view.DrainAsync();
             Assert.Equal(devId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
             Assert.Equal(revBefore, vm.UndoRevision);
 
+            // Offset the next press so Headless treats it as a new drag after the header drop.
+            DragControlTo(CardOf("def-1"), CardOf("team-need"), startX: 160);
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.Equal(teamId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
+            Assert.Equal("已移动待办", vm.UndoLabel);
+
+            // The pinned card and the category header are both now in the source category.
+            revBefore = vm.UndoRevision;
             DragControlTo(CardOf("def-1"), CardOf("team-need"));
             await view.DrainAsync();
-            Assert.Equal(devId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
-            Assert.Equal(revBefore, vm.UndoRevision);
-
-            DragControlTo(CardOf("def-1"), HeaderOf("产品研发"));
+            DragControlTo(CardOf("def-1"), HeaderOf("团队协作"), startX: 160);
             await view.DrainAsync();
-            Assert.Equal(devId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
+            Assert.Equal(teamId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
             Assert.Equal(revBefore, vm.UndoRevision);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task DragFromDefaultOntoPinnedNeedsYouCardPersistsItsActualCategory()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("研发");
+        var devId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("default-source", "默认待办", 1));
+        await vm.AddAsync(new Todo("dev-decision", "研发决策", 2)
+        {
+            List = devId,
+            BotItem = new("Shirley", 408) { Status = "needs_you", Summary = "待确认" }
+        });
+
+        using var drawer = new DrawerStateMachine(vm.Clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Border CardOf(string id) =>
+                cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id);
+            Point DragPoint(Control card) =>
+                card.TranslatePoint(new Point(120, card.Bounds.Height / 2), window)!.Value;
+
+            var start = DragPoint(CardOf("default-source"));
+            var target = CardOf("dev-decision");
+            var end = DragPoint(target);
+            window.MouseMove(start);
+            window.MouseDown(start, MouseButton.Left);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            Assert.True(target.Opacity < 1, "The pinned card should highlight as a valid drop target.");
+            window.MouseUp(end, MouseButton.Left);
+            await view.DrainAsync();
+
+            var persisted = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.Equal(devId, persisted.Todos.Single(t => t.Id == "default-source").List);
         }
         finally { window.Close(); }
     }

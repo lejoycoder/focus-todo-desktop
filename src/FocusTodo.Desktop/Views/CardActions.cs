@@ -12,7 +12,7 @@ namespace FocusTodo.Desktop.Views;
 public partial class MainView
 {
     private const double CardDragThreshold = 8;
-    private (Border Card, Todo Source, Point Start, bool Dragging, IPointer? Pointer)? cardDrag;
+    private (Todo Source, Point Start, bool Dragging, IPointer? Pointer)? cardDrag;
     private Control? cardDragTarget;
     private WindowBase? cardDragWindow;
 
@@ -164,62 +164,36 @@ public partial class MainView
             e.Pointer.Capture(this);
             if (cardDrag is null) return;
         }
-        var hit = this.InputHitTest(pos) as Visual;
-        var nav = hit?.FindAncestorOfType<Button>(true);
-        Control? target = null;
-        if (nav?.Tag is string targetListId)
+        HighlightCardDragTarget(ResolveCardDrop(drag.Source, pos)?.Target);
+    }
+
+    private (Control Target, CardDropResolution Action)? ResolveCardDrop(Todo source, Point position)
+    {
+        var target = (this.InputHitTest(position) as Visual)?.GetSelfAndVisualAncestors()
+            .OfType<Control>()
+            .FirstOrDefault(control => control is Button { Tag: string or CategoryGroupHeaderTag } or Border { Tag: Todo });
+        var action = target?.Tag switch
         {
-            if (!string.Equals(drag.Source.List ?? "default", targetListId, StringComparison.Ordinal))
-                target = nav;
-        }
-        else if (nav?.Tag is CategoryGroupHeaderTag headerTag)
-        {
-            var resolution = CategoryGroupProjection.ResolveDropOnCategoryHeader(
-                drag.Source, headerTag.Kind, headerTag.ListId);
-            if (resolution.Kind == CardDropActionKind.MoveToCategory)
-                target = nav;
-        }
-        else if (hit?.GetSelfAndVisualAncestors().OfType<Border>()
-            .FirstOrDefault(b => b.Tag is Todo && b != drag.Card) is { Tag: Todo targetTodo } targetCard)
-        {
-            var resolution = CategoryGroupProjection.ResolveDropOnCard(
-                drag.Source, targetTodo, vm.IsGroupedByCategory, vm.PinNeedsYouInGroups);
-            if (resolution.Kind != CardDropActionKind.None)
-                target = targetCard;
-        }
-        HighlightCardDragTarget(target);
+            string listId => CategoryGroupProjection.ResolveDropOnCategoryHeader(source, TodoGroupKind.Category, listId),
+            CategoryGroupHeaderTag header => CategoryGroupProjection.ResolveDropOnCategoryHeader(source, header.Kind, header.ListId),
+            Todo todo => CategoryGroupProjection.ResolveDropOnCard(source, todo, vm.IsGroupedByCategory, vm.PinNeedsYouInGroups),
+            _ => default
+        };
+        return target != null && action.Kind != CardDropActionKind.None ? (target, action) : null;
     }
 
     private void OnCardDragReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (cardDrag is not { } drag) return;
-        var drop = cardDragTarget?.Tag;
-        var wasDragging = drag.Dragging;
         ClearCardDrag();
-        if (!wasDragging) return;
+        if (!drag.Dragging) return;
         e.Handled = true;
 
-        if (drop is string list)
-        {
-            if (!string.Equals(drag.Source.List ?? "default", list, StringComparison.Ordinal))
-                _ = Run(() => vm.MoveAsync(drag.Source, list));
-        }
-        else if (drop is CategoryGroupHeaderTag headerTag)
-        {
-            var resolution = CategoryGroupProjection.ResolveDropOnCategoryHeader(
-                drag.Source, headerTag.Kind, headerTag.ListId);
-            if (resolution.Kind == CardDropActionKind.MoveToCategory && resolution.TargetListId != null)
-                _ = Run(() => vm.MoveAsync(drag.Source, resolution.TargetListId));
-        }
-        else if (drop is Todo todo && todo.Id != drag.Source.Id)
-        {
-            var resolution = CategoryGroupProjection.ResolveDropOnCard(
-                drag.Source, todo, vm.IsGroupedByCategory, vm.PinNeedsYouInGroups);
-            if (resolution.Kind == CardDropActionKind.MoveToCategory && resolution.TargetListId != null)
-                _ = Run(() => vm.MoveAsync(drag.Source, resolution.TargetListId));
-            else if (resolution.Kind == CardDropActionKind.Reorder)
-                _ = Run(() => vm.ReorderAsync(drag.Source, todo));
-        }
+        if (ResolveCardDrop(drag.Source, e.GetPosition(this)) is not { } drop) return;
+        if (drop.Action is { Kind: CardDropActionKind.MoveToCategory, TargetListId: { } listId })
+            _ = Run(() => vm.MoveAsync(drag.Source, listId));
+        else if (drop.Action.Kind == CardDropActionKind.Reorder && drop.Target.Tag is Todo todo)
+            _ = Run(() => vm.ReorderAsync(drag.Source, todo));
     }
 
     private void EnableCardInteractions(Border card, Todo source)
@@ -237,7 +211,7 @@ public partial class MainView
                 !e.GetCurrentPoint(card).Properties.IsLeftButtonPressed ||
                 IsCardInteractiveChild(e.Source as Visual, card)) return;
             ClearCardDrag();
-            cardDrag = (card, source, e.GetPosition(this), false, null);
+            cardDrag = (source, e.GetPosition(this), false, null);
         };
     }
 }

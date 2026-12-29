@@ -66,7 +66,10 @@ public partial class MainView
 
     internal sealed record CategoryGroupHeaderTag(string GroupKey, TodoGroupKind Kind, string? ListId);
 
-    private Button BuildGroupSectionHeader(TodoGroupSection section, bool collapsed, bool isFirst, bool drawerMode)
+    private static double GroupHeaderTopMargin(bool isFirst) => isFirst ? 4 : 12;
+
+    private Button BuildGroupSectionHeader(
+        TodoGroupSection section, bool collapsed, bool isFirst, bool drawerMode, bool interactive = true)
     {
         bool isNeeds = section.Kind == TodoGroupKind.NeedsYou;
         var grid = new Grid
@@ -129,13 +132,17 @@ public partial class MainView
 
         var button = new Button
         {
-            Name = "GroupHeader",
+            Name = interactive ? "GroupHeader" : null,
             Classes = { "group-header" },
             Content = grid,
-            Margin = new Thickness(-4, isFirst ? 4 : 12, -4, 2),
-            Tag = new CategoryGroupHeaderTag(section.GroupKey, section.Kind, section.ListId)
+            Margin = new Thickness(-4, GroupHeaderTopMargin(isFirst), -4, 2),
+            Focusable = interactive,
+            IsHitTestVisible = interactive
         };
         if (isNeeds) button.Classes.Add("needs-you-group-header");
+        if (!interactive) return button;
+
+        button.Tag = new CategoryGroupHeaderTag(section.GroupKey, section.Kind, section.ListId);
         ToolTip.SetTip(button, collapsed
             ? $"展开「{section.Title}」（{section.Items.Count} 项）"
             : $"收起「{section.Title}」");

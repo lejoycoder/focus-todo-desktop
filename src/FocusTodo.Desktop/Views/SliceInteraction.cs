@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
@@ -13,13 +14,22 @@ namespace FocusTodo.Desktop.Views;
 
 public partial class MainView
 {
-    private sealed record SliceGroupAnchor(string GroupKey, IReadOnlyList<string> FollowingGroupKeys);
+    private sealed record SliceGroupAnchor(
+        TodoGroupSection Section, double HeaderHeight, Thickness HeaderMargin, IReadOnlyList<string> FollowingGroupKeys)
+    {
+        public string GroupKey => Section.GroupKey;
+        public double HeaderExtent => HeaderHeight + HeaderMargin.Top + HeaderMargin.Bottom;
+    }
+
+    private sealed record CollapsingGroupHeader(
+        Border Header, double HeaderExtent, Border? TrailingGap, double GapExtent, IReadOnlyList<ActiveSlice> Slices);
 
     private SliceAnimationCoordinator? sliceCoordinator;
     private RightClickSlashRecognizer? slashRecognizer;
     private DispatcherTimer? sliceTimer;
     private readonly Dictionary<string, Border> activeSlotSpacers = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SliceGroupAnchor> sliceGroupAnchors = new(StringComparer.Ordinal);
+    private readonly List<CollapsingGroupHeader> collapsingGroupHeaders = [];
     private readonly HashSet<string> completingIds = new(StringComparer.Ordinal);
     private IPointer? rightSlashPointer;
 
@@ -94,6 +104,7 @@ public partial class MainView
             foreach (var finishedId in sliceGroupAnchors.Keys.Where(id => !liveIds.Contains(id)).ToArray())
                 sliceGroupAnchors.Remove(finishedId);
         }
+        UpdateCollapsingGroupHeaders();
 
         if (anyRemoved)
         {
@@ -150,7 +161,10 @@ public partial class MainView
     {
         bool cancelled = sliceCoordinator?.CancelSlice(todoId) == true;
         if (activeSlotSpacers.Remove(todoId, out var spacer))
+        {
             Cards.Children.Remove(spacer);
+            UpdateCollapsingGroupHeaders();
+        }
         sliceGroupAnchors.Remove(todoId);
 
         foreach (var child in Cards.Children)
@@ -183,6 +197,7 @@ public partial class MainView
         foreach (var spacer in activeSlotSpacers.Values)
             Cards.Children.Remove(spacer);
         activeSlotSpacers.Clear();
+        UpdateCollapsingGroupHeaders();
         sliceGroupAnchors.Clear();
         UpdateComboBadgeVisual();
         SliceOverlay.InvalidateVisual();
@@ -316,7 +331,9 @@ public partial class MainView
                 var nextGroupKeys = new List<string>(Math.Max(0, groups.Count - g - 1));
                 for (int ng = g + 1; ng < groups.Count; ng++)
                     nextGroupKeys.Add(groups[ng].GroupKey);
-                groupAnchor = new SliceGroupAnchor(section.GroupKey, nextGroupKeys);
+                var header = Cards.Children.OfType<Button>().FirstOrDefault(
+                    button => button.Tag is CategoryGroupHeaderTag tag && tag.GroupKey == section.GroupKey);
+                groupAnchor = new SliceGroupAnchor(section, header?.Bounds.Height ?? 0, header?.Margin ?? default, nextGroupKeys);
                 break;
             }
         }
@@ -372,9 +389,79 @@ public partial class MainView
         return spacer;
     }
 
+    private void UpdateCollapsingGroupHeaders()
+    {
+        for (int i = collapsingGroupHeaders.Count - 1; i >= 0; i--)
+        {
+            var group = collapsingGroupHeaders[i];
+            double? remaining = null;
+            foreach (var slice in group.Slices)
+            {
+                if (activeSlotSpacers.ContainsKey(slice.TodoId))
+                    remaining = Math.Max(remaining ?? 0, slice.CurrentState.SlotHeight / slice.Cut.Height);
+            }
+            if (remaining is not { } ratio)
+            {
+                Cards.Children.Remove(group.Header);
+                if (group.TrailingGap != null) Cards.Children.Remove(group.TrailingGap);
+                collapsingGroupHeaders.RemoveAt(i);
+                continue;
+            }
+
+            group.Header.Height = group.HeaderExtent * ratio;
+            group.Header.Opacity = ratio;
+            if (group.TrailingGap != null) group.TrailingGap.Height = group.GapExtent * ratio;
+        }
+    }
+
+    private void AddEmptiedGroupSlices(List<ActiveSlice> slices, double trailingGap)
+    {
+        // Several groups may share the same fallback anchor and empty in a different order than they render.
+        var displayOrder = vm.Store.Lists.Select(list => TodoGroupSection.CategoryGroupKey(list.Id))
+            .Prepend(TodoGroupSection.NeedsYouGroupKey)
+            .Select((key, index) => (key, index))
+            .ToDictionary(pair => pair.key, pair => pair.index, StringComparer.Ordinal);
+        var groups = slices.GroupBy(slice => sliceGroupAnchors.GetValueOrDefault(slice.TodoId)?.GroupKey)
+            .OrderBy(group => group.Key is { } key ? displayOrder.GetValueOrDefault(key, int.MaxValue) : int.MaxValue)
+            .ToArray();
+        for (int i = 0; i < groups.Length; i++)
+        {
+            var group = groups[i];
+            var groupSlices = group.ToArray();
+            if (group.Key == null)
+            {
+                foreach (var slice in groupSlices)
+                    Cards.Children.Add(CreateSlotSpacer(slice));
+                continue;
+            }
+
+            var anchor = sliceGroupAnchors[groupSlices[^1].TodoId];
+            var header = BuildGroupSectionHeader(anchor.Section, collapsed: false, isFirst: false, IsDrawerMode,
+                interactive: false);
+            header.Height = anchor.HeaderHeight;
+            header.Margin = anchor.HeaderMargin;
+            header.VerticalAlignment = VerticalAlignment.Top;
+            var host = new Border
+            {
+                ClipToBounds = true,
+                IsHitTestVisible = false,
+                Child = header
+            };
+            Cards.Children.Add(host);
+            foreach (var slice in groupSlices)
+                Cards.Children.Add(CreateSlotSpacer(slice));
+
+            // The next section's settled top margin is smaller when it becomes the first section.
+            var gap = trailingGap > 0 && i == groups.Length - 1 ? new Border { IsHitTestVisible = false } : null;
+            if (gap != null) Cards.Children.Add(gap);
+            collapsingGroupHeaders.Add(new(host, anchor.HeaderExtent, gap, trailingGap, groupSlices));
+        }
+    }
+
     private void RenderOpenWithActiveSliceSpacers(IReadOnlyList<Todo> openItems)
     {
         activeSlotSpacers.Clear();
+        collapsingGroupHeaders.Clear();
 
         var openIdSet = new HashSet<string>(openItems.Select(t => t.Id), StringComparer.Ordinal);
         if (sliceCoordinator != null && sliceCoordinator.ActiveSlices.Count > 0)
@@ -409,14 +496,19 @@ public partial class MainView
 
             if (sliceCoordinator != null && sliceCoordinator.ActiveSlices.Count > 0)
             {
+                var groupKeyByTodoId = groups
+                    .SelectMany(group => group.Items.Select(todo => (todo.Id, group.GroupKey)))
+                    .ToDictionary(pair => pair.Id, pair => pair.GroupKey, StringComparer.Ordinal);
+
                 foreach (var slice in sliceCoordinator.ActiveSlices)
                 {
                     if (openIdSet.Contains(slice.TodoId) || slice.CurrentState.SlotHeight <= 0.5) continue;
 
+                    var anchor = sliceGroupAnchors.GetValueOrDefault(slice.TodoId);
                     string? cardAnchor = null;
                     foreach (var nextId in slice.FollowingOpenIds)
                     {
-                        if (openIdSet.Contains(nextId))
+                        if (anchor != null && groupKeyByTodoId.GetValueOrDefault(nextId) == anchor.GroupKey)
                         {
                             cardAnchor = nextId;
                             break;
@@ -432,7 +524,7 @@ public partial class MainView
                         continue;
                     }
 
-                    if (sliceGroupAnchors.TryGetValue(slice.TodoId, out var anchor))
+                    if (anchor != null)
                     {
                         if (presentGroupKeys.Contains(anchor.GroupKey))
                         {
@@ -472,8 +564,8 @@ public partial class MainView
                 var section = groups[g];
                 if (beforeGroupHeaderMap != null && beforeGroupHeaderMap.TryGetValue(section.GroupKey, out var leadingGroupSpacers))
                 {
-                    foreach (var slice in leadingGroupSpacers)
-                        Cards.Children.Add(CreateSlotSpacer(slice));
+                    double gap = g == 0 ? GroupHeaderTopMargin(false) - GroupHeaderTopMargin(true) : 0;
+                    AddEmptiedGroupSlices(leadingGroupSpacers, gap);
                 }
 
                 bool collapsed = vm.IsGroupCollapsed(section.GroupKey);
@@ -507,9 +599,10 @@ public partial class MainView
 
             if (overallTailSpacers != null)
             {
-                foreach (var slice in overallTailSpacers)
-                    Cards.Children.Add(CreateSlotSpacer(slice));
+                double gap = groups.Count == 0 ? CompletedHeaderTopMargin(true) - CompletedHeaderTopMargin(false) : 0;
+                AddEmptiedGroupSlices(overallTailSpacers, gap);
             }
+            UpdateCollapsingGroupHeaders();
             return;
         }
 
