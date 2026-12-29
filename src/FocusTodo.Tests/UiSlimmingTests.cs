@@ -24,7 +24,8 @@ public class UiSlimmingTests
         Assert.Null(typeof(AppIconCatalog).GetMethod("GetGeometry", BindingFlags.Public | BindingFlags.Static));
 
         var kinds = Enum.GetValues<AppIconKind>();
-        Assert.Equal(46, kinds.Length);
+        Assert.Equal(47, kinds.Length);
+        Assert.Contains(AppIconKind.CircleAlert, kinds);
 
         foreach (var kind in kinds)
         {

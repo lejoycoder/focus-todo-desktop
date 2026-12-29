@@ -244,10 +244,6 @@ public partial class MainView
 
         Reset.Click += (_, _) => ClearFilters();
         Undo.Click += async (_, _) => await Run(vm.UndoAsync);
-        ToastBar.PointerPressed += (_, e) =>
-        {
-            if ((e.Source as Visual)?.FindAncestorOfType<Button>(true) == null) ToastBar.IsVisible = false;
-        };
     }
 
     private void OnDrawerStateChanged()

@@ -10,7 +10,7 @@ verbatim below.
 ================================================================================
 Source:  https://lucide.dev / https://github.com/lucide-icons/lucide
 License: https://lucide.dev/license (ISC License; Feather-derived icons under MIT)
-Usage:   46 icons embedded as pre-converted Avalonia geometry path data in
+Usage:   47 icons embedded as pre-converted Avalonia geometry path data in
          src/FocusTodo.Desktop/Views/AppIcons.cs (via Lucide.Avalonia 0.2.37).
 
 ISC License
@@ -62,10 +62,10 @@ SOFTWARE.
 ================================================================================
 Source:  https://feathericons.com / https://github.com/feathericons/feather
 License: https://github.com/feathericons/feather/blob/main/LICENSE (MIT License)
-Usage:   Upstream source for Feather-derived icons in the embedded 46-icon
-         subset (including arrow-up-right, check, chevron-down, chevron-right,
-         corner-down-left, download, minus, monitor, moon, plus, search,
-         square, trash, upload, x).
+Usage:   Upstream source for Feather-derived icons in the embedded 47-icon
+         subset (including alert-circle, arrow-up-right, check, chevron-down,
+         chevron-right, corner-down-left, download, minus, monitor, moon, plus,
+         search, square, trash, upload, x).
 
 The MIT License (MIT)
 
@@ -95,7 +95,7 @@ SOFTWARE.
 Source:  https://github.com/dme-compunet/Lucide.Avalonia
 Commit:  eb86308b82d7b559277c9569205933c7dd3e39ba
 License: https://github.com/dme-compunet/Lucide.Avalonia/blob/eb86308b82d7b559277c9569205933c7dd3e39ba/LICENSE (MIT License)
-Usage:   46 pre-converted Avalonia geometry path strings extracted from
+Usage:   47 pre-converted Avalonia geometry path strings extracted from
          icons/lucide-icons.txt and reference rendering structure for AppIcon
          in src/FocusTodo.Desktop/Views/AppIcons.cs.
 
