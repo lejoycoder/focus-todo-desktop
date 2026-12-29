@@ -24,6 +24,8 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     [ObservableProperty] private CompletedTimeScope completedScope = CompletedTimeScope.All;
     [ObservableProperty] private string quickAddDraft = "";
     [ObservableProperty] private string? quickAddBot;
+    [ObservableProperty] private BotRef? quickAddBotRef;
+    private bool syncingQuickAddBot;
     public FocusTodoStore Store { get; private set; } = new();
 
     internal FocusTodoStore SwapMemoryStoreForPreview(FocusTodoStore preview)
@@ -83,6 +85,38 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     public bool CompletedVisible => ShowCompleted || ArchivedOnly || ActiveSmartView is SmartView.Archived or SmartView.TodayDone ||
         Query.Completed != DoneRange.Any || (!string.IsNullOrWhiteSpace(Query.Search) && Completed.Any());
+
+    private static BotRef? NormalizeBotRef(BotRef? bot)
+    {
+        if (bot == null || string.IsNullOrWhiteSpace(bot.Name)) return null;
+        var id = string.IsNullOrWhiteSpace(bot.Id) ? null : bot.Id.Trim();
+        var server = string.IsNullOrWhiteSpace(bot.Server) ? null : bot.Server.Trim();
+        return new BotRef(bot.Name.Trim(), id, server);
+    }
+
+    partial void OnQuickAddBotChanged(string? value)
+    {
+        if (syncingQuickAddBot) return;
+        syncingQuickAddBot = true;
+        try
+        {
+            QuickAddBotRef = string.IsNullOrWhiteSpace(value) ? null : new BotRef(value.Trim());
+        }
+        finally { syncingQuickAddBot = false; }
+    }
+
+    partial void OnQuickAddBotRefChanged(BotRef? value)
+    {
+        if (syncingQuickAddBot) return;
+        syncingQuickAddBot = true;
+        try
+        {
+            var normalized = NormalizeBotRef(value);
+            if (normalized != value) QuickAddBotRef = normalized;
+            QuickAddBot = normalized?.Name;
+        }
+        finally { syncingQuickAddBot = false; }
+    }
 
     partial void OnQueryChanged(TodoQuery? oldValue, TodoQuery newValue)
     {
@@ -193,11 +227,12 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         try
         {
             var list = Query.List;
-            var botName = string.IsNullOrWhiteSpace(QuickAddBot) ? null : QuickAddBot.Trim();
+            var bot = NormalizeBotRef(QuickAddBotRef)
+                ?? (string.IsNullOrWhiteSpace(QuickAddBot) ? null : new BotRef(QuickAddBot.Trim()));
             await AddAsync(new Todo(NewId(), text, Now)
             {
                 List = list,
-                Bot = botName != null ? new BotRef(botName) : null
+                Bot = bot
             });
             if (string.Equals(QuickAddDraft, raw, StringComparison.Ordinal))
                 QuickAddDraft = "";

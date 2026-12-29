@@ -9,6 +9,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using FocusTodo.Core;
+using FocusTodo.Orca;
 
 namespace FocusTodo.Desktop.Views;
 
@@ -287,42 +288,179 @@ public partial class MainView
                 vm.Query.Sort == sort ? AppIconKind.Check : AppIconKind.ArrowUpDown,
                 vm.Query.Sort == sort ? Paint("AccentInk") : null));
 
-    private IEnumerable<object> QuickAddBotOptions()
+    private Control MenuBotDot(string botName) => new Panel
     {
-        yield return MenuOption("不绑 Bot", () => vm.QuickAddBot = null,
-            vm.QuickAddBot == null ? AppIconKind.Check : null,
-            vm.QuickAddBot == null ? Paint("AccentInk") : null);
+        Width = 14,
+        Height = 14,
+        Children =
+        {
+            new Ellipse
+            {
+                Width = 7,
+                Height = 7,
+                Fill = BotDotBrush(botName),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        }
+    };
 
-        var knownBots = RefreshActiveBotsCache().Select(b => b.Name).ToList();
-        if (vm.QuickAddBot is { Length: > 0 } current &&
-            !knownBots.Contains(current, StringComparer.OrdinalIgnoreCase))
-            knownBots.Add(current);
+    private int quickAddBotMenuVersion;
 
-        if (knownBots.Count > 0) yield return new Separator();
-        foreach (var name in knownBots)
+    private MenuFlyout BuildQuickAddBotMenu()
+    {
+        var menu = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight };
+        menu.Items.Clear();
+        bool menuActive = false;
+
+        void Populate(AvailableBot[]? onlineBots)
+        {
+            menu.Items.Clear();
+            foreach (var option in QuickAddBotMenuOptions(onlineBots))
+                menu.Items.Add(option);
+        }
+
+        menu.Opening += (_, _) =>
+        {
+            menuActive = true;
+            var version = ++quickAddBotMenuVersion;
+            if (vm.Bridge == null)
+            {
+                Populate(null);
+                return;
+            }
+
+            var loadTask = vm.Bridge.Catalog.BotsAsync();
+            if (loadTask.IsCompletedSuccessfully)
+            {
+                Populate(loadTask.Result);
+                return;
+            }
+
+            Populate(null);
+            _ = Run(async () =>
+            {
+                try
+                {
+                    var loaded = await loadTask;
+                    if (version == quickAddBotMenuVersion && menuActive)
+                        Populate(loaded);
+                }
+                catch (OperationCanceledException) when (vm.Shutdown.IsCancellationRequested) { }
+                catch
+                {
+                    // Smooth fallback to ActiveBots without surfacing a blocking error toast.
+                }
+            });
+        };
+        menu.Opened += (_, _) => { openMenus++; Interaction(false); };
+        menu.Closed += (_, _) =>
+        {
+            menuActive = false;
+            quickAddBotMenuVersion++;
+            openMenus = Math.Max(0, openMenus - 1);
+            Interaction(false);
+        };
+        return menu;
+    }
+
+    private IEnumerable<object> QuickAddBotMenuOptions(AvailableBot[]? onlineBots)
+    {
+        var currentRef = vm.QuickAddBotRef
+            ?? (string.IsNullOrWhiteSpace(vm.QuickAddBot) ? null : new BotRef(vm.QuickAddBot.Trim()));
+
+        yield return MenuOption("不绑 Bot", () => vm.QuickAddBotRef = null,
+            currentRef == null ? AppIconKind.Check : null,
+            currentRef == null ? Paint("AccentInk") : null);
+
+        var dedupedOnline = onlineBots != null ? DeduplicateOnlineBots(onlineBots) : [];
+        var activeBots = RefreshActiveBotsCache();
+        var fallbackNames = new List<string>();
+        foreach (var active in activeBots)
+        {
+            if (string.IsNullOrWhiteSpace(active.Name)) continue;
+            var name = active.Name.Trim();
+            if (dedupedOnline.Any(b => string.Equals(b.Bot.Name, name, StringComparison.OrdinalIgnoreCase)))
+                continue;
+            if (!fallbackNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+                fallbackNames.Add(name);
+        }
+
+        BotRef? extraCurrent = null;
+        if (currentRef != null)
+        {
+            bool inOnline = dedupedOnline.Any(b => MatchesBotRef(b.Bot, currentRef));
+            bool inFallback = currentRef.Server == null && currentRef.Id == null &&
+                fallbackNames.Contains(currentRef.Name, StringComparer.OrdinalIgnoreCase);
+            if (!inOnline && !inFallback)
+                extraCurrent = currentRef;
+        }
+
+        if (dedupedOnline.Length > 0 || fallbackNames.Count > 0 || extraCurrent != null)
+            yield return new Separator();
+
+        foreach (var entry in dedupedOnline)
+        {
+            var targetBot = entry.Bot;
+            var item = MenuOption(FormatOnlineBotLabel(entry), () => vm.QuickAddBotRef = targetBot);
+            item.Icon = MenuBotDot(targetBot.Name);
+            if (currentRef != null && MatchesBotRef(targetBot, currentRef))
+            {
+                item.FontWeight = FontWeight.SemiBold;
+                item.Foreground = Paint("AccentInk");
+            }
+            yield return item;
+        }
+
+        foreach (var name in fallbackNames)
         {
             var botName = name;
-            var item = MenuOption(botName, () => vm.QuickAddBot = botName);
-            item.Icon = BotDot(botName, 7);
+            var item = MenuOption(botName, () => vm.QuickAddBotRef = new BotRef(botName));
+            item.Icon = MenuBotDot(botName);
+            if (currentRef is { Server: null, Id: null } &&
+                string.Equals(currentRef.Name, botName, StringComparison.OrdinalIgnoreCase))
+            {
+                item.FontWeight = FontWeight.SemiBold;
+                item.Foreground = Paint("AccentInk");
+            }
+            yield return item;
+        }
+
+        if (extraCurrent != null)
+        {
+            var selectedRef = extraCurrent;
+            var server = NormalizeOptional(selectedRef.Server);
+            var label = server == null ? selectedRef.Name : $"{selectedRef.Name} · {server}";
+            var item = MenuOption(label, () => vm.QuickAddBotRef = selectedRef);
+            item.Icon = MenuBotDot(selectedRef.Name);
+            item.FontWeight = FontWeight.SemiBold;
+            item.Foreground = Paint("AccentInk");
             yield return item;
         }
     }
 
     private void RenderQuickAddBotButton()
     {
-        var botName = !string.IsNullOrWhiteSpace(vm.QuickAddBot) ? vm.QuickAddBot : null;
+        var botRef = vm.QuickAddBotRef
+            ?? (string.IsNullOrWhiteSpace(vm.QuickAddBot) ? null : new BotRef(vm.QuickAddBot.Trim()));
         var row = Row(5);
-        if (botName != null)
+        if (botRef != null)
         {
-            row.Children.Add(BotDot(botName, 6.5));
-            var lbl = Label(botName, "InkPrimary", 11.5);
-            lbl.MaxWidth = IsDrawerMode ? 68 : 96;
+            var server = NormalizeOptional(botRef.Server);
+            var display = server == null ? botRef.Name : $"{botRef.Name} · {server}";
+            row.Children.Add(BotDot(botRef.Name, 6.5));
+            var lbl = Label(display, "InkPrimary", 11.5);
+            lbl.MaxWidth = IsDrawerMode
+                ? (server != null ? 92 : 68)
+                : (server != null ? 140 : 96);
             lbl.TextTrimming = TextTrimming.CharacterEllipsis;
             row.Children.Add(lbl);
+            ToolTip.SetTip(QuickAddBotButton, $"新待办默认绑定：{display}");
         }
         else
         {
             row.Children.Add(Label("不绑 Bot", "InkMuted", 11.5));
+            ToolTip.SetTip(QuickAddBotButton, "新待办默认绑定的 Bot");
         }
         row.Children.Add(Icons.Create(AppIconKind.ChevronDown, 11, Paint("InkMuted")));
         QuickAddBotButton.Content = row;

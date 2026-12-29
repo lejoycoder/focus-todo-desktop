@@ -77,7 +77,7 @@ public partial class MainView : UserControl
             SyncQuickAddInput();
             return;
         }
-        if (e.PropertyName == nameof(vm.QuickAddBot))
+        if (e.PropertyName is nameof(vm.QuickAddBot) or nameof(vm.QuickAddBotRef))
         {
             RenderQuickAddBotButton();
             return;
@@ -184,7 +184,7 @@ public partial class MainView : UserControl
     private void SetupQuickAdd()
     {
         SyncQuickAddInput();
-        QuickAddBotButton.Flyout = BuildMenu(QuickAddBotOptions);
+        QuickAddBotButton.Flyout = BuildQuickAddBotMenu();
         QuickAddInput.TextChanged += (_, _) =>
         {
             if (syncingQuickAdd) return;
