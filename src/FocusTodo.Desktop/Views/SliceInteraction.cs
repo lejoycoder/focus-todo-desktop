@@ -29,6 +29,7 @@ public partial class MainView
     private RightClickSlashRecognizer? slashRecognizer;
     private DispatcherTimer? sliceTimer;
     private readonly Dictionary<string, Border> activeSlotSpacers = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, Border> sliceHiddenCards = new(StringComparer.Ordinal);
     private readonly Dictionary<string, SliceGroupAnchor> sliceGroupAnchors = new(StringComparer.Ordinal);
     private readonly List<CollapsingGroupHeader> collapsingGroupHeaders = [];
     private readonly HashSet<string> completingIds = new(StringComparer.Ordinal);
@@ -127,17 +128,17 @@ public partial class MainView
         }
         UpdateCollapsingGroupHeaders();
 
-        if (anyRemoved)
+        if (sliceHiddenCards.Count > 0)
         {
-            foreach (var child in Cards.Children)
+            foreach (var finishedId in sliceHiddenCards.Keys
+                .Where(id => !liveIds.Contains(id) && !completingIds.Contains(id))
+                .ToArray())
             {
-                if (TryExtractTodoCard(child, out var card, out var todo) &&
-                    !liveIds.Contains(todo.Id) && !completingIds.Contains(todo.Id) &&
-                    (card.Opacity < 1.0 || !card.IsHitTestVisible))
-                {
+                var card = sliceHiddenCards[finishedId];
+                sliceHiddenCards.Remove(finishedId);
+                if (!activeEnterRows.ContainsKey(finishedId))
                     card.Opacity = 1.0;
-                    card.IsHitTestVisible = true;
-                }
+                card.IsHitTestVisible = true;
             }
         }
 
@@ -188,14 +189,11 @@ public partial class MainView
         }
         sliceGroupAnchors.Remove(todoId);
 
-        foreach (var child in Cards.Children)
+        if (sliceHiddenCards.Remove(todoId, out var hiddenCard))
         {
-            if (TryExtractTodoCard(child, out var card, out var todo) &&
-                string.Equals(todo.Id, todoId, StringComparison.Ordinal))
-            {
-                card.Opacity = 1.0;
-                card.IsHitTestVisible = true;
-            }
+            if (!activeEnterRows.ContainsKey(todoId))
+                hiddenCard.Opacity = 1.0;
+            hiddenCard.IsHitTestVisible = true;
         }
 
         if (cancelled)
@@ -218,6 +216,13 @@ public partial class MainView
         foreach (var spacer in activeSlotSpacers.Values)
             Cards.Children.Remove(spacer);
         activeSlotSpacers.Clear();
+        foreach (var (id, hiddenCard) in sliceHiddenCards)
+        {
+            if (!activeEnterRows.ContainsKey(id))
+                hiddenCard.Opacity = 1.0;
+            hiddenCard.IsHitTestVisible = true;
+        }
+        sliceHiddenCards.Clear();
         UpdateCollapsingGroupHeaders();
         sliceGroupAnchors.Clear();
         UpdateComboBadgeVisual();
@@ -495,6 +500,7 @@ public partial class MainView
     private void RenderOpenWithActiveSliceSpacers(IReadOnlyList<Todo> openItems)
     {
         activeSlotSpacers.Clear();
+        sliceHiddenCards.Clear();
         collapsingGroupHeaders.Clear();
 
         var openIdSet = new HashSet<string>(openItems.Select(t => t.Id), StringComparer.Ordinal);
@@ -622,6 +628,7 @@ public partial class MainView
                     {
                         card.Opacity = 0;
                         card.IsHitTestVisible = false;
+                        sliceHiddenCards[todo.Id] = card;
                     }
                     AddHairlineRow(WrapEnterRowIfActive(todo, card), i > 0);
                 }
@@ -689,6 +696,7 @@ public partial class MainView
             {
                 card.Opacity = 0;
                 card.IsHitTestVisible = false;
+                sliceHiddenCards[todo.Id] = card;
             }
             AddHairlineRow(WrapEnterRowIfActive(todo, card), hasPreviousRow);
             hasPreviousRow = true;

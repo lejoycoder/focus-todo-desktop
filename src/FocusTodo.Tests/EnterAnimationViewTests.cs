@@ -463,6 +463,225 @@ public class EnterAnimationViewTests : IDisposable
         finally { window.Close(); }
     }
 
+    [AvaloniaTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VisibleNewRowJustAboveToastDoesNotScrollWhileOccludedRowScrollsWithBreathingPadding(
+        bool prefersReducedMotion)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 15, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("后续分类");
+        var laterId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        for (int i = 0; i < 15; i++)
+            await vm.AddAsync(new Todo($"seed-{i}", $"先前待办 {i}", 1000 + i));
+        for (int i = 0; i < 15; i++)
+            await vm.AddAsync(new Todo($"later-{i}", $"后续待办 {i}", 2000 + i) { List = laterId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(prefersReducedMotion) };
+        var window = new Window { Content = view, Width = 1140, Height = 580 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            Assert.True(vm.IsGroupedByCategory);
+            view.Notify("已添加待办");
+            Pump(window);
+
+            var scroller = view.FindControl<ScrollViewer>("Scroller")!;
+            var toast = view.FindControl<Border>("ToastBar")!;
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            var lastDefault = RowOf(view, vm.OpenGroups.First().Items.Last().Id);
+            double toastTop = toast.TranslatePoint(default, scroller)!.Value.Y;
+
+            // 1. Position viewport so the next added row lands fully visible, 5 DIP above ToastBar (inside 14 DIP padding).
+            double futureBottomVisible = lastDefault.TranslatePoint(default, scroller)!.Value.Y + 2 * lastDefault.Bounds.Height + 1;
+            scroller.Offset = new Vector(0, futureBottomVisible - toastTop + 5);
+            Pump(window);
+            double beforeVisible = scroller.Offset.Y;
+            Assert.True(beforeVisible > 0);
+
+            quickInput.Focus();
+            quickInput.Text = "完全可见距Toast5DIP不误滚";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            if (!prefersReducedMotion)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(TodoEnterAnimationCoordinator.TotalDurationMs));
+                view.StepEnterAnimation();
+                Pump(window);
+            }
+
+            var visibleRow = RowOf(view, vm.Open.Single(t => t.Text == "完全可见距Toast5DIP不误滚").Id);
+            double visibleTopAtOldOffset = visibleRow.TranslatePoint(default, scroller)!.Value.Y + scroller.Offset.Y - beforeVisible;
+            double visibleBottomAtOldOffset = visibleTopAtOldOffset + visibleRow.Bounds.Height;
+            Assert.True(visibleTopAtOldOffset > 0);
+            Assert.InRange(toastTop - visibleBottomAtOldOffset, 3, 7);
+            Assert.Equal(beforeVisible, scroller.Offset.Y, precision: 2);
+            Assert.True(quickInput.IsFocused);
+
+            // 2. Position viewport so the next added row lands 6 DIP behind ToastBar -> MUST scroll into view with ~14 DIP breathing room.
+            view.Notify("已添加待办");
+            Pump(window);
+            double futureBottomOccluded = visibleRow.TranslatePoint(default, scroller)!.Value.Y + 2 * visibleRow.Bounds.Height + 1;
+            scroller.Offset = new Vector(0, scroller.Offset.Y + futureBottomOccluded - toastTop - 6);
+            Pump(window);
+            double beforeOccluded = scroller.Offset.Y;
+
+            quickInput.Focus();
+            quickInput.Text = "被Toast遮挡需要带留白滚入";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            if (!prefersReducedMotion)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(TodoEnterAnimationCoordinator.RevealDurationMs));
+                view.StepEnterAnimation();
+                Pump(window);
+            }
+
+            var occludedRow = RowOf(view, vm.Open.Single(t => t.Text == "被Toast遮挡需要带留白滚入").Id);
+            double actualTop = occludedRow.TranslatePoint(default, scroller)!.Value.Y;
+            double actualBottom = actualTop + occludedRow.Bounds.Height;
+            Assert.True(scroller.Offset.Y > beforeOccluded + 10.0,
+                $"Expected occluded row to scroll down, offset {beforeOccluded} -> {scroller.Offset.Y}");
+            Assert.True(actualTop >= 0.0);
+            Assert.InRange(toastTop - actualBottom, 12.0, 16.0);
+            Assert.True(quickInput.IsFocused);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ConsecutiveQuickAddsKeepLatestRowAboveToastAsEarlierRowExpandsAndYieldToManualScroll()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 15, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("后续分类");
+        var laterId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        for (int i = 0; i < 15; i++)
+            await vm.AddAsync(new Todo($"seed-{i}", $"先前待办 {i}", 1000 + i));
+        for (int i = 0; i < 15; i++)
+            await vm.AddAsync(new Todo($"later-{i}", $"后续待办 {i}", 2000 + i) { List = laterId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 580 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            view.Notify("已添加待办");
+            Pump(window);
+
+            var scroller = view.FindControl<ScrollViewer>("Scroller")!;
+            var toast = view.FindControl<Border>("ToastBar")!;
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            var seed = RowOf(view, vm.OpenGroups.First().Items.Last().Id);
+            double firstRevealHeight = Math.Round(seed.Bounds.Height * TodoEnterAnimationCoordinator.Evaluate(45).ExpandProgress);
+            double futureBottom = seed.TranslatePoint(default, scroller)!.Value.Y + 2 * seed.Bounds.Height + 2 + firstRevealHeight;
+            double toastTop = toast.TranslatePoint(default, scroller)!.Value.Y;
+            scroller.Offset = new Vector(0, futureBottom - toastTop + 25);
+            Pump(window);
+            double before = scroller.Offset.Y;
+            Assert.True(before > 0);
+
+            // 1. Add first row, advance 45ms, then add second row.
+            quickInput.Focus();
+            quickInput.Text = "连续录入第一条";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+            Assert.True(quickInput.IsFocused);
+
+            clock.Advance(TimeSpan.FromMilliseconds(45));
+            view.StepEnterAnimation();
+            Pump(window);
+
+            quickInput.Text = "连续录入第二条";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(2, view.ActiveEnterAnimationCount);
+            Assert.Equal(before, scroller.Offset.Y, precision: 2);
+            Assert.True(quickInput.IsFocused);
+
+            var latest = RowOf(view, vm.Open.Single(t => t.Text == "连续录入第二条").Id);
+            var latestHost = Assert.IsType<EnterClipDecorator>(latest.GetVisualParent());
+            double projectedBottom = latestHost.TranslatePoint(default, scroller)!.Value.Y + latestHost.NaturalHeight;
+            Assert.InRange(toastTop - projectedBottom, 15, 35);
+
+            // Advance across expansion frames until both rows finish expanding (45ms + 280ms = 325ms).
+            foreach (int stepMs in new[] { 70, 70, 70, 70 })
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(stepMs));
+                view.StepEnterAnimation();
+                Pump(window);
+
+                double currentBottom = latest.TranslatePoint(default, scroller)!.Value.Y + latest.Bounds.Height;
+                Assert.True(currentBottom <= toastTop,
+                    $"Expected latest row bottom ({currentBottom}) <= ToastBar top ({toastTop}) during expansion.");
+                Assert.True(quickInput.IsFocused);
+            }
+
+            double finalBottom = latest.TranslatePoint(default, scroller)!.Value.Y + latest.Bounds.Height;
+            Assert.True(finalBottom <= toastTop,
+                $"Latest row ends at {finalBottom}, ToastBar starts at {toastTop}, offset {before} -> {scroller.Offset.Y}.");
+            Assert.True(scroller.Offset.Y > before,
+                $"Expected viewport to scroll down once earlier row pushed latest row past ToastBar, offset stayed {scroller.Offset.Y}.");
+            Assert.True(quickInput.IsFocused);
+
+            // Wait for animations to finish cleanly.
+            clock.Advance(TimeSpan.FromMilliseconds(TodoEnterAnimationCoordinator.TotalDurationMs));
+            view.StepEnterAnimation();
+            Pump(window);
+            Assert.Equal(0, view.ActiveEnterAnimationCount);
+
+            // 2. Verify manual user scroll immediately yields auto-scroll during consecutive expansion.
+            view.Notify("已添加待办");
+            Pump(window);
+            var anchor = RowOf(view, vm.OpenGroups.First().Items.Last().Id);
+            double nextFutureBottom = anchor.TranslatePoint(default, scroller)!.Value.Y + 2 * anchor.Bounds.Height + 2 + firstRevealHeight;
+            scroller.Offset = new Vector(0, scroller.Offset.Y + nextFutureBottom - toastTop + 25);
+            Pump(window);
+
+            quickInput.Focus();
+            quickInput.Text = "让权测试第一条";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            clock.Advance(TimeSpan.FromMilliseconds(45));
+            view.StepEnterAnimation();
+            Pump(window);
+
+            quickInput.Text = "让权测试第二条";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            // User scrolls manually away while rows are still expanding.
+            double manualOffset = 120.0;
+            scroller.Offset = new Vector(0, manualOffset);
+            Pump(window);
+
+            clock.Advance(TimeSpan.FromMilliseconds(280));
+            view.StepEnterAnimation();
+            Pump(window);
+            Assert.Equal(manualOffset, scroller.Offset.Y, precision: 2);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public async Task GroupedModeAutoExpandsCollapsedTargetCategoryAndAnimatesNewTodo()
     {
@@ -654,6 +873,187 @@ public class EnterAnimationViewTests : IDisposable
             view.StepSliceAnimations();
             Pump(window);
             Assert.Equal(0, view.ActiveSliceCount);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ExpiringSliceCleanupDoesNotOverwriteOpacityOfDifferentEnteringRow()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 15, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("seed", "待完成旧项", 1000));
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var check = RowOf(view, "seed").GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            Click(window, check);
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(1, view.ActiveSliceCount);
+
+            clock.Advance(TimeSpan.FromMilliseconds(340));
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "正在淡入的新待办";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            var enteringId = vm.Open.Single().Id;
+            var entering = RowOf(view, enteringId);
+
+            // Advance 101ms: old slice expires (441ms > 440ms), new row is mid-fade-in at 101ms.
+            clock.Advance(TimeSpan.FromMilliseconds(101));
+            view.StepEnterAnimation();
+            double inv = 1.0 - (101.0 / 280.0);
+            double expectedOpacity = 1.0 - inv * inv * inv;
+            Assert.Equal(expectedOpacity, entering.Opacity, precision: 4);
+
+            view.StepSliceAnimations();
+
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.True(view.IsEnterAnimationActive(enteringId));
+            Assert.Equal(expectedOpacity, entering.Opacity, precision: 4);
+
+            // Entering row finishes normally at 680ms.
+            clock.Advance(TimeSpan.FromMilliseconds(579));
+            view.StepEnterAnimation();
+            Pump(window);
+            Assert.Equal(0, view.ActiveEnterAnimationCount);
+            Assert.False(view.IsEnterTimerRunning);
+            Assert.Equal(1.0, entering.Opacity, precision: 4);
+            Assert.Null(entering.RenderTransform);
+        }
+        finally { window.Close(); }
+    }
+
+    private sealed class SteppingBoundaryClock : TimeProvider
+    {
+        private long currentTicks;
+        private long? nextReadTicks;
+        public int TimestampReads { get; private set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 29, 15, 0, 0, TimeSpan.Zero);
+
+        public override long GetTimestamp()
+        {
+            TimestampReads++;
+            long value = currentTicks;
+            if (nextReadTicks is { } next)
+            {
+                currentTicks = next;
+                nextReadTicks = null;
+            }
+            return value;
+        }
+
+        public void ResetReadCount() => TimestampReads = 0;
+
+        public void ArmCrossEndOnSecondRead()
+        {
+            currentTicks = TimeSpan.FromMilliseconds(679.99).Ticks;
+            nextReadTicks = TimeSpan.FromMilliseconds(680.0).Ticks;
+            TimestampReads = 0;
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task SingleTickClockBoundaryAt680MsReadsClockOnceAndNeverStrandsTransform()
+    {
+        var clock = new SteppingBoundaryClock();
+        var vm = new MainViewModel(paths, clock);
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "单帧统一取时边界校验";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            var row = RowOf(view, vm.Open.Single().Id);
+            Assert.NotNull(row.RenderTransform);
+
+            // First read returns 679.99ms; a second read within the same tick would cross 680ms.
+            clock.ArmCrossEndOnSecondRead();
+            view.StepEnterAnimation();
+
+            Assert.Equal(1, clock.TimestampReads);
+            Assert.Equal(1, view.ActiveEnterAnimationCount);
+            Assert.True(view.IsEnterTimerRunning);
+            Assert.NotNull(row.RenderTransform);
+
+            // Next tick reads 680ms once and cleanly removes binding, transform, and stops timer.
+            clock.ResetReadCount();
+            view.StepEnterAnimation();
+            int readsOnSecondTick = clock.TimestampReads;
+            Pump(window);
+
+            Assert.Equal(1, readsOnSecondTick);
+            Assert.Equal(0, view.ActiveEnterAnimationCount);
+            Assert.False(view.IsEnterTimerRunning);
+            Assert.Null(row.RenderTransform);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task RevealReaching280MsImmediatelyReleasesClipAndAutoHeightEvenAfter278MsSample()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 15, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var quickInput = view.FindControl<TextBox>("QuickAddInput")!;
+            quickInput.Focus();
+            quickInput.Text = "278ms到280ms收尾释放圆角裁剪";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            await view.DrainAsync();
+            Pump(window);
+
+            var host = Assert.IsType<EnterClipDecorator>(RowOf(view, vm.Open.Single().Id).GetVisualParent());
+
+            clock.Advance(TimeSpan.FromMilliseconds(278));
+            view.StepEnterAnimation();
+            Pump(window);
+            Assert.NotNull(host.Clip);
+
+            clock.Advance(TimeSpan.FromMilliseconds(2));
+            view.StepEnterAnimation();
+            Pump(window);
+            Assert.Null(host.Clip);
+            Assert.True(double.IsNaN(host.Height));
+            Assert.Equal(1.0, host.ExpandProgress);
+
+            // Relayout during remaining glow phase and after 680ms must keep clip cleared.
+            window.Width += 30;
+            Pump(window);
+            Assert.Null(host.Clip);
+
+            clock.Advance(TimeSpan.FromMilliseconds(400));
+            view.StepEnterAnimation();
+            Pump(window);
+            Assert.False(view.IsEnterTimerRunning);
+            Assert.Null(host.Clip);
         }
         finally { window.Close(); }
     }

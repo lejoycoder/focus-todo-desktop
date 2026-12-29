@@ -24,6 +24,27 @@ internal sealed class EnterClipDecorator : Decorator
         set
         {
             double clamped = Math.Clamp(value, 0.0, 1.0);
+            if (clamped >= 1.0)
+            {
+                bool changed = expandProgress < 1.0;
+                expandProgress = 1.0;
+                if (!double.IsNaN(Height))
+                {
+                    Height = double.NaN;
+                    changed = true;
+                }
+                if (Clip != null)
+                {
+                    Clip = null;
+                    changed = true;
+                }
+                if (changed)
+                {
+                    InvalidateMeasure();
+                    InvalidateArrange();
+                }
+                return;
+            }
             if (Math.Abs(expandProgress - clamped) < 1e-6) return;
             expandProgress = clamped;
             InvalidateMeasure();
@@ -102,7 +123,10 @@ public partial class MainView
         {
             if (pendingScrollTodoId == null || Math.Abs(e.OffsetDelta.Y) <= 0.5) return;
             if (lastAutoScrollTargetY is { } targetY && Math.Abs(Scroller.Offset.Y - targetY) <= 1.5)
+            {
+                lastAutoScrollTargetY = null;
                 return;
+            }
             pendingScrollTodoId = null;
             lastAutoScrollTargetY = null;
         };
@@ -233,12 +257,14 @@ public partial class MainView
     {
         if (enterCoordinator == null) return;
 
+        long now = enterCoordinator.CaptureTimestamp();
+
         if (activeEnterRows.Count > 0)
         {
             List<string>? finished = null;
             foreach (var (id, binding) in activeEnterRows)
             {
-                if (enterCoordinator.TrySample(id, out var frame))
+                if (enterCoordinator.TrySample(id, now, out var frame))
                 {
                     ApplyEnterFrame(binding, frame);
                 }
@@ -256,7 +282,7 @@ public partial class MainView
             }
         }
 
-        bool stillActive = enterCoordinator.Step();
+        bool stillActive = enterCoordinator.Step(now);
         if (!stillActive)
             enterTimer?.Stop();
 
@@ -345,13 +371,25 @@ public partial class MainView
         return null;
     }
 
+    private bool HasExpandingEnterRow()
+    {
+        foreach (var binding in activeEnterRows.Values)
+        {
+            if (binding.Host.ExpandProgress < 1.0)
+                return true;
+        }
+        return false;
+    }
+
     private void TryScrollPendingTodoIntoView(bool forceLayout)
     {
-        var targetId = pendingScrollTodoId;
-        if (targetId == null || !this.IsAttachedToVisualTree()) return;
+        if (pendingScrollTodoId == null || !this.IsAttachedToVisualTree()) return;
 
         if (forceLayout)
             (TopLevel.GetTopLevel(this) as Layoutable)?.UpdateLayout();
+
+        var targetId = pendingScrollTodoId;
+        if (targetId == null || !this.IsAttachedToVisualTree()) return;
 
         var rowControl = FindOpenRowContainer(targetId, out double effectiveHeight);
         if (rowControl == null)
@@ -376,24 +414,24 @@ public partial class MainView
                 toastOverlap = (ToastBar.Bounds.Height > 1 ? ToastBar.Bounds.Height : 36.0) + ToastBar.Margin.Bottom;
         }
 
-        double effectiveBottom = Math.Max(AutoScrollTopPadding + 1.0, viewportHeight - toastOverlap - AutoScrollBottomPadding);
+        double unobstructedBottom = Math.Max(1.0, viewportHeight - toastOverlap);
+        double paddedBottom = Math.Max(AutoScrollTopPadding + 1.0, unobstructedBottom - AutoScrollBottomPadding);
         double rowTop = topLeft.Y;
         double currentHeight = Math.Max(rowControl.Bounds.Height, effectiveHeight);
         double rowBottom = rowTop + currentHeight;
 
-        bool isStillExpanding = activeEnterRows.TryGetValue(targetId, out var activeBinding) &&
-            activeBinding.Host.ExpandProgress < 0.999;
+        bool anyRowExpanding = HasExpandingEnterRow();
 
         double deltaY = 0.0;
         if (rowTop < 0.0)
         {
             deltaY = rowTop - AutoScrollTopPadding;
         }
-        else if (rowBottom > effectiveBottom)
+        else if (rowBottom > unobstructedBottom)
         {
-            deltaY = currentHeight > effectiveBottom
+            deltaY = currentHeight > paddedBottom
                 ? rowTop - AutoScrollTopPadding
-                : rowBottom - effectiveBottom;
+                : rowBottom - paddedBottom;
         }
 
         if (Math.Abs(deltaY) > 0.5)
@@ -405,15 +443,10 @@ public partial class MainView
                 lastAutoScrollTargetY = nextY;
                 Scroller.Offset = new Vector(Scroller.Offset.X, nextY);
             }
-            if (!isStillExpanding)
-            {
-                pendingScrollTodoId = null;
-                lastAutoScrollTargetY = null;
-            }
         }
-        else
+
+        if (!anyRowExpanding)
         {
-            // Already completely within unobstructed viewport (including full natural height): never jump.
             pendingScrollTodoId = null;
             lastAutoScrollTargetY = null;
         }

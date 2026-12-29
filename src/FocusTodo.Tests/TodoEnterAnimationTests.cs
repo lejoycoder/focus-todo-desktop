@@ -156,4 +156,61 @@ public class TodoEnterAnimationTests
         Assert.False(coordinator.IsActive("c"));
         Assert.False(coordinator.Step());
     }
+
+    private sealed class CountingBoundaryClock : TimeProvider
+    {
+        private long ticks;
+        private long? nextTicks;
+        public int Reads { get; private set; }
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+        public override DateTimeOffset GetUtcNow() => new(2026, 12, 29, 15, 0, 0, TimeSpan.Zero);
+
+        public override long GetTimestamp()
+        {
+            Reads++;
+            long value = ticks;
+            if (nextTicks is { } next)
+            {
+                ticks = next;
+                nextTicks = null;
+            }
+            return value;
+        }
+
+        public void SetCross680OnSecondRead()
+        {
+            ticks = TimeSpan.FromMilliseconds(679.99).Ticks;
+            nextTicks = TimeSpan.FromMilliseconds(680.0).Ticks;
+            Reads = 0;
+        }
+    }
+
+    [Fact]
+    public void SharedTimestampKeepsSampleAndStepConsistentAcross680MsBoundary()
+    {
+        var clock = new CountingBoundaryClock();
+        var coordinator = new TodoEnterAnimationCoordinator(clock);
+
+        coordinator.Start("first");
+        coordinator.Start("second");
+
+        clock.SetCross680OnSecondRead();
+        long tick1 = coordinator.CaptureTimestamp();
+        Assert.True(coordinator.TrySample("first", tick1, out var frame1));
+        Assert.False(frame1.IsCompleted);
+        Assert.True(coordinator.TrySample("second", tick1, out var frame2));
+        Assert.False(frame2.IsCompleted);
+        Assert.True(coordinator.Step(tick1));
+        Assert.Equal(1, clock.Reads);
+        Assert.Equal(2, coordinator.ActiveCount);
+
+        long tick2 = coordinator.CaptureTimestamp();
+        Assert.False(coordinator.TrySample("first", tick2, out var done1));
+        Assert.True(done1.IsCompleted);
+        Assert.False(coordinator.TrySample("second", tick2, out var done2));
+        Assert.True(done2.IsCompleted);
+        Assert.False(coordinator.Step(tick2));
+        Assert.Equal(2, clock.Reads);
+        Assert.Equal(0, coordinator.ActiveCount);
+    }
 }

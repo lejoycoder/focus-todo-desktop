@@ -66,7 +66,12 @@ public sealed class TodoEnterAnimationCoordinator(TimeProvider clock)
     public bool IsActive(string todoId) =>
         !string.IsNullOrWhiteSpace(todoId) && startTimestamps.ContainsKey(todoId);
 
-    public bool TrySample(string todoId, out TodoEnterFrame frame)
+    public long CaptureTimestamp() => clock.GetTimestamp();
+
+    public bool TrySample(string todoId, out TodoEnterFrame frame) =>
+        TrySample(todoId, clock.GetTimestamp(), out frame);
+
+    public bool TrySample(string todoId, long nowTimestamp, out TodoEnterFrame frame)
     {
         if (string.IsNullOrWhiteSpace(todoId) || !startTimestamps.TryGetValue(todoId, out var startTimestamp))
         {
@@ -74,7 +79,7 @@ public sealed class TodoEnterAnimationCoordinator(TimeProvider clock)
             return false;
         }
 
-        double elapsedMs = Math.Max(0.0, clock.GetElapsedTime(startTimestamp).TotalMilliseconds);
+        double elapsedMs = Math.Max(0.0, clock.GetElapsedTime(startTimestamp, nowTimestamp).TotalMilliseconds);
         frame = Evaluate(elapsedMs);
         if (frame.IsCompleted)
         {
@@ -84,14 +89,16 @@ public sealed class TodoEnterAnimationCoordinator(TimeProvider clock)
         return true;
     }
 
-    public bool Step()
+    public bool Step() => Step(clock.GetTimestamp());
+
+    public bool Step(long nowTimestamp)
     {
         if (startTimestamps.Count == 0) return false;
 
         List<string>? expired = null;
         foreach (var (id, startTimestamp) in startTimestamps)
         {
-            double elapsedMs = Math.Max(0.0, clock.GetElapsedTime(startTimestamp).TotalMilliseconds);
+            double elapsedMs = Math.Max(0.0, clock.GetElapsedTime(startTimestamp, nowTimestamp).TotalMilliseconds);
             if (elapsedMs >= TotalDurationMs)
             {
                 expired ??= [];
