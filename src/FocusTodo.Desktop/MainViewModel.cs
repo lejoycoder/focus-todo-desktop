@@ -273,16 +273,19 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     private int submittingQuickAdd;
 
-    public async Task<bool> SubmitQuickAddAsync()
+    public async Task<bool> SubmitQuickAddAsync() => await SubmitQuickAddItemAsync() != null;
+
+    public async Task<string?> SubmitQuickAddItemAsync()
     {
         var raw = QuickAddDraft;
         var text = raw.Trim();
-        if (string.IsNullOrEmpty(text)) return false;
-        if (Interlocked.CompareExchange(ref submittingQuickAdd, 1, 0) != 0) return false;
+        if (string.IsNullOrEmpty(text)) return null;
+        if (Interlocked.CompareExchange(ref submittingQuickAdd, 1, 0) != 0) return null;
         try
         {
             var list = Query.List;
-            await AddAsync(new Todo(NewId(), text, Now)
+            var id = NewId();
+            await AddAsync(new Todo(id, text, Now)
             {
                 List = list,
                 Bot = QuickAddBotRef
@@ -290,7 +293,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
             if (string.Equals(QuickAddDraft, raw, StringComparison.Ordinal))
                 QuickAddDraft = "";
             if (ActiveSmartView != SmartView.All) SelectSmartView(SmartView.All);
-            return true;
+            return id;
         }
         finally { Volatile.Write(ref submittingQuickAdd, 0); }
     }
@@ -374,6 +377,13 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     {
         if (!collapsedGroups.Add(groupKey)) collapsedGroups.Remove(groupKey);
         OnPropertyChanged(nameof(IsGroupCollapsed));
+    }
+
+    public bool ExpandGroup(string groupKey)
+    {
+        if (!collapsedGroups.Remove(groupKey)) return false;
+        OnPropertyChanged(nameof(IsGroupCollapsed));
+        return true;
     }
 
     public Task ToggleGroupByCategoryAsync() =>

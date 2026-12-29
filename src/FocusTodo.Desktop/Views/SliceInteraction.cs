@@ -39,6 +39,7 @@ public partial class MainView
     internal bool OwnsSoundPlayer { get; set; }
 
     public int ActiveSliceCount => sliceCoordinator?.ActiveSlices.Count ?? 0;
+    internal IReadOnlyList<ActiveSlice> ActiveSlices => sliceCoordinator?.ActiveSlices ?? [];
 
     private bool ShouldShowSliceVisuals =>
         vm.Settings.CompleteSliceAnimationEnabled && !MotionPreference.PrefersReducedMotion;
@@ -68,6 +69,25 @@ public partial class MainView
         {
             if (e.Source == ListHostGrid) CancelRightSlash();
         }, RoutingStrategies.Bubble, handledEventsToo: true);
+    }
+
+    private static bool TryExtractTodoCard(Control child, out Border card, out Todo todo)
+    {
+        if (child is Border direct && direct.Tag is Todo directTodo)
+        {
+            card = direct;
+            todo = directTodo;
+            return true;
+        }
+        if (child is EnterClipDecorator { Child: Border wrapped } && wrapped.Tag is Todo wrappedTodo)
+        {
+            card = wrapped;
+            todo = wrappedTodo;
+            return true;
+        }
+        card = null!;
+        todo = null!;
+        return false;
     }
 
     public void StepSliceAnimations()
@@ -111,7 +131,7 @@ public partial class MainView
         {
             foreach (var child in Cards.Children)
             {
-                if (child is Border card && card.Tag is Todo todo &&
+                if (TryExtractTodoCard(child, out var card, out var todo) &&
                     !liveIds.Contains(todo.Id) && !completingIds.Contains(todo.Id) &&
                     (card.Opacity < 1.0 || !card.IsHitTestVisible))
                 {
@@ -170,7 +190,7 @@ public partial class MainView
 
         foreach (var child in Cards.Children)
         {
-            if (child is Border card && card.Tag is Todo todo &&
+            if (TryExtractTodoCard(child, out var card, out var todo) &&
                 string.Equals(todo.Id, todoId, StringComparison.Ordinal))
             {
                 card.Opacity = 1.0;
@@ -233,6 +253,9 @@ public partial class MainView
 
         try
         {
+            // Cancel any in-flight enter animation and restore full natural height/opacity/background before capturing slice bitmap.
+            CancelEnterForTodo(item.Id, forceLayout: true);
+
             // Sound is independently gated by CompleteSliceSoundEnabled (even when animation is off / reduced motion).
             SoundPlayer.PlayIfEnabled(vm.Settings.CompleteSliceSoundEnabled);
 
@@ -475,6 +498,7 @@ public partial class MainView
         collapsingGroupHeaders.Clear();
 
         var openIdSet = new HashSet<string>(openItems.Select(t => t.Id), StringComparer.Ordinal);
+        BeginEnterRenderPass(openIdSet);
         if (sliceCoordinator != null && sliceCoordinator.ActiveSlices.Count > 0)
         {
             var reopenedIds = sliceCoordinator.ActiveSlices
@@ -599,7 +623,7 @@ public partial class MainView
                         card.Opacity = 0;
                         card.IsHitTestVisible = false;
                     }
-                    AddHairlineRow(card, i > 0);
+                    AddHairlineRow(WrapEnterRowIfActive(todo, card), i > 0);
                 }
 
                 if (groupTailMap != null && groupTailMap.TryGetValue(section.GroupKey, out var tailGroupSpacers))
@@ -666,7 +690,7 @@ public partial class MainView
                 card.Opacity = 0;
                 card.IsHitTestVisible = false;
             }
-            AddHairlineRow(card, hasPreviousRow);
+            AddHairlineRow(WrapEnterRowIfActive(todo, card), hasPreviousRow);
             hasPreviousRow = true;
         }
 
@@ -803,12 +827,13 @@ public partial class MainView
         var viewportRect = new Rect(viewport.X, viewport.Y, viewport.Width, viewport.Height);
         foreach (var child in Cards.Children)
         {
-            if (child is not Border card || card.Tag is not Todo todo) continue;
-            if (card.Bounds.Width < 2 || card.Bounds.Height < 2) continue;
-            var pt = card.TranslatePoint(new Point(0, 0), SliceOverlay);
+            if (!TryExtractTodoCard(child, out var card, out var todo)) continue;
+            var hitControl = child is EnterClipDecorator ? child : card;
+            if (hitControl.Bounds.Width < 2 || hitControl.Bounds.Height < 2) continue;
+            var pt = hitControl.TranslatePoint(new Point(0, 0), SliceOverlay);
             if (pt is not { } origin) continue;
 
-            var fullRect = new Rect(origin.X, origin.Y, card.Bounds.Width, card.Bounds.Height);
+            var fullRect = new Rect(origin.X, origin.Y, hitControl.Bounds.Width, hitControl.Bounds.Height);
             var visibleRect = fullRect.Intersect(viewportRect);
             if (visibleRect.Width < 1 || visibleRect.Height < 1) continue;
 

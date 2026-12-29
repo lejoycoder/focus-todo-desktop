@@ -120,6 +120,7 @@ public partial class MainView
         DetachCardDragWindow();
         ClearCardDrag();
         CancelAllSliceEffects();
+        CancelAllEnterEffects();
         base.OnDetachedFromVisualTree(e);
     }
 

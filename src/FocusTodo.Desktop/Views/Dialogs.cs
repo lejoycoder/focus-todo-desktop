@@ -1029,7 +1029,11 @@ public partial class MainView
                     Priority = (priority.SelectedItem as PriorityOption)?.Value is string pVal && pVal != "none" ? pVal : null,
                     Bot = resolvedBot
                 };
-                if (item == null) await vm.AddAsync(edited);
+                if (item == null)
+                {
+                    await vm.AddAsync(edited);
+                    OnInteractiveTodoAdded(edited.Id);
+                }
                 else await vm.UpdateAsync(item, edited);
             },
             focus: input,

@@ -65,6 +65,7 @@
           <!-- Quiet Ink Ledger Dark Accents & Semantic Tokens -->
           <SolidColorBrush x:Key="AccentInk" Color="#4E8CFF"/>
           <SolidColorBrush x:Key="AccentSoftBg" Color="#244E8CFF"/>
+          <SolidColorBrush x:Key="EnterGlowBg" Color="#384E8CFF"/>
           <SolidColorBrush x:Key="BrandPrimary" Color="#4E8CFF"/>
           <SolidColorBrush x:Key="BrandPrimaryHover" Color="#6099FF"/>
           <SolidColorBrush x:Key="BrandPrimaryPressed" Color="#3B79EB"/>
@@ -235,6 +236,7 @@
           <!-- Quiet Ink Ledger Light Accents & Semantic Tokens -->
           <SolidColorBrush x:Key="AccentInk" Color="#2563EB"/>
           <SolidColorBrush x:Key="AccentSoftBg" Color="#1A2563EB"/>
+          <SolidColorBrush x:Key="EnterGlowBg" Color="#242563EB"/>
           <SolidColorBrush x:Key="BrandPrimary" Color="#2563EB"/>
           <SolidColorBrush x:Key="BrandPrimaryHover" Color="#1D4ED8"/>
           <SolidColorBrush x:Key="BrandPrimaryPressed" Color="#1E40AF"/>
