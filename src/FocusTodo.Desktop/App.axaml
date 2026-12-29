@@ -103,6 +103,26 @@
           <SolidColorBrush x:Key="PriNoneBg" Color="#0EFFFFFF"/>
           <SolidColorBrush x:Key="PriNoneBorder" Color="#1DFFFFFF"/>
 
+          <!-- Category Semantic Tokens (Dark, Collision-Free with Red/Orange/Amber) -->
+          <SolidColorBrush x:Key="CatSlateInk" Color="#94A3B8"/>
+          <SolidColorBrush x:Key="CatSlateBg" Color="#1F94A3B8"/>
+          <SolidColorBrush x:Key="CatSlateBorder" Color="#4794A3B8"/>
+          <SolidColorBrush x:Key="CatIndigoInk" Color="#9DA7FC"/>
+          <SolidColorBrush x:Key="CatIndigoBg" Color="#21818CF8"/>
+          <SolidColorBrush x:Key="CatIndigoBorder" Color="#4A818CF8"/>
+          <SolidColorBrush x:Key="CatTealInk" Color="#4CD3C2"/>
+          <SolidColorBrush x:Key="CatTealBg" Color="#1F2DD4BF"/>
+          <SolidColorBrush x:Key="CatTealBorder" Color="#472DD4BF"/>
+          <SolidColorBrush x:Key="CatEmeraldInk" Color="#57D19A"/>
+          <SolidColorBrush x:Key="CatEmeraldBg" Color="#1F34D399"/>
+          <SolidColorBrush x:Key="CatEmeraldBorder" Color="#4734D399"/>
+          <SolidColorBrush x:Key="CatSkyInk" Color="#5EC2F3"/>
+          <SolidColorBrush x:Key="CatSkyBg" Color="#1F38BDF8"/>
+          <SolidColorBrush x:Key="CatSkyBorder" Color="#4738BDF8"/>
+          <SolidColorBrush x:Key="CatPlumInk" Color="#D5A1E2"/>
+          <SolidColorBrush x:Key="CatPlumBg" Color="#21BA7FD0"/>
+          <SolidColorBrush x:Key="CatPlumBorder" Color="#4ABA7FD0"/>
+
           <!-- Semi.Avalonia Cobalt Overrides (Dark) -->
           <SolidColorBrush x:Key="CheckBoxCheckedDefaultBackground" Color="#4E8CFF"/>
           <SolidColorBrush x:Key="CheckBoxCheckedDefaultBorderBrush" Color="#4E8CFF"/>
@@ -252,6 +272,26 @@
           <SolidColorBrush x:Key="PriNoneDot" Color="#8C95A6"/>
           <SolidColorBrush x:Key="PriNoneBg" Color="#0A0F172A"/>
           <SolidColorBrush x:Key="PriNoneBorder" Color="#1A0F172A"/>
+
+          <!-- Category Semantic Tokens (Light, Collision-Free with Red/Orange/Amber) -->
+          <SolidColorBrush x:Key="CatSlateInk" Color="#475569"/>
+          <SolidColorBrush x:Key="CatSlateBg" Color="#1C64748B"/>
+          <SolidColorBrush x:Key="CatSlateBorder" Color="#4564748B"/>
+          <SolidColorBrush x:Key="CatIndigoInk" Color="#4338CA"/>
+          <SolidColorBrush x:Key="CatIndigoBg" Color="#1C4F46E5"/>
+          <SolidColorBrush x:Key="CatIndigoBorder" Color="#474F46E5"/>
+          <SolidColorBrush x:Key="CatTealInk" Color="#0F766E"/>
+          <SolidColorBrush x:Key="CatTealBg" Color="#1C0D9488"/>
+          <SolidColorBrush x:Key="CatTealBorder" Color="#470D9488"/>
+          <SolidColorBrush x:Key="CatEmeraldInk" Color="#047857"/>
+          <SolidColorBrush x:Key="CatEmeraldBg" Color="#1C059669"/>
+          <SolidColorBrush x:Key="CatEmeraldBorder" Color="#47059669"/>
+          <SolidColorBrush x:Key="CatSkyInk" Color="#0369A1"/>
+          <SolidColorBrush x:Key="CatSkyBg" Color="#1C0284C7"/>
+          <SolidColorBrush x:Key="CatSkyBorder" Color="#470284C7"/>
+          <SolidColorBrush x:Key="CatPlumInk" Color="#7E3E8C"/>
+          <SolidColorBrush x:Key="CatPlumBg" Color="#1C8A4B9A"/>
+          <SolidColorBrush x:Key="CatPlumBorder" Color="#478A4B9A"/>
 
           <!-- Semi.Avalonia Cobalt Overrides (Light) -->
           <SolidColorBrush x:Key="CheckBoxCheckedDefaultBackground" Color="#2563EB"/>
@@ -500,6 +540,52 @@
     <Style Selector="Button.ghost.selected">
       <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
       <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+
+    <!-- Cross-Category Grouping Toggle Pill -->
+    <Style Selector="Button.group-toggle">
+      <Setter Property="Height" Value="26"/>
+      <Setter Property="MinHeight" Value="24"/>
+      <Setter Property="Padding" Value="9,0"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderLine}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkSecondary}"/>
+      <Setter Property="FontSize" Value="12"/>
+      <Setter Property="FontWeight" Value="Medium"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.group-toggle:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderHover}"/>
+      <Setter Property="Foreground" Value="{DynamicResource InkPrimary}"/>
+    </Style>
+    <Style Selector="Button.group-toggle.selected">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentBorder}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+    <Style Selector="Button.group-toggle.selected:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgSelected}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource AccentInk}"/>
+      <Setter Property="Foreground" Value="{DynamicResource AccentInk}"/>
+    </Style>
+
+    <!-- Collapsible Category / Needs-You Section Header -->
+    <Style Selector="Button.group-header">
+      <Setter Property="MinHeight" Value="30"/>
+      <Setter Property="Padding" Value="4,5"/>
+      <Setter Property="CornerRadius" Value="{StaticResource RadiusCompact}"/>
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="HorizontalAlignment" Value="Stretch"/>
+      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
+      <Setter Property="Cursor" Value="Hand"/>
+    </Style>
+    <Style Selector="Button.group-header:pointerover /template/ ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource BgHover}"/>
     </Style>
 
     <!-- Compact Mini Select Pill (Inline Quick-Add Bot Picker) -->

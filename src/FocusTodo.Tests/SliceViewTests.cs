@@ -696,4 +696,111 @@ public class SliceViewTests : IDisposable
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public async Task GroupedModeSliceAnimationAnchorsSpacersInsideGroupAndCollapsesLastItemCleanly()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("产品研发");
+        var devId = vm.CurrentList;
+        await vm.CreateListAsync("团队协作");
+        var teamId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("def-1", "默认组第一条", 1000));
+        await vm.AddAsync(new Todo("def-2", "默认组第二条", 2000));
+        await vm.AddAsync(new Todo("dev-only", "研发组唯一一条", 3000) { List = devId });
+        await vm.AddAsync(new Todo("team-1", "协作组第一条", 4000) { List = teamId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            int IndexOfCard(string id) => cards.Children.IndexOf(
+                cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id));
+            int IndexOfSpacer(string id) => cards.Children.IndexOf(
+                cards.Children.OfType<Border>().Single(b => b.Tag as string == id));
+            int IndexOfHeader(string title) => cards.Children.IndexOf(
+                cards.Children.OfType<Button>().Single(b => b.Name == "GroupHeader" &&
+                    b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title)));
+
+            // 1. Checkbox-complete def-1 (first of 2 items in default group):
+            // spacer must stay strictly inside default group (after Focus Todo header, before def-2 & 产品研发 header).
+            var def1Check = cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "def-1")
+                .GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            Click(window, def1Check);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(1, view.ActiveSliceCount);
+            int defHeaderIdx = IndexOfHeader("Focus Todo");
+            int def1SpacerIdx = IndexOfSpacer("def-1");
+            int def2Idx = IndexOfCard("def-2");
+            int devHeaderIdx = IndexOfHeader("产品研发");
+            Assert.True(defHeaderIdx < def1SpacerIdx && def1SpacerIdx < def2Idx && def2Idx < devHeaderIdx,
+                $"Expected def-1 spacer inside default group: header={defHeaderIdx}, spacer={def1SpacerIdx}, def2={def2Idx}, devHeader={devHeaderIdx}");
+
+            // Mid-collapse shrinks spacer smoothly; end removes it completely.
+            var initialHeight = cards.Children.OfType<Border>().Single(b => b.Tag as string == "def-1").Height;
+            clock.Advance(TimeSpan.FromMilliseconds(310));
+            view.StepSliceAnimations();
+            var midHeight = cards.Children.OfType<Border>().Single(b => b.Tag as string == "def-1").Height;
+            Assert.True(midHeight > 0 && midHeight < initialHeight, $"Expected shrinking spacer: initial={initialHeight}, mid={midHeight}");
+
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+
+            // 2. Right-drag slash dev-only (the LAST and ONLY item in 产品研发):
+            // spacer must sit between def-2 and 团队协作 header (never jump inside 团队协作!), then vanish with zero ghost slot.
+            var devCard = cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "dev-only");
+            var leftPt = devCard.TranslatePoint(new Point(40, devCard.Bounds.Height * 0.5), window)!.Value;
+            var rightPt = devCard.TranslatePoint(new Point(240, devCard.Bounds.Height * 0.5), window)!.Value;
+            window.MouseDown(leftPt, MouseButton.Right);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(rightPt, RawInputModifiers.RightMouseButton);
+            window.MouseUp(rightPt, MouseButton.Right);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(1, view.ActiveSliceCount);
+            Assert.True(vm.Store.Todos.Single(t => t.Id == "dev-only").Done);
+            int def2AfterIdx = IndexOfCard("def-2");
+            int devSpacerIdx = IndexOfSpacer("dev-only");
+            int teamHeaderIdx = IndexOfHeader("团队协作");
+            int teamCardIdx = IndexOfCard("team-1");
+            Assert.True(def2AfterIdx < devSpacerIdx && devSpacerIdx < teamHeaderIdx && teamHeaderIdx < teamCardIdx,
+                $"Expected dev-only spacer before team header: def2={def2AfterIdx}, spacer={devSpacerIdx}, teamHeader={teamHeaderIdx}, teamCard={teamCardIdx}");
+
+            clock.Advance(TimeSpan.FromMilliseconds(SliceAnimationEngine.TotalDurationMs + 30));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+
+            // 3. Complete last item in the last group (team-1) -> collapses cleanly without crash or ghost spacer.
+            var teamCheck = cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "team-1")
+                .GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            Click(window, teamCheck);
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(1, view.ActiveSliceCount);
+            Assert.True(IndexOfSpacer("team-1") > IndexOfCard("def-2"));
+
+            clock.Advance(TimeSpan.FromMilliseconds(SliceAnimationEngine.TotalDurationMs + 30));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+        }
+        finally { window.Close(); }
+    }
 }

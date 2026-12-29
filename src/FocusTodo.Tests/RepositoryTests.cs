@@ -484,4 +484,38 @@ public class RepositoryTests : IDisposable
         Assert.False(reloadedOff.CompleteSliceAnimationEnabled);
         Assert.False(reloadedOff.CompleteSliceSoundEnabled);
     }
+
+    [Fact]
+    public async Task GroupByCategoryDefaultsToTruePersistsInDesktopSettingsAndHandlesLegacyConfig()
+    {
+        var store = new DesktopSettingsStore(paths);
+        var fresh = await store.ReadAsync();
+        Assert.True(fresh.GroupByCategory);
+
+        // Legacy v2 config missing groupByCategory falls back to true and preserves unknown fields.
+        await File.WriteAllTextAsync(paths.SettingsFile, """
+            {
+              "settingsVersion": 2,
+              "defaultWindowMode": "desktop",
+              "theme": "dark",
+              "customLegacyFlag": 42
+            }
+            """);
+        var legacy = await store.ReadAsync();
+        Assert.True(legacy.GroupByCategory);
+        Assert.Equal(42, legacy.Extra!["customLegacyFlag"].GetInt32());
+
+        // Persisting false writes only to desktop-settings.json and never creates store.json.
+        await store.SaveAsync(legacy with { GroupByCategory = false });
+        var reloadedFalse = await store.ReadAsync();
+        Assert.False(reloadedFalse.GroupByCategory);
+        Assert.Equal(42, reloadedFalse.Extra!["customLegacyFlag"].GetInt32());
+        Assert.False(File.Exists(paths.StoreFile));
+        Assert.Contains("\"groupByCategory\": false", await File.ReadAllTextAsync(paths.SettingsFile));
+
+        // Persisting back to true round-trips cleanly.
+        await store.SaveAsync(reloadedFalse with { GroupByCategory = true });
+        var reloadedTrue = await store.ReadAsync();
+        Assert.True(reloadedTrue.GroupByCategory);
+    }
 }

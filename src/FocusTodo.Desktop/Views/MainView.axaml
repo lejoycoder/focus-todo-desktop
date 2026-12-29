@@ -139,12 +139,16 @@
             BorderBrush="{DynamicResource BorderLine}"
             BorderThickness="0,0,0,1"
             Padding="10,6">
-      <Grid ColumnDefinitions="*,Auto">
+      <Grid ColumnDefinitions="*,Auto,Auto">
         <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
           <StackPanel x:Name="DrawerViewPills" Orientation="Horizontal" Spacing="4"/>
         </ScrollViewer>
-        <Button Grid.Column="1" x:Name="DrawerViewSelector" Classes="icon" Width="26" Height="26"
-                Margin="4,0,0,0" ToolTip.Tip="全部视图与分类">
+        <Button Grid.Column="1" x:Name="DrawerGroupByCategoryToggle" Classes="icon" Width="26" Height="26"
+                Margin="4,0,0,0" IsVisible="False" ToolTip.Tip="按分类分组">
+          <views:AppIcon Kind="Folders" Size="14" StrokeWidth="1.75"/>
+        </Button>
+        <Button Grid.Column="2" x:Name="DrawerViewSelector" Classes="icon" Width="26" Height="26"
+                Margin="2,0,0,0" ToolTip.Tip="全部视图与分类">
           <views:AppIcon Kind="ChevronDown" Size="14" StrokeWidth="1.8"/>
         </Button>
       </Grid>
@@ -299,8 +303,12 @@
               </StackPanel>
             </Border>
           </StackPanel>
-          <Button Grid.Column="1" x:Name="ClearBotFocusButton" Classes="ghost" IsVisible="False"
-                  Content="显示全部 Bot" VerticalAlignment="Center"/>
+          <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+            <Button x:Name="GroupByCategoryToggle" Classes="group-toggle" IsVisible="False"
+                    VerticalAlignment="Center"/>
+            <Button x:Name="ClearBotFocusButton" Classes="ghost" IsVisible="False"
+                    Content="显示全部 Bot" VerticalAlignment="Center"/>
+          </StackPanel>
         </Grid>
 
         <!-- Row 2: Active Filter Pill & Completion Range Banner -->

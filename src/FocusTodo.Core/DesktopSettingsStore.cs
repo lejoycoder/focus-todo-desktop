@@ -38,6 +38,7 @@ public sealed record DesktopSettings : Extensible
     public bool DueReminders { get; init; } = true;
     public bool CompleteSliceAnimationEnabled { get; init; } = true;
     public bool CompleteSliceSoundEnabled { get; init; } = true;
+    public bool GroupByCategory { get; init; } = true;
 }
 
 public sealed class DesktopSettingsStore(StorePaths paths)
