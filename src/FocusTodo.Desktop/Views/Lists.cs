@@ -39,11 +39,7 @@ public partial class MainView
         {
             var current = list;
             var left = Row(9);
-            left.Children.Add(new Ellipse
-            {
-                Width = 8, Height = 8, Fill = Paint(CategoryColorKey(current.Id)),
-                VerticalAlignment = VerticalAlignment.Center
-            });
+            left.Children.Add(Icons.Create(CategoryIconKind(current.Id), 14.5, Paint(CategoryToneFor(current.Id).InkKey)));
             var title = Label(current.Title, "InkPrimary", 13.5);
             title.TextTrimming = TextTrimming.CharacterEllipsis;
             left.Children.Add(title);

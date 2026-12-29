@@ -6316,4 +6316,665 @@ public class ViewTests : IDisposable
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public void CategoryThemeTokensExistInDarkAndLightWithoutCollidingWithRedOrAmber()
+    {
+        var app = Application.Current!;
+        var tones = new[] { CategoryPalette.DefaultTone }.Concat(CategoryPalette.CustomTones).ToArray();
+        Assert.Equal(6, tones.Length);
+
+        foreach (var variant in new[] { ThemeVariant.Dark, ThemeVariant.Light })
+        {
+            var amber = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(app.FindResource(variant, "AmberInk")).Color;
+            var red = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(app.FindResource(variant, "RedInk")).Color;
+            var urgent = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(app.FindResource(variant, "PriUrgentInk")).Color;
+            var high = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(app.FindResource(variant, "PriHighInk")).Color;
+
+            foreach (var tone in tones)
+            {
+                var ink = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(app.FindResource(variant, tone.InkKey)).Color;
+                var bg = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(app.FindResource(variant, tone.BgKey)).Color;
+                var border = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(app.FindResource(variant, tone.BorderKey)).Color;
+
+                Assert.Equal(255, ink.A);
+                Assert.InRange(bg.A, 22, 42);       // ~9–16% subtle fill
+                Assert.InRange(border.A, 60, 84);   // ~24–33% light border
+
+                Assert.NotEqual(amber, ink);
+                Assert.NotEqual(red, ink);
+                Assert.NotEqual(urgent, ink);
+                Assert.NotEqual(high, ink);
+                // Ensure none of the category inks sit in red/orange/amber warmth (R strongly dominating B & G).
+                Assert.False(ink.R > ink.B + 45 && ink.R >= ink.G,
+                    $"Category tone {tone.InkKey} in {variant} looks too warm/red-amber: {ink}");
+            }
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task FlatCrossCategoryViewRendersSixPixelIconBadgesForDefaultAndCustomWithUnifiedColorsAcrossApp()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.SaveSettingsAsync(vm.Settings with { GroupByCategory = false });
+
+        // Single-category store must NOT show redundant inline category badge.
+        await vm.AddAsync(new Todo("solo", "单分类无徽章", 1));
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<Border>(), b => b.Name == "CategoryBadge");
+
+            // Add 2 custom categories and todos across default + custom lists.
+            await vm.CreateListAsync("产品研发");
+            var devId = vm.CurrentList;
+            await vm.CreateListAsync("团队协作");
+            var teamId = vm.CurrentList;
+            vm.SelectSmartView(SmartView.All);
+
+            await vm.AddAsync(new Todo("dev-todo", "研发待办", 2) { List = devId });
+            await vm.AddAsync(new Todo("team-todo", "协作待办", 3) { List = teamId });
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Avalonia.Media.Color ExpectedColor(string key) =>
+                Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(
+                    Application.Current!.FindResource(Application.Current!.ActualThemeVariant, key)).Color;
+
+            // Every card (INCLUDING default!) has a 6px bordered icon badge with unified palette color.
+            foreach (var (todoId, listId, expectedTitle, expectedIcon) in new[]
+            {
+                ("solo", "default", "Focus Todo", AppIconKind.Inbox),
+                ("dev-todo", devId, "产品研发", AppIconKind.Folder),
+                ("team-todo", teamId, "团队协作", AppIconKind.Folder)
+            })
+            {
+                var tone = CategoryPalette.Resolve(listId, vm.Store.Lists);
+                var card = cards.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo t && t.Id == todoId);
+                var badge = card.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "CategoryBadge");
+                Assert.Equal(new CornerRadius(6), badge.CornerRadius);
+                Assert.Equal(new Thickness(1), badge.BorderThickness);
+                Assert.Equal(ExpectedColor(tone.BgKey), Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(badge.Background).Color);
+                Assert.Equal(ExpectedColor(tone.BorderKey), Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(badge.BorderBrush).Color);
+                Assert.Equal(expectedTitle, ToolTip.GetTip(badge));
+
+                var icon = badge.GetVisualDescendants().OfType<AppIcon>().Single();
+                Assert.Equal(expectedIcon, icon.Kind);
+                Assert.Equal(11, icon.Size);
+                Assert.Equal(ExpectedColor(tone.InkKey), Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(icon.Foreground).Color);
+
+                var label = badge.GetVisualDescendants().OfType<TextBlock>().Single();
+                Assert.Equal(expectedTitle, label.Text);
+                Assert.Equal(11.5, label.FontSize);
+                Assert.Equal(Avalonia.Media.FontWeight.Medium, label.FontWeight);
+                Assert.Equal(ExpectedColor(tone.InkKey), Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(label.Foreground).Color);
+                Assert.Equal(108, label.MaxWidth);
+
+                // Sidebar navigation uses the exact same category Ink color.
+                var navBtn = view.FindControl<StackPanel>("CategoryListPanel")!
+                    .GetVisualDescendants().OfType<Button>().Single(b => b.Tag as string == listId);
+                var navIcon = navBtn.GetVisualDescendants().OfType<AppIcon>().Single();
+                Assert.Equal(expectedIcon, navIcon.Kind);
+                Assert.Equal(ExpectedColor(tone.InkKey), Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(navIcon.Foreground).Color);
+            }
+
+            // Card "..." -> "移至分类" submenu uses the exact same unified palette colors.
+            var moreBtn = cards.GetVisualDescendants().OfType<Button>().First(b => b.Name == "More");
+            Click(window, moreBtn);
+            var flyout = Assert.IsType<MenuFlyout>(moreBtn.Flyout);
+            var moveMenu = flyout.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "移至分类"));
+            foreach (var list in vm.Store.Lists)
+            {
+                var tone = CategoryPalette.Resolve(list.Id, vm.Store.Lists);
+                var moveItem = moveMenu.Items.OfType<MenuItem>().Single(m => Equals(m.Header, list.Title));
+                var moveIcon = Assert.IsType<AppIcon>(moveItem.Icon);
+                Assert.Equal(ExpectedColor(tone.InkKey), Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(moveIcon.Foreground).Color);
+            }
+            flyout.Hide();
+            window.UpdateLayout();
+
+            // Manage categories dialog uses the exact same unified palette colors.
+            Click(window, view.FindControl<Button>("Manage")!);
+            window.UpdateLayout();
+            var dialog = view.FindControl<StackPanel>("Dialog")!;
+            foreach (var list in vm.Store.Lists)
+            {
+                var tone = CategoryPalette.Resolve(list.Id, vm.Store.Lists);
+                var rowTitle = dialog.GetVisualDescendants().OfType<TextBlock>().First(t => t.Text == list.Title);
+                var rowIcon = rowTitle.FindAncestorOfType<StackPanel>()!.GetVisualDescendants().OfType<AppIcon>().Single();
+                Assert.Equal(ExpectedColor(tone.InkKey), Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(rowIcon.Foreground).Color);
+            }
+            Click(window, view.FindControl<Button>("DialogClose")!);
+            window.UpdateLayout();
+
+            // Drawer mode adjusts inline badge label MaxWidth to 92 and DrawerPillActiveCategory matches palette color.
+            drawer.ShowDrawer();
+            window.Width = 420;
+            window.UpdateLayout();
+            var drawerBadgeLabel = cards.GetVisualDescendants().OfType<Border>()
+                .First(b => b.Name == "CategoryBadge")
+                .GetVisualDescendants().OfType<TextBlock>().Single();
+            Assert.Equal(92, drawerBadgeLabel.MaxWidth);
+
+            // Filtering into a single category hides redundant inline category badges and tints DrawerPillActiveCategory.
+            vm.SelectList(devId);
+            window.UpdateLayout();
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<Border>(), b => b.Name == "CategoryBadge");
+            var activePill = view.FindControl<StackPanel>("DrawerViewPills")!
+                .GetVisualDescendants().OfType<Button>().Single(b => b.Name == "DrawerPillActiveCategory");
+            var pillIcon = activePill.GetVisualDescendants().OfType<AppIcon>().First();
+            Assert.Equal(AppIconKind.Folder, pillIcon.Kind);
+            Assert.Equal(
+                ExpectedColor(CategoryPalette.Resolve(devId, vm.Store.Lists).InkKey),
+                Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(pillIcon.Foreground).Color);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task CrossCategoryGroupingShowsToggleDefaultsGroupedAndPersistsFlatToggleInDesktopAndDrawer()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.AddAsync(new Todo("def-open", "默认未完成", 1));
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var desktopToggle = view.FindControl<Button>("GroupByCategoryToggle")!;
+            var drawerToggle = view.FindControl<Button>("DrawerGroupByCategoryToggle")!;
+            var cards = view.FindControl<StackPanel>("Cards")!;
+
+            // Single category hides grouping toggles and renders no group headers.
+            Assert.False(desktopToggle.IsVisible);
+            Assert.False(drawerToggle.IsVisible);
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<Button>(), b => b.Name == "GroupHeader");
+
+            // Create multiple categories + needs_you + completed todos.
+            await vm.CreateListAsync("产品研发");
+            var devId = vm.CurrentList;
+            await vm.CreateListAsync("团队协作");
+            var teamId = vm.CurrentList;
+            vm.SelectSmartView(SmartView.All);
+
+            await vm.AddAsync(new Todo("dev-open", "研发未完成", 2) { List = devId });
+            await vm.AddAsync(new Todo("team-open", "协作未完成", 3) { List = teamId });
+            await vm.AddAsync(new Todo("team-need", "协作需决策", 4)
+            {
+                List = teamId,
+                BotItem = new("Shirley", 408) { Status = "needs_you", Summary = "请拍板" }
+            });
+            await vm.AddAsync(new Todo("dev-done", "研发已完成", 5) { List = devId, Done = true, DoneAt = 9999 });
+            vm.ShowCompleted = true;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            // Multi-category cross-view defaults to grouped with visible selected toggle.
+            Assert.True(desktopToggle.IsVisible);
+            Assert.Contains("selected", desktopToggle.Classes);
+
+            var headers = cards.GetVisualDescendants().OfType<Button>()
+                .Where(b => b.Name == "GroupHeader")
+                .ToList();
+            Assert.Equal(4, headers.Count);
+
+            var headerTitles = headers
+                .Select(h => h.GetVisualDescendants().OfType<TextBlock>().First().Text)
+                .ToList();
+            Assert.Equal(["需我决策", "Focus Todo", "产品研发", "团队协作"], headerTitles);
+
+            // NeedsYou pinned row KEEPS its inline category badge; regular category group rows OMIT duplicate badge.
+            Border CardOf(string id) => cards.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is Todo t && t.Id == id);
+            var needBadge = CardOf("team-need").GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Name == "CategoryBadge");
+            Assert.Equal("团队协作", needBadge.GetVisualDescendants().OfType<TextBlock>().Single().Text);
+            Assert.DoesNotContain(CardOf("def-open").GetVisualDescendants().OfType<Border>(), b => b.Name == "CategoryBadge");
+            Assert.DoesNotContain(CardOf("dev-open").GetVisualDescendants().OfType<Border>(), b => b.Name == "CategoryBadge");
+            Assert.DoesNotContain(CardOf("team-open").GetVisualDescendants().OfType<Border>(), b => b.Name == "CategoryBadge");
+
+            // Completed section stays flat and retains inline category badge.
+            var doneBadge = CardOf("dev-done").GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Name == "CategoryBadge");
+            Assert.Equal("产品研发", doneBadge.GetVisualDescendants().OfType<TextBlock>().Single().Text);
+
+            // Regular category group headers carry unified 6px GroupCategoryBadge.
+            var devHeaderBadge = headers[2].GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Name == "GroupCategoryBadge");
+            Assert.Equal(new CornerRadius(6), devHeaderBadge.CornerRadius);
+            var devTone = CategoryPalette.Resolve(devId, vm.Store.Lists);
+            var expectedDevInk = Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(
+                Application.Current!.FindResource(Application.Current!.ActualThemeVariant, devTone.InkKey)).Color;
+            Assert.Equal(expectedDevInk,
+                Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(
+                    devHeaderBadge.GetVisualDescendants().OfType<AppIcon>().Single().Foreground).Color);
+
+            // Click desktop toggle -> immediately switches to flat view & persists false to desktop-settings.json.
+            Click(window, desktopToggle);
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.False(vm.Settings.GroupByCategory);
+            Assert.DoesNotContain("selected", desktopToggle.Classes);
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<Button>(), b => b.Name == "GroupHeader");
+            Assert.Single(CardOf("def-open").GetVisualDescendants().OfType<Border>(), b => b.Name == "CategoryBadge");
+            Assert.Single(CardOf("dev-open").GetVisualDescendants().OfType<Border>(), b => b.Name == "CategoryBadge");
+            Assert.False((await new DesktopSettingsStore(paths).ReadAsync()).GroupByCategory);
+
+            // Drawer mode exposes compact toggle inside bounds; clicking switches back to grouped & persists true.
+            drawer.ShowDrawer();
+            window.Width = 380;
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            Assert.Equal(380, window.Bounds.Width);
+            Assert.True(drawerToggle.IsVisible);
+            var drawerToggleRight = drawerToggle.TranslatePoint(new Point(drawerToggle.Bounds.Width, 0), window)!.Value.X;
+            Assert.True(drawerToggleRight <= 380.5, $"Drawer group toggle clipped at right={drawerToggleRight}");
+
+            Click(window, drawerToggle);
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.True(vm.Settings.GroupByCategory);
+            Assert.Contains("selected", drawerToggle.Classes);
+            Assert.Equal(4, cards.GetVisualDescendants().OfType<Button>().Count(b => b.Name == "GroupHeader"));
+            Assert.True((await new DesktopSettingsStore(paths).ReadAsync()).GroupByCategory);
+
+            // Filtering into a single category hides toggles and disables grouping.
+            vm.SelectList(devId);
+            window.UpdateLayout();
+            Assert.False(drawerToggle.IsVisible);
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<Button>(), b => b.Name == "GroupHeader");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ClickingGroupHeaderCollapsesAndExpandsSectionAndPersistsAcrossViewSwitches()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("产品研发");
+        var devId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("def-1", "默认项", 1));
+        await vm.AddAsync(new Todo("dev-1", "研发项一", 2) { List = devId });
+        await vm.AddAsync(new Todo("dev-2", "研发项二", 3) { List = devId });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Button DevHeader() => cards.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Name == "GroupHeader" &&
+                             b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "产品研发"));
+
+            Assert.Equal(3, cards.GetVisualDescendants().OfType<Border>().Count(b => b.Tag is Todo));
+            Assert.Equal(AppIconKind.ChevronDown, DevHeader().GetVisualDescendants().OfType<AppIcon>().First().Kind);
+
+            // Collapse "产品研发"
+            Click(window, DevHeader());
+            window.UpdateLayout();
+            var visibleAfterCollapse = cards.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Tag is Todo).Select(b => ((Todo)b.Tag!).Id).ToList();
+            Assert.Equal(["def-1"], visibleAfterCollapse);
+            Assert.Equal(AppIconKind.ChevronRight, DevHeader().GetVisualDescendants().OfType<AppIcon>().First().Kind);
+
+            // Switch views and return -> collapse state preserved
+            Click(window, view.FindControl<Button>("NavNeeds")!);
+            window.UpdateLayout();
+            Click(window, view.FindControl<Button>("NavAll")!);
+            window.UpdateLayout();
+            Assert.Equal(["def-1"], cards.GetVisualDescendants().OfType<Border>()
+                .Where(b => b.Tag is Todo).Select(b => ((Todo)b.Tag!).Id).ToList());
+            Assert.Equal(AppIconKind.ChevronRight, DevHeader().GetVisualDescendants().OfType<AppIcon>().First().Kind);
+
+            // Expand "产品研发" back
+            Click(window, DevHeader());
+            window.UpdateLayout();
+            Assert.Equal(3, cards.GetVisualDescendants().OfType<Border>().Count(b => b.Tag is Todo));
+            Assert.Equal(AppIconKind.ChevronDown, DevHeader().GetVisualDescendants().OfType<AppIcon>().First().Kind);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(true, 360, true)]
+    [InlineData(true, 360, false)]
+    [InlineData(false, 860, true)]
+    [InlineData(false, 860, false)]
+    public async Task LongCategoryNameStaysWithinBoundsInBothGroupedAndFlatViews(
+        bool drawerMode,
+        double width,
+        bool groupByCategory)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.SaveSettingsAsync(vm.Settings with { GroupByCategory = groupByCategory });
+        var longCat = new string('超', 40);
+        await vm.CreateListAsync(longCat);
+        var catId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("t1", "验证长分类名称在窄宽窗均不裁切溢出", 1)
+        {
+            List = catId,
+            Priority = "urgent",
+            Bot = new("Shirley")
+        });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        if (drawerMode) drawer.ShowDrawer();
+        else drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = width, Height = 740 };
+        window.Show();
+        try
+        {
+            using var snap = Capture.Snapshot(view);
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            if (groupByCategory)
+            {
+                var header = cards.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "GroupHeader");
+                var right = header.TranslatePoint(new Point(header.Bounds.Width, 0), window)!.Value.X;
+                Assert.True(right <= width + 0.5, $"Group header overflowed width={width}: right={right}");
+            }
+            else
+            {
+                var badge = cards.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "CategoryBadge");
+                var right = badge.TranslatePoint(new Point(badge.Bounds.Width, 0), window)!.Value.X;
+                Assert.True(right <= width + 0.5, $"Inline badge overflowed width={width}: right={right}");
+            }
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task GroupedModeDragReordersWithinGroupMovesAcrossGroupHeaderOrCardAndIgnoresInvalidTargets()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("产品研发");
+        var devId = vm.CurrentList;
+        await vm.CreateListAsync("团队协作");
+        var teamId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("def-1", "默认一", 1));
+        await vm.AddAsync(new Todo("def-2", "默认二", 2));
+        await vm.AddAsync(new Todo("dev-1", "研发一", 3) { List = devId });
+        await vm.AddAsync(new Todo("team-1", "协作一", 4) { List = teamId });
+        await vm.AddAsync(new Todo("team-need", "协作决策", 5)
+        {
+            List = teamId,
+            BotItem = new("Shirley", 408) { Status = "needs_you", Summary = "待确认" }
+        });
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var cards = view.FindControl<StackPanel>("Cards")!;
+
+            Border CardOf(string id) => cards.GetVisualDescendants().OfType<Border>()
+                .Single(b => b.Tag is Todo t && t.Id == id);
+            Button HeaderOf(string title) => cards.GetVisualDescendants().OfType<Button>()
+                .Single(b => b.Name == "GroupHeader" &&
+                             b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
+
+            void DragControlTo(Control source, Control target, double startX = 120)
+            {
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                window.UpdateLayout();
+                // Start near the text center of the card (avoid checkbox/buttons on the edges)
+                var start = source.TranslatePoint(new Point(Math.Min(startX, source.Bounds.Width * 0.4), source.Bounds.Height * 0.5), window)!.Value;
+                var end = target.TranslatePoint(new Point(Math.Min(120, target.Bounds.Width * 0.4), target.Bounds.Height * 0.5), window)!.Value;
+                window.MouseMove(start);
+                window.MouseDown(start, MouseButton.Left);
+                window.MouseMove(new Point(start.X + 12, start.Y + 4), RawInputModifiers.LeftMouseButton);
+                window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+                window.MouseUp(end, MouseButton.Left);
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            }
+
+            // 1. Same category group drag -> triggers ReorderAsync
+            DragControlTo(CardOf("def-1"), CardOf("def-2"));
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.Equal(TodoSort.Manual, vm.Query.Sort);
+            Assert.Equal(["def-2", "def-1"],
+                vm.OpenGroups.Single(g => g.ListId == "default").Items.Select(t => t.Id));
+            Assert.Null(vm.Store.Todos.Single(t => t.Id == "def-1").List);
+            Assert.Equal("已调整顺序", vm.UndoLabel);
+
+            // 2. Drag card onto ANOTHER category group header -> triggers MoveAsync
+            DragControlTo(CardOf("def-1"), HeaderOf("产品研发"));
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.Equal(devId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
+            Assert.Equal("已移动待办", vm.UndoLabel);
+
+            // 3. Drag card onto a card in ANOTHER category group -> triggers MoveAsync
+            DragControlTo(CardOf("def-2"), CardOf("team-1"));
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.Equal(teamId, vm.Store.Todos.Single(t => t.Id == "def-2").List);
+            Assert.Equal("已移动待办", vm.UndoLabel);
+
+            // 4. Dragging onto COLLAPSED category group header still triggers MoveAsync
+            Click(window, HeaderOf("产品研发"));
+            window.UpdateLayout();
+            Assert.True(vm.IsGroupCollapsed(TodoGroupSection.CategoryGroupKey(devId)));
+            DragControlTo(CardOf("team-1"), HeaderOf("产品研发"));
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.Equal(devId, vm.Store.Todos.Single(t => t.Id == "team-1").List);
+
+            // Expand 产品研发 back for invalid-target checks
+            Click(window, HeaderOf("产品研发"));
+            window.UpdateLayout();
+
+            // 5. The pinned header has no category to move into.
+            long revBefore = vm.UndoRevision;
+            DragControlTo(CardOf("def-1"), HeaderOf("需我决策"));
+            await view.DrainAsync();
+            Assert.Equal(devId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
+            Assert.Equal(revBefore, vm.UndoRevision);
+
+            // Offset the next press so Headless treats it as a new drag after the header drop.
+            DragControlTo(CardOf("def-1"), CardOf("team-need"), startX: 160);
+            await view.DrainAsync();
+            window.UpdateLayout();
+            Assert.Equal(teamId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
+            Assert.Equal("已移动待办", vm.UndoLabel);
+
+            // The pinned card and the category header are both now in the source category.
+            revBefore = vm.UndoRevision;
+            DragControlTo(CardOf("def-1"), CardOf("team-need"));
+            await view.DrainAsync();
+            DragControlTo(CardOf("def-1"), HeaderOf("团队协作"), startX: 160);
+            await view.DrainAsync();
+            Assert.Equal(teamId, vm.Store.Todos.Single(t => t.Id == "def-1").List);
+            Assert.Equal(revBefore, vm.UndoRevision);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task DragFromDefaultOntoPinnedNeedsYouCardPersistsItsActualCategory()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("研发");
+        var devId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+        await vm.AddAsync(new Todo("default-source", "默认待办", 1));
+        await vm.AddAsync(new Todo("dev-decision", "研发决策", 2)
+        {
+            List = devId,
+            BotItem = new("Shirley", 408) { Status = "needs_you", Summary = "待确认" }
+        });
+
+        using var drawer = new DrawerStateMachine(vm.Clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Border CardOf(string id) =>
+                cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id);
+            Point DragPoint(Control card) =>
+                card.TranslatePoint(new Point(120, card.Bounds.Height / 2), window)!.Value;
+
+            var start = DragPoint(CardOf("default-source"));
+            var target = CardOf("dev-decision");
+            var end = DragPoint(target);
+            window.MouseMove(start);
+            window.MouseDown(start, MouseButton.Left);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            Assert.True(target.Opacity < 1, "The pinned card should highlight as a valid drop target.");
+            window.MouseUp(end, MouseButton.Left);
+            await view.DrainAsync();
+
+            var persisted = await new FocusTodoStoreRepository(paths).ReadAsync();
+            Assert.Equal(devId, persisted.Todos.Single(t => t.Id == "default-source").List);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task CategoryGroupingFocusedOffscreenSnapshotsRenderGroupedFlatAndLightModesCleanly()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.FromHours(8)));
+        var now = clock.GetUtcNow().ToUnixTimeMilliseconds();
+        var today = DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime).ToString("yyyy-MM-dd");
+        var yesterday = DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime).AddDays(-1).ToString("yyyy-MM-dd");
+        var tomorrow = DateOnly.FromDateTime(clock.GetUtcNow().LocalDateTime).AddDays(1).ToString("yyyy-MM-dd");
+
+        var vm = new MainViewModel(paths, clock);
+        await vm.RenameAsync("default", "收件箱");
+        await vm.CreateListAsync("产品研发");
+        var devId = vm.CurrentList;
+        await vm.CreateListAsync("团队协作");
+        var teamId = vm.CurrentList;
+        await vm.CreateListAsync("客户现场");
+        var fieldId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("n1", "拍板跨分类徽章色板与分组折叠默认态", now - 600_000)
+        {
+            List = devId,
+            Priority = "high",
+            Due = today,
+            Bot = new("Shirley"),
+            BotItem = new("Shirley", 412)
+            {
+                Status = "needs_you",
+                Summary = "确认深/浅色无冲突分类色板与分组头折叠交互细节"
+            }
+        });
+        await vm.AddAsync(new Todo("n2", "确认发版窗口是否合并本周客户热修补丁", now - 500_000)
+        {
+            List = "default",
+            Priority = "medium",
+            Bot = new("CEO"),
+            BotItem = new("CEO", 89)
+            {
+                Status = "needs_you",
+                Summary = "等待确认是否随本批次一起发版"
+            }
+        });
+        await vm.AddAsync(new Todo("d1", "整理下周版本评审议程并同步给各模块负责人", now - 400_000)
+        {
+            List = "default",
+            Due = tomorrow
+        });
+        await vm.AddAsync(new Todo("dev1", "修复高 DPI 下分组切换与斜切槽位合拢边界", now - 350_000)
+        {
+            List = devId,
+            Priority = "urgent",
+            Due = today,
+            Bot = new("小星")
+        });
+        await vm.AddAsync(new Todo("dev2", "补齐跨组拖拽移分类的 Headless 自动化回归用例", now - 300_000)
+        {
+            List = devId,
+            Priority = "medium",
+            Due = tomorrow,
+            Bot = new("小星")
+        });
+        await vm.AddAsync(new Todo("team1", "同步设计系统语义色规范，避免分类色与告警色撞车", now - 250_000)
+        {
+            List = teamId,
+            Priority = "high",
+            Due = yesterday,
+            Bot = new("Turtle")
+        });
+        await vm.AddAsync(new Todo("field1", "回访产线调试团队核对桌面端右侧抽屉可读性", now - 200_000)
+        {
+            List = fieldId,
+            Priority = "low",
+            Bot = new("CEO")
+        });
+        await vm.AddAsync(new Todo("field2", "收集客户现场多分类日常使用反馈清单", now - 180_000)
+        {
+            List = fieldId
+        });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer, clock);
+        var window = new Window { Content = view, Width = 1140, Height = 740, SystemDecorations = SystemDecorations.None };
+        window.Show();
+        try
+        {
+            var exportDir = Environment.GetEnvironmentVariable("FOCUS_TODO_PR3_SHOT_DIR");
+            if (!string.IsNullOrWhiteSpace(exportDir))
+                Directory.CreateDirectory(exportDir);
+
+            // 1. Dark Desktop Grouped View (Needs you pinned + multi-category headers + collapsed "客户现场")
+            await vm.SaveSettingsAsync(vm.Settings with { Theme = "dark", GroupByCategory = true });
+            vm.ToggleGroupCollapsed(TodoGroupSection.CategoryGroupKey(fieldId));
+            using var darkGrouped = Capture.Snapshot(view);
+            Assert.True(darkGrouped.PixelSize.Width > 0 && darkGrouped.PixelSize.Height > 0);
+            if (!string.IsNullOrWhiteSpace(exportDir))
+                darkGrouped.Save(Path.Combine(exportDir, "01-dark-grouped-categories.png"));
+
+            // 2. Dark Desktop Flat View (6px light-bordered icon badges including default + Bot capsules + urgent/high)
+            await vm.SaveSettingsAsync(vm.Settings with { Theme = "dark", GroupByCategory = false });
+            using var darkFlat = Capture.Snapshot(view);
+            Assert.True(darkFlat.PixelSize.Width > 0 && darkFlat.PixelSize.Height > 0);
+            if (!string.IsNullOrWhiteSpace(exportDir))
+                darkFlat.Save(Path.Combine(exportDir, "02-dark-flat-category-badges.png"));
+
+            // 3. Light Right Drawer Grouped View (Light contrast of inline badges in Needs you + group headers + drawer toggle)
+            await vm.SaveSettingsAsync(vm.Settings with { Theme = "light", GroupByCategory = true });
+            drawer.ShowDrawer();
+            window.Width = 420;
+            window.Height = 780;
+            using var lightDrawer = Capture.Snapshot(view);
+            Assert.True(lightDrawer.PixelSize.Width > 0 && lightDrawer.PixelSize.Height > 0);
+            if (!string.IsNullOrWhiteSpace(exportDir))
+                lightDrawer.Save(Path.Combine(exportDir, "03-light-drawer-grouped-categories.png"));
+        }
+        finally { window.Close(); }
+    }
 }

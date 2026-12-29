@@ -176,6 +176,8 @@ public partial class MainView
             vm.ClearBotFocus();
             Scroller.ScrollToHome();
         };
+        GroupByCategoryToggle.Click += async (_, _) => await Run(vm.ToggleGroupByCategoryAsync);
+        DrawerGroupByCategoryToggle.Click += async (_, _) => await Run(vm.ToggleGroupByCategoryAsync);
 
         // Categories
         AddList.Click += (_, _) => ListEditor(null);
@@ -476,7 +478,7 @@ public partial class MainView
             {
                 vm.SelectList(id);
                 Scroller.ScrollToHome();
-            }, id == "default" ? AppIconKind.Inbox : AppIconKind.Folder, Paint(CategoryColorKey(id))));
+            }, CategoryIconKind(id), Paint(CategoryToneFor(id).InkKey)));
         }
         items.Add(new Separator());
         items.Add(MenuOption("管理分类与导入导出", ShowManageCategories, AppIconKind.Folders));
@@ -513,13 +515,7 @@ public partial class MainView
             vm.Store.Lists.FirstOrDefault(l => l.Id == activeListId) is { } activeList)
         {
             var catChip = Row(5);
-            catChip.Children.Add(activeList.Id == "default"
-                ? Icons.Create(AppIconKind.Inbox, 12, Paint("AccentInk"))
-                : new Ellipse
-                {
-                    Width = 6.5, Height = 6.5, Fill = Paint(CategoryColorKey(activeList.Id)),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
+            catChip.Children.Add(Icons.Create(CategoryIconKind(activeList.Id), 12, Paint(CategoryToneFor(activeList.Id).InkKey)));
             var catText = Label($"{activeList.Title} {vm.ListOpenCount(activeList.Id)}", "InkPrimary", 12);
             catText.MaxWidth = 112;
             catText.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -600,6 +596,25 @@ public partial class MainView
         ViewCountText.Text = $"{viewItemCount} 项";
         ClearBotFocusButton.IsVisible = vm.Query.Bot != null;
 
+        bool canGroup = vm.CanGroupByCategory;
+        bool grouped = vm.Settings.GroupByCategory;
+        var groupTip = grouped ? "按分类分组中，点击切换为平铺列表" : "平铺显示中，点击切换为按分类分组";
+        GroupByCategoryToggle.IsVisible = canGroup;
+        GroupByCategoryToggle.Classes.Set("selected", grouped);
+        if (canGroup)
+        {
+            var toggleContent = Row(5);
+            toggleContent.VerticalAlignment = VerticalAlignment.Center;
+            toggleContent.Children.Add(Icons.Create(AppIconKind.Folders, 13,
+                Paint(grouped ? "AccentInk" : "InkSecondary"), 1.8));
+            toggleContent.Children.Add(Label("按分类分组", grouped ? "AccentInk" : "InkSecondary", 12));
+            GroupByCategoryToggle.Content = toggleContent;
+            ToolTip.SetTip(GroupByCategoryToggle, groupTip);
+        }
+        DrawerGroupByCategoryToggle.IsVisible = canGroup;
+        DrawerGroupByCategoryToggle.Classes.Set("selected", grouped);
+        if (canGroup) ToolTip.SetTip(DrawerGroupByCategoryToggle, groupTip);
+
         // Smart view active highlight
         bool inList = vm.Query.List != null;
         bool hasBotFocus = vm.Query.Bot != null;
@@ -672,10 +687,8 @@ public partial class MainView
                 bool active = vm.Query.List == id;
                 var count = vm.ListOpenCount(id);
                 var grid = new Grid { ColumnDefinitions = new("Auto,*,Auto") };
-                Control icon = id == "default"
-                    ? Icons.Create(AppIconKind.Inbox, 14.5, active ? Paint("AccentInk") : Paint("InkSecondary"))
-                    : new Ellipse { Width = 7, Height = 7, Fill = Paint(CategoryColorKey(id)), VerticalAlignment = VerticalAlignment.Center };
-                icon.Margin = id == "default" ? new Thickness(0, 0, 8, 0) : new Thickness(4, 0, 10, 0);
+                var icon = Icons.Create(CategoryIconKind(id), 14.5, Paint(CategoryToneFor(id).InkKey));
+                icon.Margin = new Thickness(0, 0, 8, 0);
                 grid.Children.Add(icon);
 
                 var title = new TextBlock
@@ -793,6 +806,8 @@ public partial class MainView
         Cards.Children.Add(empty);
     }
 
+    private static double CompletedHeaderTopMargin(bool hasOpenItems) => hasOpenItems ? 16 : 6;
+
     private void RenderCompleted(int openCount)
     {
         var allCompleted = vm.Completed.ToList();
@@ -868,7 +883,7 @@ public partial class MainView
         {
             BorderBrush = Paint("BorderHairline"),
             BorderThickness = new Thickness(0, 1, 0, 0),
-            Margin = new Thickness(0, openCount > 0 ? 16 : 6, 0, 4),
+            Margin = new Thickness(0, CompletedHeaderTopMargin(openCount > 0), 0, 4),
             Padding = new Thickness(0, 11, 0, 2),
             Child = Between(header, rightBar)
         };

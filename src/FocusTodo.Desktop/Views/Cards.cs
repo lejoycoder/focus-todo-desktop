@@ -21,18 +21,133 @@ public partial class MainView
         ["magenta"] = "#ED83C0", ["green"] = "#5FC89E", ["violet"] = "#A088FF"
     };
 
-    private static readonly string[] CategoryPalette =
-        ["PurpleInk", "GreenInk", "AmberInk", "BlueInk", "RedInk", "AccentInk"];
-
     private static readonly Regex OptionLinePattern = new(@"^([A-Z]\s+|[-*•]\s+|\d+[.)、]\s+)(.+)$");
     private static readonly object LazyItemTooltipPlaceholder = new();
 
-    private string CategoryColorKey(string listId)
+    private CategoryTone CategoryToneFor(string? listId) =>
+        CategoryPalette.Resolve(listId, vm.Store.Lists);
+
+    private static AppIconKind CategoryIconKind(string? listId) =>
+        string.IsNullOrEmpty(listId) || listId == "default" ? AppIconKind.Inbox : AppIconKind.Folder;
+
+    private Border BuildCategoryBadge(
+        string listId,
+        string title,
+        CategoryTone tone,
+        bool drawerMode,
+        bool isHeader = false)
     {
-        if (listId == "default") return "BlueInk";
-        var idx = vm.Store.Lists.FindIndex(l => l.Id == listId);
-        if (idx <= 0) return "PurpleInk";
-        return CategoryPalette[(idx - 1) % CategoryPalette.Length];
+        var content = Row(4);
+        content.VerticalAlignment = VerticalAlignment.Center;
+        content.Children.Add(Icons.Create(CategoryIconKind(listId), 11, Paint(tone.InkKey), 1.9));
+        var text = Label(title, tone.InkKey, 11.5);
+        text.FontWeight = FontWeight.Medium;
+        text.TextTrimming = TextTrimming.CharacterEllipsis;
+        text.MaxLines = 1;
+        text.MaxWidth = isHeader
+            ? (drawerMode ? 190 : 280)
+            : (drawerMode ? 92 : 108);
+        content.Children.Add(text);
+
+        var badge = new Border
+        {
+            Name = isHeader ? "GroupCategoryBadge" : "CategoryBadge",
+            Background = Paint(tone.BgKey),
+            BorderBrush = Paint(tone.BorderKey),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = isHeader ? new Thickness(7, 2) : new Thickness(6, 1.5),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = content
+        };
+        ToolTip.SetTip(badge, title);
+        return badge;
+    }
+
+    internal sealed record CategoryGroupHeaderTag(string GroupKey, TodoGroupKind Kind, string? ListId);
+
+    private static double GroupHeaderTopMargin(bool isFirst) => isFirst ? 4 : 12;
+
+    private Button BuildGroupSectionHeader(
+        TodoGroupSection section, bool collapsed, bool isFirst, bool drawerMode, bool interactive = true)
+    {
+        bool isNeeds = section.Kind == TodoGroupKind.NeedsYou;
+        var grid = new Grid
+        {
+            ColumnDefinitions = new("Auto,Auto,Auto,*"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var chevron = Icons.Create(
+            collapsed ? AppIconKind.ChevronRight : AppIconKind.ChevronDown,
+            13,
+            Paint(isNeeds ? "AmberInk" : "InkMuted"),
+            1.9);
+        chevron.Margin = new Thickness(0, 0, 6, 0);
+        grid.Children.Add(chevron);
+
+        Control badge;
+        if (isNeeds)
+        {
+            var needsContent = Row(5);
+            needsContent.VerticalAlignment = VerticalAlignment.Center;
+            needsContent.Children.Add(Icons.Create(AppIconKind.MessageCircleQuestionMark, 12, Paint("AmberInk"), 1.9));
+            var needsTitle = Label(section.Title, "AmberInk", 11.5);
+            needsTitle.FontWeight = FontWeight.SemiBold;
+            needsContent.Children.Add(needsTitle);
+            badge = new Border
+            {
+                Name = "NeedsYouGroupBadge",
+                Background = Paint("AmberBg"),
+                BorderBrush = Paint("AmberBorder"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(6),
+                Padding = new Thickness(7, 2),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = needsContent
+            };
+        }
+        else
+        {
+            badge = BuildCategoryBadge(section.ListId!, section.Title, section.Tone!, drawerMode, isHeader: true);
+        }
+        Grid.SetColumn(badge, 1);
+        grid.Children.Add(badge);
+
+        var count = Label(section.Items.Count.ToString(), isNeeds ? "AmberInk" : "InkMuted", 11.5);
+        if (isNeeds) count.FontWeight = FontWeight.SemiBold;
+        count.Margin = new Thickness(8, 0, 10, 0);
+        Grid.SetColumn(count, 2);
+        grid.Children.Add(count);
+
+        var line = new Border
+        {
+            Height = 1,
+            Background = Paint(isNeeds ? "AmberBorder" : "BorderHairline"),
+            Opacity = isNeeds ? 0.65 : 1.0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(line, 3);
+        grid.Children.Add(line);
+
+        var button = new Button
+        {
+            Name = interactive ? "GroupHeader" : null,
+            Classes = { "group-header" },
+            Content = grid,
+            Margin = new Thickness(-4, GroupHeaderTopMargin(isFirst), -4, 2),
+            Focusable = interactive,
+            IsHitTestVisible = interactive
+        };
+        if (isNeeds) button.Classes.Add("needs-you-group-header");
+        if (!interactive) return button;
+
+        button.Tag = new CategoryGroupHeaderTag(section.GroupKey, section.Kind, section.ListId);
+        ToolTip.SetTip(button, collapsed
+            ? $"展开「{section.Title}」（{section.Items.Count} 项）"
+            : $"收起「{section.Title}」");
+        button.Click += (_, _) => vm.ToggleGroupCollapsed(section.GroupKey);
+        return button;
     }
 
     private static string CleanTitle(string line) =>
@@ -218,7 +333,7 @@ public partial class MainView
         return footerRow;
     }
 
-    private Border Card(Todo item)
+    private Border Card(Todo item, bool showCategoryBadge = true)
     {
         bool drawerMode = IsDrawerMode;
         var lines = item.Text.ReplaceLineEndings("\n").Split('\n');
@@ -357,7 +472,7 @@ public partial class MainView
         }
 
         // Right-side concise metadata (urgent badge, due/done time, category when multi-list, Bot chip)
-        var metaControls = BuildInlineMetaControls(item, drawerMode);
+        var metaControls = BuildInlineMetaControls(item, drawerMode, showCategoryBadge);
 
         var rowStack = new StackPanel { Spacing = 4 };
         var topGrid = new Grid();
@@ -489,7 +604,7 @@ public partial class MainView
         return row;
     }
 
-    private List<Control> BuildInlineMetaControls(Todo item, bool drawerMode)
+    private List<Control> BuildInlineMetaControls(Todo item, bool drawerMode, bool showCategoryBadge)
     {
         var controls = new List<Control>();
         var today = vm.TodayDate;
@@ -529,27 +644,14 @@ public partial class MainView
             controls.Add(Label(doneTime, "InkMuted", 11));
         }
 
-        // Category indicator (only when user has multiple categories and is in a cross-category view)
-        if (vm.Store.Lists.Count > 1 && vm.Query.List == null)
+        // Category icon badge (only when user has multiple categories and is in a cross-category view)
+        if (showCategoryBadge && vm.Store.Lists.Count > 1 && vm.Query.List == null)
         {
             var listId = item.List ?? "default";
-            var list = vm.Store.Lists.FirstOrDefault(l => l.Id == listId);
-            if (list != null && list.Id != "default")
-            {
-                var cat = Row(4);
-                cat.Children.Add(new Ellipse
-                {
-                    Width = 6, Height = 6, Fill = Paint(CategoryColorKey(list.Id)),
-                    VerticalAlignment = VerticalAlignment.Center
-                });
-                var catLabel = Label(list.Title, "InkMuted", 11);
-                catLabel.TextTrimming = TextTrimming.CharacterEllipsis;
-                catLabel.MaxLines = 1;
-                catLabel.MaxWidth = drawerMode ? 76 : 84;
-                cat.Children.Add(catLabel);
-                ToolTip.SetTip(cat, list.Title);
-                controls.Add(cat);
-            }
+            var list = vm.Store.Lists.FirstOrDefault(l => l.Id == listId)
+                ?? vm.Store.Lists.FirstOrDefault(l => l.Id == "default");
+            if (list != null)
+                controls.Add(BuildCategoryBadge(list.Id, list.Title, CategoryToneFor(list.Id), drawerMode));
         }
 
         // Bot chip (clickable to open Orca when the todo has ONLY Bot without BotItem/BotChat)

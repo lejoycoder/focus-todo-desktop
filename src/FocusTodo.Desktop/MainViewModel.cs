@@ -71,6 +71,13 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
 
     public IEnumerable<Todo> Open => Results.Where(t => !t.Done);
     public IEnumerable<Todo> Completed => Results.Where(t => t.Done);
+    public bool CanGroupByCategory => Store.Lists.Count > 1 && Query.List == null &&
+        !ArchivedOnly && ActiveSmartView is not (SmartView.TodayDone or SmartView.Archived);
+    public bool IsGroupedByCategory => CanGroupByCategory && Settings.GroupByCategory;
+    public bool PinNeedsYouInGroups => ActiveSmartView != SmartView.NeedsYou;
+    public IReadOnlyList<TodoGroupSection> OpenGroups => IsGroupedByCategory
+        ? CategoryGroupProjection.Project(Open.ToList(), Store.Lists, pinNeedsYou: PinNeedsYouInGroups)
+        : [];
     public IEnumerable<Todo> VisibleCompleted =>
         ArchivedOnly || ActiveSmartView == SmartView.TodayDone || Query.Completed != DoneRange.Any
             ? Completed
@@ -359,6 +366,18 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         if (!expanded.Add(todo.Id)) expanded.Remove(todo.Id);
         OnPropertyChanged(nameof(IsExpanded));
     }
+
+    private readonly HashSet<string> collapsedGroups = new(StringComparer.Ordinal);
+    public bool IsGroupCollapsed(string groupKey) => collapsedGroups.Contains(groupKey);
+
+    public void ToggleGroupCollapsed(string groupKey)
+    {
+        if (!collapsedGroups.Add(groupKey)) collapsedGroups.Remove(groupKey);
+        OnPropertyChanged(nameof(IsGroupCollapsed));
+    }
+
+    public Task ToggleGroupByCategoryAsync() =>
+        SaveSettingsAsync(Settings with { GroupByCategory = !Settings.GroupByCategory });
 
     public static readonly Regex Step = new(@"^\s*[-*+] \[([ xX])\]\s*(.*)");
 

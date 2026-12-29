@@ -696,4 +696,413 @@ public class SliceViewTests : IDisposable
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaFact]
+    public async Task GroupedModeSliceAnimationAnchorsSpacersInsideGroupAndCollapsesLastItemCleanly()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("产品研发");
+        var devId = vm.CurrentList;
+        await vm.CreateListAsync("团队协作");
+        var teamId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("def-1", "默认组第一条", 1000));
+        await vm.AddAsync(new Todo("def-2", "默认组第二条", 2000));
+        await vm.AddAsync(new Todo("dev-only", "研发组唯一一条", 3000) { List = devId });
+        await vm.AddAsync(new Todo("team-1", "协作组第一条", 4000) { List = teamId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            int IndexOfCard(string id) => cards.Children.IndexOf(
+                cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id));
+            int IndexOfSpacer(string id) => cards.Children.IndexOf(
+                cards.Children.OfType<Border>().Single(b => b.Tag as string == id));
+            int IndexOfHeader(string title) => cards.Children.IndexOf(
+                cards.Children.OfType<Button>().Single(b => b.Name == "GroupHeader" &&
+                    b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title)));
+
+            // 1. Checkbox-complete def-1 (first of 2 items in default group):
+            // spacer must stay strictly inside default group (after Focus Todo header, before def-2 & 产品研发 header).
+            var def1Check = cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "def-1")
+                .GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            Click(window, def1Check);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(1, view.ActiveSliceCount);
+            int defHeaderIdx = IndexOfHeader("Focus Todo");
+            int def1SpacerIdx = IndexOfSpacer("def-1");
+            int def2Idx = IndexOfCard("def-2");
+            int devHeaderIdx = IndexOfHeader("产品研发");
+            Assert.True(defHeaderIdx < def1SpacerIdx && def1SpacerIdx < def2Idx && def2Idx < devHeaderIdx,
+                $"Expected def-1 spacer inside default group: header={defHeaderIdx}, spacer={def1SpacerIdx}, def2={def2Idx}, devHeader={devHeaderIdx}");
+
+            // Mid-collapse shrinks spacer smoothly; end removes it completely.
+            var initialHeight = cards.Children.OfType<Border>().Single(b => b.Tag as string == "def-1").Height;
+            clock.Advance(TimeSpan.FromMilliseconds(310));
+            view.StepSliceAnimations();
+            var midHeight = cards.Children.OfType<Border>().Single(b => b.Tag as string == "def-1").Height;
+            Assert.True(midHeight > 0 && midHeight < initialHeight, $"Expected shrinking spacer: initial={initialHeight}, mid={midHeight}");
+
+            clock.Advance(TimeSpan.FromMilliseconds(200));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+
+            // 2. Right-drag slash dev-only (the LAST and ONLY item in 产品研发):
+            // spacer must sit between def-2 and 团队协作 header (never jump inside 团队协作!), then vanish with zero ghost slot.
+            var devCard = cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "dev-only");
+            var leftPt = devCard.TranslatePoint(new Point(40, devCard.Bounds.Height * 0.5), window)!.Value;
+            var rightPt = devCard.TranslatePoint(new Point(240, devCard.Bounds.Height * 0.5), window)!.Value;
+            window.MouseDown(leftPt, MouseButton.Right);
+            clock.Advance(TimeSpan.FromMilliseconds(16));
+            window.MouseMove(rightPt, RawInputModifiers.RightMouseButton);
+            window.MouseUp(rightPt, MouseButton.Right);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(1, view.ActiveSliceCount);
+            Assert.True(vm.Store.Todos.Single(t => t.Id == "dev-only").Done);
+            int def2AfterIdx = IndexOfCard("def-2");
+            int devSpacerIdx = IndexOfSpacer("dev-only");
+            int teamHeaderIdx = IndexOfHeader("团队协作");
+            int teamCardIdx = IndexOfCard("team-1");
+            Assert.True(def2AfterIdx < devSpacerIdx && devSpacerIdx < teamHeaderIdx && teamHeaderIdx < teamCardIdx,
+                $"Expected dev-only spacer before team header: def2={def2AfterIdx}, spacer={devSpacerIdx}, teamHeader={teamHeaderIdx}, teamCard={teamCardIdx}");
+
+            clock.Advance(TimeSpan.FromMilliseconds(SliceAnimationEngine.TotalDurationMs + 30));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+
+            // 3. Complete last item in the last group (team-1) -> collapses cleanly without crash or ghost spacer.
+            var teamCheck = cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "team-1")
+                .GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            Click(window, teamCheck);
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(1, view.ActiveSliceCount);
+            Assert.True(IndexOfSpacer("team-1") > IndexOfCard("def-2"));
+
+            clock.Advance(TimeSpan.FromMilliseconds(SliceAnimationEngine.TotalDurationMs + 30));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ActiveSliceSlotStaysInOriginalGroupWhenFollowingCardMovesAcrossGroups()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("研发");
+        var devId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("a", "默认 A", 1000));
+        await vm.AddAsync(new Todo("b", "默认 B", 2000));
+        await vm.AddAsync(new Todo("c", "默认 C", 3000));
+        await vm.AddAsync(new Todo("dev-1", "研发一", 4000) { List = devId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Border CardOf(string id) =>
+                cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id);
+            Button HeaderOf(string title) =>
+                cards.Children.OfType<Button>().Single(b => b.Name == "GroupHeader" &&
+                    b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
+            double TopY(Control control) => control.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            double SlotY() => TopY(cards.Children.OfType<Border>().Single(b => b.Tag as string == "a"));
+
+            Click(window, CardOf("a").GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete"));
+            await view.DrainAsync();
+            Pump(window);
+            Assert.True(SlotY() < TopY(CardOf("b")));
+
+            var card = CardOf("b");
+            var header = HeaderOf("研发");
+            var start = card.TranslatePoint(new Point(120, card.Bounds.Height / 2), window)!.Value;
+            var end = header.TranslatePoint(new Point(120, header.Bounds.Height / 2), window)!.Value;
+            window.MouseMove(start);
+            window.MouseDown(start, MouseButton.Left);
+            window.MouseMove(end, RawInputModifiers.LeftMouseButton);
+            window.MouseUp(end, MouseButton.Left);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(devId, vm.Store.Todos.Single(t => t.Id == "b").List);
+            Assert.Equal(1, view.ActiveSliceCount);
+            Assert.True(TopY(HeaderOf("Focus Todo")) < SlotY() && SlotY() < TopY(HeaderOf("研发")),
+                "The active slot must stay in the default group after B moves to 研发.");
+            Assert.True(TopY(CardOf("c")) < TopY(HeaderOf("研发")));
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task SlicingLastItemInGroupPreservesSlotAndNextHeaderPositionAtStartThenCollapsesMonotonically()
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("研发");
+        var devId = vm.CurrentList;
+        await vm.CreateListAsync("运营");
+        var opsId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("def-only", "默认分类唯一待办", 1000));
+        await vm.AddAsync(new Todo("dev-only", "研发分类唯一待办", 2000) { List = devId });
+        await vm.AddAsync(new Todo("ops-1", "运营分类待办", 3000) { List = opsId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var cards = view.FindControl<StackPanel>("Cards")!;
+
+            Border CardOf(string id) =>
+                cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id);
+            Border SpacerOf(string id) =>
+                cards.Children.OfType<Border>().Single(b => b.Tag as string == id);
+            Button HeaderOf(string title) =>
+                cards.Children.OfType<Button>().Single(b => b.Name == "GroupHeader" &&
+                    b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
+            double TopY(Control control) =>
+                control.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+
+            // Case 1: Slice the ONLY item in the FIRST group (Focus Todo) while frozen at t=0.
+            var beforeDefCardY = TopY(CardOf("def-only"));
+            var beforeDevHeaderY = TopY(HeaderOf("研发"));
+
+            var defCheck = CardOf("def-only")
+                .GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            Click(window, defCheck);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(1, view.ActiveSliceCount);
+            var defSpacer = SpacerOf("def-only");
+            var t0SlotY = TopY(defSpacer);
+            var t0DevHeaderY = TopY(HeaderOf("研发"));
+            Assert.True(Math.Abs(t0SlotY - beforeDefCardY) <= 1.0,
+                $"Slot Y jumped at t=0: before={beforeDefCardY}, t0={t0SlotY}");
+            Assert.True(Math.Abs(t0DevHeaderY - beforeDevHeaderY) <= 1.0,
+                $"Next group header Y jumped at t=0: before={beforeDevHeaderY}, t0={t0DevHeaderY}");
+
+            // Advance through collapse window: next group header Y and slot height must shrink monotonically.
+            var h0 = defSpacer.Bounds.Height;
+            clock.Advance(TimeSpan.FromMilliseconds(250));
+            view.StepSliceAnimations();
+            Pump(window);
+            var y250 = TopY(HeaderOf("研发"));
+            var h250 = SpacerOf("def-only").Bounds.Height;
+
+            clock.Advance(TimeSpan.FromMilliseconds(45)); // t = 295ms
+            view.StepSliceAnimations();
+            Pump(window);
+            var y295 = TopY(HeaderOf("研发"));
+            var h295 = SpacerOf("def-only").Bounds.Height;
+
+            clock.Advance(TimeSpan.FromMilliseconds(45)); // t = 340ms
+            view.StepSliceAnimations();
+            Pump(window);
+            var y340 = TopY(HeaderOf("研发"));
+            var h340 = SpacerOf("def-only").Bounds.Height;
+
+            Assert.True(t0DevHeaderY > y250 && y250 > y295 && y295 > y340,
+                $"Expected next header Y to collapse monotonically: t0={t0DevHeaderY}, 250={y250}, 295={y295}, 340={y340}");
+            Assert.True(h0 > h250 && h250 > h295 && h295 > h340 && h340 > 0,
+                $"Expected slot height to collapse monotonically: h0={h0}, 250={h250}, 295={h295}, 340={h340}");
+
+            // Complete animation -> emptied group header and slot are completely removed without ghost controls.
+            clock.Advance(TimeSpan.FromMilliseconds(150)); // t = 490ms
+            view.StepSliceAnimations();
+            Pump(window);
+
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+            Assert.DoesNotContain(
+                cards.GetVisualDescendants().OfType<TextBlock>(),
+                tb => tb.Text == "Focus Todo");
+
+            var settledDevHeaderY = TopY(HeaderOf("研发"));
+            Assert.True(y340 > settledDevHeaderY,
+                $"Expected settled header Y below 340ms Y: 340={y340}, settled={settledDevHeaderY}");
+
+            // Case 2: Add a fresh item back to Focus Todo so 研发 is a MIDDLE group, then slice 研发's only item.
+            await vm.AddAsync(new Todo("def-2", "默认分类新待办", 4000));
+            Pump(window);
+
+            var beforeDevCardY = TopY(CardOf("dev-only"));
+            var beforeOpsY2 = TopY(HeaderOf("运营"));
+            var devCheck = CardOf("dev-only")
+                .GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            Click(window, devCheck);
+            await view.DrainAsync();
+            Pump(window);
+
+            Assert.Equal(1, view.ActiveSliceCount);
+            var t0DevSlotY = TopY(SpacerOf("dev-only"));
+            var t0OpsHeaderY = TopY(HeaderOf("运营"));
+            Assert.True(Math.Abs(t0DevSlotY - beforeDevCardY) <= 1.0,
+                $"Middle group slot Y jumped at t=0: before={beforeDevCardY}, t0={t0DevSlotY}");
+            Assert.True(Math.Abs(t0OpsHeaderY - beforeOpsY2) <= 1.0,
+                $"Following group header Y jumped at t=0: before={beforeOpsY2}, t0={t0OpsHeaderY}");
+
+            clock.Advance(TimeSpan.FromMilliseconds(SliceAnimationEngine.TotalDurationMs + 30));
+            view.StepSliceAnimations();
+            Pump(window);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children.OfType<Border>(), b => b.Tag is string);
+            Assert.DoesNotContain(
+                cards.GetVisualDescendants().OfType<TextBlock>(),
+                tb => tb.Text == "研发");
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingGroupSlicesPreservePositionsAtSecondCutAndSettleWithoutGaps(bool useRightSlash)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("研发");
+        var devId = vm.CurrentList;
+        await vm.CreateListAsync("运营");
+        var opsId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("def-only", "默认分类唯一待办", 1000));
+        await vm.AddAsync(new Todo("dev-only", "研发分类唯一待办", 2000) { List = devId });
+        await vm.AddAsync(new Todo("ops-only", "运营分类唯一待办", 3000) { List = opsId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Border CardOf(string id) => cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id);
+            Border SlotOf(string id) => cards.Children.OfType<Border>().Single(b => b.Tag as string == id);
+            Button HeaderOf(string title) => cards.GetVisualDescendants().OfType<Button>().Single(b =>
+                b.Classes.Contains("group-header") && b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
+            double TopY(Control control) => control.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            Point SlashPoint(Border card, double x) => card.TranslatePoint(new Point(x, card.Bounds.Height / 2), window)!.Value;
+            CheckBox CompleteCheck(Border card) => card.GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            void Advance(int ms)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(ms));
+                view.StepSliceAnimations();
+                Pump(window);
+            }
+
+            var firstGroupY = TopY(HeaderOf("Focus Todo"));
+            var defCard = CardOf("def-only");
+            if (useRightSlash)
+            {
+                window.MouseDown(SlashPoint(defCard, 40), MouseButton.Right);
+                window.MouseMove(SlashPoint(defCard, 260), RawInputModifiers.RightMouseButton);
+            }
+            else
+            {
+                Click(window, CompleteCheck(defCard));
+            }
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(1, view.ActiveSliceCount);
+
+            Advance(100);
+            var devCard = CardOf("dev-only");
+            var beforeDevHeader = TopY(HeaderOf("研发"));
+            var beforeDevSlot = TopY(devCard);
+            var beforeOpsHeader = TopY(HeaderOf("运营"));
+
+            if (useRightSlash)
+            {
+                var end = SlashPoint(devCard, 480);
+                window.MouseMove(end, RawInputModifiers.RightMouseButton);
+                window.MouseUp(end, MouseButton.Right);
+            }
+            else
+            {
+                Click(window, CompleteCheck(devCard));
+            }
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(2, view.ActiveSliceCount);
+
+            var devHeaderY = TopY(HeaderOf("研发"));
+            var devSlotY = TopY(SlotOf("dev-only"));
+            var opsHeaderY = TopY(HeaderOf("运营"));
+            Assert.True(Math.Abs(devHeaderY - beforeDevHeader) <= 1 && Math.Abs(devSlotY - beforeDevSlot) <= 1 &&
+                Math.Abs(opsHeaderY - beforeOpsHeader) <= 1,
+                $"Second cut Y positions: dev header {beforeDevHeader} -> {devHeaderY}, " +
+                $"dev slot {beforeDevSlot} -> {devSlotY}, ops header {beforeOpsHeader} -> {opsHeaderY}");
+
+            var defSlotHeight = SlotOf("def-only").Bounds.Height;
+            var devSlotHeight = SlotOf("dev-only").Bounds.Height;
+            Advance(150); // First cut at 250 ms, second at 150 ms.
+            var firstCollapseY = TopY(HeaderOf("运营"));
+            var defCollapsingHeight = SlotOf("def-only").Bounds.Height;
+            Assert.True(firstCollapseY < opsHeaderY);
+            Assert.InRange(defCollapsingHeight, 1, defSlotHeight - 1);
+            Assert.Equal(devSlotHeight, SlotOf("dev-only").Bounds.Height);
+
+            Advance(100); // Both cuts are collapsing.
+            var bothCollapseY = TopY(HeaderOf("运营"));
+            var devCollapsingHeight = SlotOf("dev-only").Bounds.Height;
+            Assert.True(bothCollapseY < firstCollapseY);
+            Assert.InRange(SlotOf("def-only").Bounds.Height, 1, defCollapsingHeight - 1);
+            Assert.InRange(devCollapsingHeight, 1, devSlotHeight - 1);
+
+            Advance(100); // First cut has finished, second is still collapsing.
+            var secondCollapseY = TopY(HeaderOf("运营"));
+            Assert.True(secondCollapseY < bothCollapseY);
+            Assert.InRange(SlotOf("dev-only").Bounds.Height, 1, devCollapsingHeight - 1);
+            Assert.Equal(1, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children, child => child.Tag as string == "def-only");
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Focus Todo");
+
+            Advance(100);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.Collection(cards.Children,
+                child => Assert.Same(HeaderOf("运营"), child),
+                child => Assert.Same(CardOf("ops-only"), child),
+                child => Assert.Contains(child.GetVisualDescendants().OfType<Button>(), b => b.Name == "CompletedHeader"));
+            var settledY = TopY(HeaderOf("运营"));
+            Assert.True(settledY < secondCollapseY);
+            Assert.InRange(settledY, firstGroupY - 1, firstGroupY + 1);
+        }
+        finally { window.Close(); }
+    }
 }

@@ -20,7 +20,7 @@ public partial class MainView : UserControl
     private bool sidebarCollapsed;
     private bool syncingSearch;
     private bool syncingQuickAdd;
-    private (string Theme, bool IncludeArchived) appearance;
+    private (string Theme, bool IncludeArchived, bool GroupByCategory) appearance;
     public Task DrainAsync() => Task.WhenAll(pending);
 
     public bool IsDrawerMode => drawer != null && drawer.State != DrawerState.WideWindow;
@@ -165,7 +165,7 @@ public partial class MainView : UserControl
         DataContext = model;
         drawer = machine;
         sidebarCollapsed = vm.Settings.SidebarCollapsed;
-        appearance = (vm.Settings.Theme, vm.Settings.IncludeArchived);
+        appearance = (vm.Settings.Theme, vm.Settings.IncludeArchived, vm.Settings.GroupByCategory);
         vm.PropertyChanged += OnViewModelPropertyChanged;
 
         SetupChrome();
@@ -213,7 +213,7 @@ public partial class MainView : UserControl
             RenderOrcaStatus();
             return;
         }
-        if (e.PropertyName is nameof(vm.Query) or nameof(vm.ActiveSmartView) or nameof(vm.ArchivedOnly))
+        if (e.PropertyName is nameof(vm.Query) or nameof(vm.ActiveSmartView) or nameof(vm.ArchivedOnly) or nameof(vm.IsGroupCollapsed))
         {
             CancelAllSliceEffects();
         }
@@ -221,9 +221,9 @@ public partial class MainView : UserControl
         {
             if (!vm.Settings.CompleteSliceAnimationEnabled)
                 CancelAllSliceEffects();
-            var next = (vm.Settings.Theme, vm.Settings.IncludeArchived);
+            var next = (vm.Settings.Theme, vm.Settings.IncludeArchived, vm.Settings.GroupByCategory);
             if (next == appearance) return;
-            if (next.Theme != appearance.Theme)
+            if (next.Theme != appearance.Theme || next.GroupByCategory != appearance.GroupByCategory)
                 CancelAllSliceEffects();
             appearance = next;
         }
