@@ -243,7 +243,11 @@ public partial class MainView
         };
 
         Reset.Click += (_, _) => ClearFilters();
-        Undo.Click += async (_, _) => await Run(vm.UndoAsync);
+        Undo.Click += async (_, _) =>
+        {
+            DismissToast();
+            await Run(vm.UndoAsync);
+        };
     }
 
     private void OnDrawerStateChanged()

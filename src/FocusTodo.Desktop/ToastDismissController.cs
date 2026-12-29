@@ -82,9 +82,7 @@ public sealed class ToastDismissController(TimeProvider clock, Action? onDismiss
         var elapsed = clock.GetElapsedTime(resumeTimestamp);
         if (elapsed < remaining) return false;
 
-        active = false;
-        hovered = false;
-        remaining = TimeSpan.Zero;
+        Dismiss();
         onDismiss?.Invoke();
         return true;
     }
