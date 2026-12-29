@@ -690,7 +690,11 @@ public partial class MainView
         return listResolved ? $"{baseLabel}（已保存 · 未在当前列表中）" : baseLabel;
     }
 
-    private sealed record EditBotOption(BotRef? Bot, string Label, bool IsPreserved = false)
+    private sealed record EditBotOption(
+        BotRef? Bot,
+        string Label,
+        bool IsPreserved = false,
+        bool RepresentsOriginal = false)
     {
         public static readonly EditBotOption None = new(null, "不绑 Bot");
         public override string ToString() => Label;
@@ -701,8 +705,7 @@ public partial class MainView
         if (item == null) return chosen?.Bot;
         if (!userChangedBot || chosen == null) return item.Bot;
         if (chosen.Bot == null) return null;
-        if (chosen.IsPreserved) return item.Bot;
-        if (item.Bot != null && MatchesBotRef(chosen.Bot, item.Bot)) return item.Bot;
+        if (chosen.RepresentsOriginal || chosen.IsPreserved) return item.Bot;
         return chosen.Bot;
     }
 
@@ -785,11 +788,21 @@ public partial class MainView
             botStatusHint.IsVisible = !string.IsNullOrEmpty(statusText);
         }
 
+        static bool DeduplicatesLocalBot(EditBotOption existing, BotRef localBot)
+        {
+            if (existing.Bot == null) return false;
+            if (existing.IsPreserved &&
+                MainViewModel.NormalizeOptional(existing.Bot.Id) == null &&
+                MainViewModel.NormalizeOptional(localBot.Id) != null)
+                return false;
+            return IsSameBotOption(existing.Bot, localBot);
+        }
+
         void AppendLocalBotOptions(List<EditBotOption> options)
         {
             foreach (var localBot in vm.LocalActiveBotCandidates())
             {
-                if (options.Any(o => o.Bot != null && IsSameBotOption(o.Bot, localBot)))
+                if (options.Any(o => DeduplicatesLocalBot(o, localBot)))
                     continue;
                 options.Add(new EditBotOption(localBot, FormatLocalBotLabel(localBot)));
             }
@@ -806,7 +819,8 @@ public partial class MainView
                     options.Add(new EditBotOption(
                         item!.Bot,
                         FormatPreservedBotLabel(item.Bot!, listResolved),
-                        IsPreserved: true));
+                        IsPreserved: true,
+                        RepresentsOriginal: true));
                 }
                 else
                 {
@@ -835,6 +849,8 @@ public partial class MainView
             {
                 if (matchedIndex >= 0)
                 {
+                    if (hasSavedOriginalBot)
+                        options[matchedIndex] = options[matchedIndex] with { RepresentsOriginal = true };
                     defaultIndex = matchedIndex;
                 }
                 else if (hasSavedOriginalBot)
@@ -842,7 +858,8 @@ public partial class MainView
                     options.Insert(1, new EditBotOption(
                         item!.Bot,
                         FormatPreservedBotLabel(item.Bot!, listResolved: true),
-                        IsPreserved: true));
+                        IsPreserved: true,
+                        RepresentsOriginal: true));
                     defaultIndex = 1;
                     statusHint = "已保存的 Bot 不在当前 Orca 列表中，未改选将保留原绑定";
                 }
@@ -865,7 +882,10 @@ public partial class MainView
                 int preservedIdx = options.FindIndex(o => o.IsPreserved);
                 if (preservedIdx >= 0) return preservedIdx;
             }
-            int matchedIdx = options.FindIndex(o => o.Bot != null && MatchesBotRef(o.Bot, userSelection.Bot));
+            int matchedIdx = options.FindIndex(o =>
+                o.Bot != null &&
+                (userSelection.IsPreserved || !o.IsPreserved) &&
+                MatchesBotRef(o.Bot, userSelection.Bot));
             if (matchedIdx >= 0) return matchedIdx;
             options.Add(userSelection);
             return options.Count - 1;

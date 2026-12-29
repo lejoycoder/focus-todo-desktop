@@ -5545,4 +5545,162 @@ public class ViewTests : IDisposable
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EditDialogMissingIdPreservedBotDoesNotShadowCompleteLocalCandidateAndAllowsExplicitUpgrade(bool warmCache)
+    {
+        var external = new FocusTodoStoreRepository(paths);
+        await File.WriteAllTextAsync(paths.StoreFile, """
+            {
+              "schemaVersion": 1,
+              "lists": [{"id": "default", "title": "Focus Todo"}],
+              "todos": [
+                {
+                  "id": "t-legacy-noid",
+                  "text": "缺Id遗留待办",
+                  "createdAt": 1,
+                  "bot": {"name": "Legacy", "server": "server-b", "legacyMeta": "keep-original"}
+                },
+                {
+                  "id": "t-legacy-full",
+                  "text": "完整身份同伴待办",
+                  "createdAt": 2,
+                  "bot": {"name": "Legacy", "id": "legacy-stable-id", "server": "server-b"}
+                }
+              ]
+            }
+            """);
+
+        const string onlineJson = """
+            {"ok":true,"result":{"bots":[
+                {"name":"OnlineOther","id":"other-1","paused":false}
+            ]}}
+            """;
+
+        var gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.RefreshAsync();
+        vm.Connect(new(new AsyncCallbackRunner((cmd, _) => cmd switch
+        {
+            "bot list --json" => warmCache ? Task.FromResult(onlineJson) : gate.Task,
+            _ => Task.FromResult("""{"ok":true,"result":{}}""")
+        })), () => Task.CompletedTask);
+
+        if (warmCache)
+        {
+            var warmed = await vm.Bridge!.Catalog.BotsAsync();
+            Assert.Single(warmed);
+            Assert.True(vm.Bridge.Catalog.BotsAsync().IsCompletedSuccessfully);
+        }
+
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        using var shell = new DrawerShell(vm, drawer);
+        shell.Start("desktop");
+
+        async Task<(ComboBox BotCombo, TextBlock Hint)> OpenLegacyEditorAsync()
+        {
+            if (!warmCache)
+            {
+                vm.Bridge!.Catalog.ExpireAll();
+                gate = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+            var row = shell.View.FindControl<StackPanel>("Cards")!.GetVisualDescendants()
+                .OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "t-legacy-noid");
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Click(shell.Main, more);
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var edit = menu.Items.OfType<MenuItem>().Single(m => m.Header as string == "编辑");
+            edit.RaiseEvent(new(MenuItem.ClickEvent));
+            menu.Hide();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            shell.Main.UpdateLayout();
+
+            if (!warmCache)
+            {
+                var loadingHint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+                Assert.True(loadingHint.IsVisible);
+                Assert.Contains("正在刷新", loadingHint.Text);
+                gate.SetResult(onlineJson);
+                await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+                shell.Main.UpdateLayout();
+            }
+
+            var combo = shell.View.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "BotChoice");
+            var hint = shell.View.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "BotStatusHint");
+            return (combo, hint);
+        }
+
+        // 1. Both preserved (missing Id) and complete local candidate coexist; unchanged save preserves original binding + Extra
+        var (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        Assert.Contains("不在当前 Orca 列表中", hint.Text);
+        Assert.Equal(
+            ["不绑 Bot", "Legacy · server-b（已保存 · 未在当前列表中）", "OnlineOther · 本机", "Legacy · server-b"],
+            botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray());
+        Assert.Equal(1, botCombo.SelectedIndex);
+        Assert.Equal("Legacy · server-b（已保存 · 未在当前列表中）", botCombo.SelectedItem?.ToString());
+
+        var editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "缺Id遗留待办（未改选）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedUnchanged = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-legacy-noid");
+        Assert.Equal("缺Id遗留待办（未改选）", savedUnchanged.Text);
+        Assert.Equal("Legacy", savedUnchanged.Bot?.Name);
+        Assert.Null(savedUnchanged.Bot?.Id);
+        Assert.Equal("server-b", savedUnchanged.Bot?.Server);
+        Assert.Equal("keep-original", savedUnchanged.Bot?.Extra?["legacyMeta"].GetString());
+
+        // 2. Switching away to OnlineOther and back to preserved option still preserves original binding + Extra
+        (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        botCombo.SelectedIndex = 2;
+        botCombo.SelectedIndex = 1;
+        editorBox = shell.View.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
+        editorBox.Focus();
+        editorBox.Text = "缺Id遗留待办（选回兼容项）";
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedBack = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-legacy-noid");
+        Assert.Equal("缺Id遗留待办（选回兼容项）", savedBack.Text);
+        Assert.Equal("Legacy", savedBack.Bot?.Name);
+        Assert.Null(savedBack.Bot?.Id);
+        Assert.Equal("server-b", savedBack.Bot?.Server);
+        Assert.Equal("keep-original", savedBack.Bot?.Extra?["legacyMeta"].GetString());
+
+        // 3. Explicitly choosing the complete local candidate upgrades saved Bot with full Id and Server
+        (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        Assert.Equal("Legacy · server-b", botCombo.Items[3]?.ToString());
+        botCombo.SelectedIndex = 3;
+        shell.Main.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
+        await shell.View.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        await vm.RefreshAsync();
+
+        var savedUpgraded = (await external.ReadAsync()).Todos.Single(t => t.Id == "t-legacy-noid");
+        Assert.Equal("Legacy", savedUpgraded.Bot?.Name);
+        Assert.Equal("legacy-stable-id", savedUpgraded.Bot?.Id);
+        Assert.Equal("server-b", savedUpgraded.Bot?.Server);
+
+        // 4. Reopening after upgrade deduplicates same-Id local candidate normally
+        (botCombo, hint) = await OpenLegacyEditorAsync();
+        Assert.True(hint.IsVisible);
+        Assert.Equal(
+            ["不绑 Bot", "Legacy · server-b（已保存 · 未在当前列表中）", "OnlineOther · 本机"],
+            botCombo.Items.Cast<object>().Select(x => x.ToString() ?? "").ToArray());
+        Assert.Equal(1, botCombo.SelectedIndex);
+        shell.View.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+    }
 }
