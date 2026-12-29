@@ -23,9 +23,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     [ObservableProperty] private SmartView activeSmartView = SmartView.All;
     [ObservableProperty] private CompletedTimeScope completedScope = CompletedTimeScope.All;
     [ObservableProperty] private string quickAddDraft = "";
-    [ObservableProperty] private string? quickAddBot;
-    [ObservableProperty] private BotRef? quickAddBotRef;
-    private bool syncingQuickAddBot;
+    private BotRef? quickAddBotRef;
     public FocusTodoStore Store { get; private set; } = new();
 
     internal FocusTodoStore SwapMemoryStoreForPreview(FocusTodoStore preview)
@@ -86,42 +84,41 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
     public bool CompletedVisible => ShowCompleted || ArchivedOnly || ActiveSmartView is SmartView.Archived or SmartView.TodayDone ||
         Query.Completed != DoneRange.Any || (!string.IsNullOrWhiteSpace(Query.Search) && Completed.Any());
 
-    private static BotRef? NormalizeBotRef(BotRef? bot)
+    internal static string? NormalizeOptional(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    internal static BotRef? NormalizeBotRef(BotRef? bot)
     {
         if (bot == null || string.IsNullOrWhiteSpace(bot.Name)) return null;
-        var id = string.IsNullOrWhiteSpace(bot.Id) ? null : bot.Id.Trim();
-        var server = string.IsNullOrWhiteSpace(bot.Server) ? null : bot.Server.Trim();
-        return new BotRef(bot.Name.Trim(), id, server);
+        return new BotRef(bot.Name.Trim(), NormalizeOptional(bot.Id), NormalizeOptional(bot.Server));
     }
 
-    partial void OnQuickAddBotChanged(string? value)
-    {
-        if (syncingQuickAddBot) return;
-        syncingQuickAddBot = true;
-        try
-        {
-            QuickAddBotRef = string.IsNullOrWhiteSpace(value) ? null : new BotRef(value.Trim());
-        }
-        finally { syncingQuickAddBot = false; }
-    }
+    internal static BotRef? NormalizeBotName(string? name) =>
+        string.IsNullOrWhiteSpace(name) ? null : new BotRef(name.Trim());
 
-    partial void OnQuickAddBotRefChanged(BotRef? value)
+    public BotRef? QuickAddBotRef
     {
-        if (syncingQuickAddBot) return;
-        syncingQuickAddBot = true;
-        try
+        get => quickAddBotRef;
+        set
         {
             var normalized = NormalizeBotRef(value);
-            if (normalized != value) QuickAddBotRef = normalized;
-            QuickAddBot = normalized?.Name;
+            var previousName = quickAddBotRef?.Name;
+            if (!SetProperty(ref quickAddBotRef, normalized)) return;
+            if (!string.Equals(previousName, normalized?.Name, StringComparison.Ordinal))
+                OnPropertyChanged(nameof(QuickAddBot));
         }
-        finally { syncingQuickAddBot = false; }
+    }
+
+    public string? QuickAddBot
+    {
+        get => quickAddBotRef?.Name;
+        set => QuickAddBotRef = NormalizeBotName(value);
     }
 
     partial void OnQueryChanged(TodoQuery? oldValue, TodoQuery newValue)
     {
         if (!string.Equals(oldValue?.Bot, newValue.Bot, StringComparison.OrdinalIgnoreCase))
-            QuickAddBot = string.IsNullOrWhiteSpace(newValue.Bot) ? null : newValue.Bot.Trim();
+            QuickAddBotRef = NormalizeBotName(newValue.Bot);
     }
 
     partial void OnArchivedOnlyChanged(bool value)
@@ -140,7 +137,7 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         ActiveSmartView = view;
         ArchivedOnly = view == SmartView.Archived;
         Query = Query with { List = null, Completed = DoneRange.Any, Bot = null, Unbound = false };
-        QuickAddBot = null;
+        QuickAddBotRef = null;
     }
 
     public void SelectList(string? listId)
@@ -160,13 +157,14 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         var nextView = ActiveSmartView is SmartView.Archived or SmartView.TodayDone ? SmartView.All : ActiveSmartView;
         ActiveSmartView = nextView;
         ArchivedOnly = false;
-        Query = Query with { Bot = botName, Unbound = false, Completed = DoneRange.Any };
-        QuickAddBot = botName;
+        var normalized = NormalizeBotName(botName);
+        Query = Query with { Bot = normalized?.Name, Unbound = false, Completed = DoneRange.Any };
+        QuickAddBotRef = normalized;
     }
 
     public void ClearBotFocus()
     {
-        QuickAddBot = null;
+        QuickAddBotRef = null;
         if (Query.Bot == null && !Query.Unbound) return;
         Query = Query with { Bot = null, Unbound = false };
     }
@@ -216,6 +214,56 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         }
     }
 
+    internal IReadOnlyList<BotRef> LocalActiveBotCandidates()
+    {
+        var candidates = new List<BotRef>();
+        foreach (var todo in Store.Todos)
+        {
+            if (todo.ArchivedAt != null) continue;
+            var candidate = ResolveLocalBotRef(todo);
+            if (candidate == null) continue;
+            MergeLocalBotCandidate(candidates, candidate);
+        }
+        if (NormalizeBotName(Query.Bot) is { } focused &&
+            !candidates.Any(c => string.Equals(c.Name, focused.Name, StringComparison.OrdinalIgnoreCase)))
+        {
+            candidates.Add(focused);
+        }
+        return candidates;
+    }
+
+    private static BotRef? ResolveLocalBotRef(Todo todo)
+    {
+        if (NormalizeBotRef(todo.Bot) is { } bot) return bot;
+        if (todo.BotItem is { } item && !string.IsNullOrWhiteSpace(item.BotName))
+            return new BotRef(item.BotName.Trim(), NormalizeOptional(item.BotId));
+        if (todo.BotChat is { } chat && !string.IsNullOrWhiteSpace(chat.BotName))
+            return new BotRef(chat.BotName.Trim(), NormalizeOptional(chat.BotId), NormalizeOptional(chat.Server));
+        return null;
+    }
+
+    private static void MergeLocalBotCandidate(List<BotRef> candidates, BotRef candidate)
+    {
+        for (int i = 0; i < candidates.Count; i++)
+        {
+            var existing = candidates[i];
+            if (!string.Equals(existing.Server, candidate.Server, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (existing.Id != null && candidate.Id != null)
+            {
+                if (string.Equals(existing.Id, candidate.Id, StringComparison.Ordinal))
+                    return;
+                continue;
+            }
+            if (!string.Equals(existing.Name, candidate.Name, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (existing.Id == null && candidate.Id != null)
+                candidates[i] = candidate;
+            return;
+        }
+        candidates.Add(candidate);
+    }
+
     private int submittingQuickAdd;
 
     public async Task<bool> SubmitQuickAddAsync()
@@ -227,12 +275,10 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
         try
         {
             var list = Query.List;
-            var bot = NormalizeBotRef(QuickAddBotRef)
-                ?? (string.IsNullOrWhiteSpace(QuickAddBot) ? null : new BotRef(QuickAddBot.Trim()));
             await AddAsync(new Todo(NewId(), text, Now)
             {
                 List = list,
-                Bot = bot
+                Bot = QuickAddBotRef
             });
             if (string.Equals(QuickAddDraft, raw, StringComparison.Ordinal))
                 QuickAddDraft = "";

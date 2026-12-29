@@ -638,20 +638,13 @@ public partial class MainView
         return new(name, initial, initialRawDue, vm.TodayDate, watermark, OnDatePickerCalendarOpenChanged, onChanged);
     }
 
-    private static string? NormalizeOptional(string? value) =>
-        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
-
-    private static BotRef NormalizeBotRef(BotRef bot) =>
-        new(bot.Name.Trim(), NormalizeOptional(bot.Id), NormalizeOptional(bot.Server));
-
     internal static AvailableBot[] DeduplicateOnlineBots(IEnumerable<AvailableBot> bots)
     {
         var seen = new HashSet<(string Server, string Identity)>();
         var result = new List<AvailableBot>();
         foreach (var entry in bots)
         {
-            if (string.IsNullOrWhiteSpace(entry.Bot.Name)) continue;
-            var normalized = NormalizeBotRef(entry.Bot);
+            if (MainViewModel.NormalizeBotRef(entry.Bot) is not { } normalized) continue;
             var serverKey = (normalized.Server ?? "").ToLowerInvariant();
             var idKey = normalized.Id != null
                 ? "id:" + normalized.Id
@@ -664,28 +657,36 @@ public partial class MainView
 
     internal static bool MatchesBotRef(BotRef candidate, BotRef target)
     {
-        var candServer = NormalizeOptional(candidate.Server);
-        var targetServer = NormalizeOptional(target.Server);
+        var candServer = MainViewModel.NormalizeOptional(candidate.Server);
+        var targetServer = MainViewModel.NormalizeOptional(target.Server);
         if (!string.Equals(candServer, targetServer, StringComparison.OrdinalIgnoreCase))
             return false;
-        var targetId = NormalizeOptional(target.Id);
+        var targetId = MainViewModel.NormalizeOptional(target.Id);
         if (targetId != null)
-            return string.Equals(NormalizeOptional(candidate.Id), targetId, StringComparison.Ordinal);
+            return string.Equals(MainViewModel.NormalizeOptional(candidate.Id), targetId, StringComparison.Ordinal);
         return string.Equals(candidate.Name.Trim(), target.Name.Trim(), StringComparison.OrdinalIgnoreCase);
     }
 
+    internal static bool IsSameBotOption(BotRef a, BotRef b) =>
+        MatchesBotRef(a, b) || MatchesBotRef(b, a);
+
     internal static string FormatOnlineBotLabel(AvailableBot entry)
     {
-        var server = NormalizeOptional(entry.Bot.Server);
+        var server = MainViewModel.NormalizeOptional(entry.Bot.Server);
         var suffix = server == null ? " · 本机" : $" · {server}";
         var paused = entry.Paused ? "（暂停）" : "";
         return $"{entry.Bot.Name.Trim()}{suffix}{paused}";
     }
 
+    internal static string FormatLocalBotLabel(BotRef bot)
+    {
+        var server = MainViewModel.NormalizeOptional(bot.Server);
+        return server == null ? bot.Name.Trim() : $"{bot.Name.Trim()} · {server}";
+    }
+
     private static string FormatPreservedBotLabel(BotRef bot, bool listResolved)
     {
-        var server = NormalizeOptional(bot.Server);
-        var baseLabel = server == null ? bot.Name.Trim() : $"{bot.Name.Trim()} · {server}";
+        var baseLabel = FormatLocalBotLabel(bot);
         return listResolved ? $"{baseLabel}（已保存 · 未在当前列表中）" : baseLabel;
     }
 
@@ -693,6 +694,16 @@ public partial class MainView
     {
         public static readonly EditBotOption None = new(null, "不绑 Bot");
         public override string ToString() => Label;
+    }
+
+    private static BotRef? ResolveEditedBot(Todo? item, bool userChangedBot, EditBotOption? chosen)
+    {
+        if (item == null) return chosen?.Bot;
+        if (!userChangedBot || chosen == null) return item.Bot;
+        if (chosen.Bot == null) return null;
+        if (chosen.IsPreserved) return item.Bot;
+        if (item.Bot != null && MatchesBotRef(chosen.Bot, item.Bot)) return item.Bot;
+        return chosen.Bot;
     }
 
     private Control BuildEditBotOptionView(EditBotOption option)
@@ -733,9 +744,7 @@ public partial class MainView
         var originalTags = string.Join(", ", item?.Tags ?? []);
         var tags = new TextBox { Name = "Tags", Watermark = "多个标签以逗号分隔", Text = originalTags };
 
-        BotRef? initialBotTarget = item?.Bot ?? (item == null
-            ? vm.QuickAddBotRef ?? (string.IsNullOrWhiteSpace(vm.QuickAddBot) ? null : new BotRef(vm.QuickAddBot.Trim()))
-            : null);
+        BotRef? initialBotTarget = item?.Bot ?? (item == null ? vm.QuickAddBotRef : null);
         bool hasSavedOriginalBot = item?.Bot != null;
         bool userChangedBot = false;
         bool suppressBotSelection = false;
@@ -776,6 +785,16 @@ public partial class MainView
             botStatusHint.IsVisible = !string.IsNullOrEmpty(statusText);
         }
 
+        void AppendLocalBotOptions(List<EditBotOption> options)
+        {
+            foreach (var localBot in vm.LocalActiveBotCandidates())
+            {
+                if (options.Any(o => o.Bot != null && IsSameBotOption(o.Bot, localBot)))
+                    continue;
+                options.Add(new EditBotOption(localBot, FormatLocalBotLabel(localBot)));
+            }
+        }
+
         List<EditBotOption> BuildFallbackOptions(bool listResolved, out int defaultIndex)
         {
             var options = new List<EditBotOption> { EditBotOption.None };
@@ -791,30 +810,20 @@ public partial class MainView
                 }
                 else
                 {
-                    var normalized = NormalizeBotRef(initialBotTarget);
-                    var label = normalized.Server == null
-                        ? normalized.Name
-                        : $"{normalized.Name} · {normalized.Server}";
-                    options.Add(new EditBotOption(normalized, label));
+                    options.Add(new EditBotOption(initialBotTarget, FormatLocalBotLabel(initialBotTarget)));
                 }
                 defaultIndex = 1;
             }
-            foreach (var active in vm.ActiveBots)
-            {
-                if (string.IsNullOrWhiteSpace(active.Name)) continue;
-                var name = active.Name.Trim();
-                if (options.Any(o => o.Bot != null && string.Equals(o.Bot.Name, name, StringComparison.OrdinalIgnoreCase)))
-                    continue;
-                options.Add(new EditBotOption(new BotRef(name), name));
-            }
+            AppendLocalBotOptions(options);
             return options;
         }
 
-        List<EditBotOption> BuildOnlineOptions(AvailableBot[] rawOnline, out int defaultIndex)
+        List<EditBotOption> BuildOnlineOptions(AvailableBot[] rawOnline, out int defaultIndex, out string? statusHint)
         {
             var deduped = DeduplicateOnlineBots(rawOnline);
             var options = new List<EditBotOption> { EditBotOption.None };
             defaultIndex = 0;
+            statusHint = null;
             int matchedIndex = -1;
             foreach (var entry in deduped)
             {
@@ -835,17 +844,15 @@ public partial class MainView
                         FormatPreservedBotLabel(item.Bot!, listResolved: true),
                         IsPreserved: true));
                     defaultIndex = 1;
+                    statusHint = "已保存的 Bot 不在当前 Orca 列表中，未改选将保留原绑定";
                 }
                 else
                 {
-                    var normalized = NormalizeBotRef(initialBotTarget);
-                    var label = normalized.Server == null
-                        ? normalized.Name
-                        : $"{normalized.Name} · {normalized.Server}";
-                    options.Insert(1, new EditBotOption(normalized, label));
+                    options.Insert(1, new EditBotOption(initialBotTarget, FormatLocalBotLabel(initialBotTarget)));
                     defaultIndex = 1;
                 }
             }
+            AppendLocalBotOptions(options);
             return options;
         }
 
@@ -875,8 +882,8 @@ public partial class MainView
             var loadTask = vm.Bridge.Catalog.BotsAsync();
             if (loadTask.IsCompletedSuccessfully)
             {
-                var online = BuildOnlineOptions(loadTask.Result, out var onlineIdx);
-                ApplyBotOptions(online.ToArray(), onlineIdx, null);
+                var online = BuildOnlineOptions(loadTask.Result, out var onlineIdx, out var onlineHint);
+                ApplyBotOptions(online.ToArray(), onlineIdx, onlineHint);
             }
             else
             {
@@ -991,13 +998,7 @@ public partial class MainView
             {
                 if (string.IsNullOrWhiteSpace(input.Text)) throw new ArgumentException("请输入待办内容");
                 var resolvedDue = dueField.ResolveRawDue();
-                BotRef? resolvedBot;
-                if (item != null && !userChangedBot)
-                    resolvedBot = item.Bot;
-                else if (botCombo.SelectedItem is EditBotOption chosen)
-                    resolvedBot = chosen.IsPreserved && item != null ? item.Bot : chosen.Bot;
-                else
-                    resolvedBot = item?.Bot;
+                var resolvedBot = ResolveEditedBot(item, userChangedBot, botCombo.SelectedItem as EditBotOption);
 
                 var edited = (item ?? new Todo(Guid.NewGuid().ToString("N"), "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds())) with
                 {
@@ -1026,9 +1027,9 @@ public partial class MainView
                     var loaded = await pendingBotsLoad;
                     if (version != dialogVersion) return;
                     var currentSelection = botCombo.SelectedItem as EditBotOption;
-                    var onlineOptions = BuildOnlineOptions(loaded, out var defaultIdx);
+                    var onlineOptions = BuildOnlineOptions(loaded, out var defaultIdx, out var onlineHint);
                     var finalIdx = ResolveSelectionIndex(onlineOptions, userChangedBot ? currentSelection : null, defaultIdx);
-                    ApplyBotOptions(onlineOptions.ToArray(), finalIdx, null);
+                    ApplyBotOptions(onlineOptions.ToArray(), finalIdx, onlineHint);
                 }
                 catch (OperationCanceledException) when (vm.Shutdown.IsCancellationRequested) { }
                 catch

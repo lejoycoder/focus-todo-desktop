@@ -379,4 +379,39 @@ public class MainViewModelTests : IDisposable
         Assert.Equal("Shirley", vm.QuickAddBot);
         Assert.Equal(new BotRef("Shirley", "remote-id", "prod"), vm.QuickAddBotRef);
     }
+
+    [Fact]
+    public async Task FocusingSameNameBotResetsStaleRemoteQuickAddBotIdentity()
+    {
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("local-alpha", "本机 Alpha 任务", 1) { Bot = new("Alpha", "local-id", null) });
+
+        // 1. Manually select remote Alpha · server-b under All Todos, then focus sidebar Alpha by name
+        vm.QuickAddBotRef = new BotRef("Alpha", "remote-id", "server-b");
+        Assert.Equal("Alpha", vm.QuickAddBot);
+        Assert.Equal(new BotRef("Alpha", "remote-id", "server-b"), vm.QuickAddBotRef);
+
+        vm.ToggleBotFocus("Alpha");
+        Assert.Equal("Alpha", vm.Query.Bot);
+        Assert.Equal("Alpha", vm.QuickAddBot);
+        Assert.Equal(new BotRef("Alpha"), vm.QuickAddBotRef);
+
+        vm.QuickAddDraft = "同名聚焦后快速录入";
+        Assert.True(await vm.SubmitQuickAddAsync());
+        var created = vm.Store.Todos.Single(t => t.Text == "同名聚焦后快速录入");
+        Assert.Equal(new BotRef("Alpha"), created.Bot);
+        Assert.Null(created.Bot?.Id);
+        Assert.Null(created.Bot?.Server);
+
+        // 2. Filtering by same-name Bot via Query also clears stale remote Id/Server
+        vm.ClearBotFocus();
+        vm.QuickAddBotRef = new BotRef("Alpha", "remote-id", "server-b");
+        vm.Query = vm.Query with { Bot = "Alpha" };
+        Assert.Equal(new BotRef("Alpha"), vm.QuickAddBotRef);
+
+        // 3. Direct name-only QuickAddBot assignment with same name also resets stale remote Id/Server
+        vm.QuickAddBotRef = new BotRef("Alpha", "remote-id", "server-b");
+        vm.QuickAddBot = "Alpha";
+        Assert.Equal(new BotRef("Alpha"), vm.QuickAddBotRef);
+    }
 }

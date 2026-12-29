@@ -278,7 +278,7 @@ public partial class MainView
     private void ClearFilters()
     {
         ApplySearchText("", fromDesktop: true);
-        vm.QuickAddBot = null;
+        vm.QuickAddBotRef = null;
         vm.Query = new() { List = vm.Query.List, Sort = vm.Query.Sort };
     }
 
@@ -366,37 +366,34 @@ public partial class MainView
 
     private IEnumerable<object> QuickAddBotMenuOptions(AvailableBot[]? onlineBots)
     {
-        var currentRef = vm.QuickAddBotRef
-            ?? (string.IsNullOrWhiteSpace(vm.QuickAddBot) ? null : new BotRef(vm.QuickAddBot.Trim()));
+        var currentRef = vm.QuickAddBotRef;
 
         yield return MenuOption("不绑 Bot", () => vm.QuickAddBotRef = null,
             currentRef == null ? AppIconKind.Check : null,
             currentRef == null ? Paint("AccentInk") : null);
 
         var dedupedOnline = onlineBots != null ? DeduplicateOnlineBots(onlineBots) : [];
-        var activeBots = RefreshActiveBotsCache();
-        var fallbackNames = new List<string>();
-        foreach (var active in activeBots)
+        RefreshActiveBotsCache();
+        var fallbackBots = new List<BotRef>();
+        foreach (var localBot in vm.LocalActiveBotCandidates())
         {
-            if (string.IsNullOrWhiteSpace(active.Name)) continue;
-            var name = active.Name.Trim();
-            if (dedupedOnline.Any(b => string.Equals(b.Bot.Name, name, StringComparison.OrdinalIgnoreCase)))
+            if (dedupedOnline.Any(b => IsSameBotOption(b.Bot, localBot)))
                 continue;
-            if (!fallbackNames.Contains(name, StringComparer.OrdinalIgnoreCase))
-                fallbackNames.Add(name);
+            if (fallbackBots.Any(b => IsSameBotOption(b, localBot)))
+                continue;
+            fallbackBots.Add(localBot);
         }
 
         BotRef? extraCurrent = null;
         if (currentRef != null)
         {
             bool inOnline = dedupedOnline.Any(b => MatchesBotRef(b.Bot, currentRef));
-            bool inFallback = currentRef.Server == null && currentRef.Id == null &&
-                fallbackNames.Contains(currentRef.Name, StringComparer.OrdinalIgnoreCase);
+            bool inFallback = fallbackBots.Any(b => MatchesBotRef(b, currentRef));
             if (!inOnline && !inFallback)
                 extraCurrent = currentRef;
         }
 
-        if (dedupedOnline.Length > 0 || fallbackNames.Count > 0 || extraCurrent != null)
+        if (dedupedOnline.Length > 0 || fallbackBots.Count > 0 || extraCurrent != null)
             yield return new Separator();
 
         foreach (var entry in dedupedOnline)
@@ -412,13 +409,12 @@ public partial class MainView
             yield return item;
         }
 
-        foreach (var name in fallbackNames)
+        foreach (var localBot in fallbackBots)
         {
-            var botName = name;
-            var item = MenuOption(botName, () => vm.QuickAddBotRef = new BotRef(botName));
-            item.Icon = MenuBotDot(botName);
-            if (currentRef is { Server: null, Id: null } &&
-                string.Equals(currentRef.Name, botName, StringComparison.OrdinalIgnoreCase))
+            var targetBot = localBot;
+            var item = MenuOption(FormatLocalBotLabel(targetBot), () => vm.QuickAddBotRef = targetBot);
+            item.Icon = MenuBotDot(targetBot.Name);
+            if (currentRef != null && MatchesBotRef(targetBot, currentRef))
             {
                 item.FontWeight = FontWeight.SemiBold;
                 item.Foreground = Paint("AccentInk");
@@ -429,9 +425,7 @@ public partial class MainView
         if (extraCurrent != null)
         {
             var selectedRef = extraCurrent;
-            var server = NormalizeOptional(selectedRef.Server);
-            var label = server == null ? selectedRef.Name : $"{selectedRef.Name} · {server}";
-            var item = MenuOption(label, () => vm.QuickAddBotRef = selectedRef);
+            var item = MenuOption(FormatLocalBotLabel(selectedRef), () => vm.QuickAddBotRef = selectedRef);
             item.Icon = MenuBotDot(selectedRef.Name);
             item.FontWeight = FontWeight.SemiBold;
             item.Foreground = Paint("AccentInk");
@@ -441,13 +435,12 @@ public partial class MainView
 
     private void RenderQuickAddBotButton()
     {
-        var botRef = vm.QuickAddBotRef
-            ?? (string.IsNullOrWhiteSpace(vm.QuickAddBot) ? null : new BotRef(vm.QuickAddBot.Trim()));
+        var botRef = vm.QuickAddBotRef;
         var row = Row(5);
         if (botRef != null)
         {
-            var server = NormalizeOptional(botRef.Server);
-            var display = server == null ? botRef.Name : $"{botRef.Name} · {server}";
+            var server = botRef.Server;
+            var display = FormatLocalBotLabel(botRef);
             row.Children.Add(BotDot(botRef.Name, 6.5));
             var lbl = Label(display, "InkPrimary", 11.5);
             lbl.MaxWidth = IsDrawerMode
