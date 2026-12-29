@@ -209,7 +209,7 @@ public sealed class DrawerShell : IDisposable
         };
         try { Main.Icon = Platform.DesktopIntegration.CreateAppIcon(); }
         catch { /* Headless or platform without bitmap icon support. */ }
-        View = new MainView(vm, drawer);
+        View = new MainView(vm, drawer, this.clock);
         contentGrid = new Grid { Children = { View, grip } };
         drawerHotZone = new Border
         {

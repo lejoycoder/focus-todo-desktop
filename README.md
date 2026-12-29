@@ -1,6 +1,6 @@
 # Focus Todo Desktop
 
-面向 Orca 用户的独立桌面待办应用与原生命令行工具（`focus-todo.exe`）。桌面端、原生 CLI、Orca 插件与旧版 Node CLI 共用本地待办库。基于 .NET 10、Avalonia 11、`Semi.Avalonia`、内置精简 Lucide 矢量图标表（原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径，共 46 个，完整上游声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)）和 `CommunityToolkit.Mvvm` 构建，核心库与 CLI 均保持无 UI 依赖。
+面向 Orca 用户的独立桌面待办应用与原生命令行工具（`focus-todo.exe`）。桌面端、原生 CLI、Orca 插件与旧版 Node CLI 共用本地待办库。基于 .NET 10、Avalonia 11、`Semi.Avalonia`、内置精简 Lucide 矢量图标表（原样复用 `Lucide.Avalonia` 从官方 SVG 转换的 Avalonia 几何路径，共 47 个，完整上游声明见 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)）和 `CommunityToolkit.Mvvm` 构建，核心库与 CLI 均保持无 UI 依赖。
 
 ## 构建与测试
 

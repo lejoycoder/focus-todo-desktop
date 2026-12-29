@@ -114,10 +114,12 @@ public partial class MainView
             cardDragWindow = win;
             win.Deactivated += OnCardDragWindowDeactivated;
         }
+        ResumeToastAfterAttach();
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        PauseToastForDetach();
         DetachCardDragWindow();
         ClearCardDrag();
         CancelAllSliceEffects();

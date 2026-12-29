@@ -5703,4 +5703,617 @@ public class ViewTests : IDisposable
         shell.View.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
     }
+
+    [AvaloniaFact]
+    public async Task ToastBarAutoDismissesByKindAndSyncsCardsBottomMargin()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("t1", "测试自动关闭待办", 1));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer, clock);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var toast = view.FindControl<Border>("ToastBar")!;
+            var toastIcon = view.FindControl<AppIcon>("ToastIcon")!;
+            var toastText = view.FindControl<TextBlock>("ToastText")!;
+            var undo = view.FindControl<Button>("Undo")!;
+            var cards = view.FindControl<StackPanel>("Cards")!;
+
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 1. Normal toast: 3000ms auto-dismiss, CircleCheck icon, Cards.Margin.Bottom 64 -> 24.
+            view.Notify("已添加待办");
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.Equal("已添加待办", toastText.Text);
+            Assert.Equal(AppIconKind.CircleCheck, toastIcon.Kind);
+            Assert.DoesNotContain("error", toast.Classes);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(2999));
+            view.StepToastDismiss();
+            Assert.True(toast.IsVisible);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 2. Undo toast: 5000ms auto-dismiss, CircleCheck icon, Undo button visible.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "t1")]);
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.True(undo.IsVisible);
+            Assert.Equal("已删除", toastText.Text);
+            Assert.Equal(AppIconKind.CircleCheck, toastIcon.Kind);
+            Assert.DoesNotContain("error", toast.Classes);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(4999));
+            view.StepToastDismiss();
+            Assert.True(toast.IsVisible);
+            Assert.True(undo.IsVisible);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 3. Error toast: 4000ms auto-dismiss, CircleAlert icon, error class.
+            view.Report(new InvalidOperationException("保存失败：磁盘已满"));
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.Equal("保存失败：磁盘已满", toastText.Text);
+            Assert.Equal(AppIconKind.CircleAlert, toastIcon.Kind);
+            Assert.Contains("error", toast.Classes);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(3999));
+            view.StepToastDismiss();
+            Assert.True(toast.IsVisible);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.DoesNotContain("error", toast.Classes);
+            Assert.Equal(AppIconKind.CircleCheck, toastIcon.Kind);
+            Assert.Equal(24, cards.Margin.Bottom);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ToastBarHoverPausesAndResumesCountdownAndSupportsHoverOverwriteAndManualDismissReset()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("t1", "悬停暂停测试待办", 1));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer, clock);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var toast = view.FindControl<Border>("ToastBar")!;
+            var toastText = view.FindControl<TextBlock>("ToastText")!;
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            var outsidePoint = new Point(40, 40);
+
+            Point ToastCenter()
+            {
+                window.UpdateLayout();
+                return toast.TranslatePoint(new Point(toast.Bounds.Width / 2, toast.Bounds.Height / 2), window)!.Value;
+            }
+
+            // 1. Show Normal (3000ms), elapse 1200ms, move pointer into ToastBar -> freezes at 1800ms.
+            view.Notify("清单已刷新");
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.True(view.IsToastTimerRunning);
+
+            clock.Advance(TimeSpan.FromMilliseconds(1200));
+            window.MouseMove(ToastCenter());
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(view.IsToastTimerRunning);
+
+            // Waiting 10s while hovering keeps toast visible.
+            clock.Advance(TimeSpan.FromSeconds(10));
+            view.StepToastDismiss();
+            Assert.True(toast.IsVisible);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            // Move pointer away -> resumes from 1800ms.
+            window.MouseMove(outsidePoint);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(view.IsToastTimerRunning);
+
+            clock.Advance(TimeSpan.FromMilliseconds(1799));
+            view.StepToastDismiss();
+            Assert.True(toast.IsVisible);
+
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.False(view.IsToastTimerRunning);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 2. Overwriting while hovered resets full duration (Error 4000ms) and stays paused until exit.
+            view.Notify("普通提示");
+            window.UpdateLayout();
+            clock.Advance(TimeSpan.FromMilliseconds(1000));
+            window.MouseMove(ToastCenter());
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+            view.Report(new InvalidOperationException("网络错误"));
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.Equal("网络错误", toastText.Text);
+            Assert.False(view.IsToastTimerRunning);
+
+            clock.Advance(TimeSpan.FromSeconds(10));
+            view.StepToastDismiss();
+            Assert.True(toast.IsVisible);
+
+            window.MouseMove(outsidePoint);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(view.IsToastTimerRunning);
+
+            clock.Advance(TimeSpan.FromMilliseconds(3999));
+            view.StepToastDismiss();
+            Assert.True(toast.IsVisible);
+
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 3. Manual click dismiss while hovering resets hover flag & margin so next toast auto-dismisses cleanly.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "t1")]);
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.Equal(64, cards.Margin.Bottom);
+            window.MouseMove(ToastCenter());
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+
+            Click(window, toastText);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(toast.IsVisible);
+            Assert.False(view.IsToastTimerRunning);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            window.MouseMove(outsidePoint);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            view.Notify("手动关闭后新提示");
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.True(view.IsToastTimerRunning);
+
+            clock.Advance(TimeSpan.FromMilliseconds(3000));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaTheory]
+    [InlineData("dark")]
+    [InlineData("light")]
+    public async Task ToastBarErrorStyleDistinguishesFromNormalAndUndoInDarkAndLightThemes(string theme)
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.SaveSettingsAsync(vm.Settings with { Theme = theme });
+        await vm.AddAsync(new Todo("t1", "主题对比测试", 1));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer, clock);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var variant = theme == "light" ? ThemeVariant.Light : ThemeVariant.Dark;
+            Avalonia.Media.ISolidColorBrush Resource(string key) =>
+                Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(Application.Current!.FindResource(variant, key));
+
+            var toast = view.FindControl<Border>("ToastBar")!;
+            var toastIcon = view.FindControl<AppIcon>("ToastIcon")!;
+            var toastText = view.FindControl<TextBlock>("ToastText")!;
+
+            // Error state: CircleAlert + high-contrast error accent + BgToast/InkToast preserved.
+            view.Report(new ArgumentException("请输入待办内容"));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.True(toast.IsVisible);
+            Assert.Equal(AppIconKind.CircleAlert, toastIcon.Kind);
+            Assert.Contains("error", toast.Classes);
+            Assert.Equal(Resource("BgToast").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toast.Background).Color);
+            Assert.Equal(Resource("InkToast").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toastText.Foreground).Color);
+            Assert.Equal(Resource("ToastErrorInk").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toastIcon.Foreground).Color);
+            Assert.Equal(Resource("ToastErrorBorder").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toast.BorderBrush).Color);
+            Assert.NotEqual(Resource("InkToast").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toastIcon.Foreground).Color);
+
+            // Normal state restores CircleCheck, InkToast foreground, and BorderHover border.
+            view.Notify("导入完成");
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.True(toast.IsVisible);
+            Assert.Equal(AppIconKind.CircleCheck, toastIcon.Kind);
+            Assert.DoesNotContain("error", toast.Classes);
+            Assert.Equal(Resource("InkToast").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toastIcon.Foreground).Color);
+            Assert.Equal(Resource("BorderHover").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toast.BorderBrush).Color);
+
+            // Undo state also keeps CircleCheck and InkToast styling.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "t1")]);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.True(toast.IsVisible);
+            Assert.True(view.FindControl<Button>("Undo")!.IsVisible);
+            Assert.Equal(AppIconKind.CircleCheck, toastIcon.Kind);
+            Assert.DoesNotContain("error", toast.Classes);
+            Assert.Equal(Resource("InkToast").Color, Assert.IsAssignableFrom<Avalonia.Media.ISolidColorBrush>(toastIcon.Foreground).Color);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ToastBarUndoRevisionClearsActiveUndoWithoutKillingNormalOrErrorToast()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("a", "待办 A", 1));
+        await vm.AddAsync(new Todo("b", "待办 B", 2));
+        await vm.AddAsync(new Todo("c", "待办 C", 3));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer, clock);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var toast = view.FindControl<Border>("ToastBar")!;
+            var toastIcon = view.FindControl<AppIcon>("ToastIcon")!;
+            var toastText = view.FindControl<TextBlock>("ToastText")!;
+            var undo = view.FindControl<Button>("Undo")!;
+            var cards = view.FindControl<StackPanel>("Cards")!;
+
+            // Case 1: Active Undo toast IS cleared by subsequent non-Undo SaveAsync.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "a")]);
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.True(undo.IsVisible);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            await vm.AddAsync("普通保存清除撤销态");
+            window.UpdateLayout();
+            Assert.False(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.False(view.IsToastTimerRunning);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // Case 2: Error toast overwriting Undo toast is NOT killed when subsequent non-Undo SaveAsync clears vm undo state.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "b")]);
+            window.UpdateLayout();
+            Assert.True(undo.IsVisible);
+
+            view.Report(new InvalidOperationException("同步异常"));
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.Equal("同步异常", toastText.Text);
+            Assert.Equal(AppIconKind.CircleAlert, toastIcon.Kind);
+
+            await vm.AddAsync("不该误杀错误提示");
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.Equal("同步异常", toastText.Text);
+            Assert.Equal(AppIconKind.CircleAlert, toastIcon.Kind);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            // Error toast still auto-dismisses cleanly at 4000ms.
+            clock.Advance(TimeSpan.FromMilliseconds(4000));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // Case 3: Normal toast overwriting Undo toast is also NOT killed by non-Undo SaveAsync.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "c")]);
+            window.UpdateLayout();
+            view.Notify("清单已刷新");
+            window.UpdateLayout();
+            Assert.Equal("清单已刷新", toastText.Text);
+
+            await vm.AddAsync("不该误杀普通提示");
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.Equal("清单已刷新", toastText.Text);
+
+            clock.Advance(TimeSpan.FromMilliseconds(3000));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
+    public async Task ToastBarUndoClickDismissesImmediatelyBeforeStoreLockReleaseAndRestoresTodo()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("t1", "锁等待期间立即收起撤销提示", 1));
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer, clock);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        StoreLock? heldLock = null;
+        try
+        {
+            window.UpdateLayout();
+            var toast = view.FindControl<Border>("ToastBar")!;
+            var toastText = view.FindControl<TextBlock>("ToastText")!;
+            var toastIcon = view.FindControl<AppIcon>("ToastIcon")!;
+            var undo = view.FindControl<Button>("Undo")!;
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            var outsidePoint = new Point(40, 40);
+
+            // 1. Delete todo -> undo ToastBar pops up and expands bottom margin to 64.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "t1")]);
+            window.UpdateLayout();
+            Assert.Empty(vm.Store.Todos);
+            Assert.True(toast.IsVisible);
+            Assert.True(undo.IsVisible);
+            Assert.Equal("已删除", toastText.Text);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            // 2. Hold the isolated store's real StoreLock to block UndoAsync persistence.
+            heldLock = await StoreLock.AcquireAsync(paths);
+
+            // 3. Click Undo (enters ToastBar/Undo) then move pointer away.
+            Click(window, undo);
+            window.MouseMove(outsidePoint);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            // 4. BEFORE releasing StoreLock: undo is still blocked, yet ToastBar is already dismissed,
+            // timer is stopped, hover state is cleared, and bottom margin is restored to 24.
+            Assert.Empty(vm.Store.Todos);
+            Assert.False(view.DrainAsync().IsCompleted);
+            Assert.False(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.False(view.IsToastTimerRunning);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromSeconds(10));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.False(view.IsToastTimerRunning);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 5. Release StoreLock and wait for undo persistence to complete -> todo restored cleanly.
+            await heldLock.DisposeAsync();
+            heldLock = null;
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(4));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            var restored = Assert.Single(vm.Store.Todos);
+            Assert.Equal("t1", restored.Id);
+            Assert.Null(vm.UndoLabel);
+            Assert.False(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.False(view.IsToastTimerRunning);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 6. A new toast shown while UndoAsync waits on StoreLock starts ticking immediately
+            // (hover state already reset) and is not killed when UndoRevision arrives.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "t1")]);
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.True(undo.IsVisible);
+
+            heldLock = await StoreLock.AcquireAsync(paths);
+            Click(window, undo);
+            window.MouseMove(outsidePoint);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            view.Notify("撤销落盘期间的新提示");
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.True(view.IsToastTimerRunning);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            await heldLock.DisposeAsync();
+            heldLock = null;
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(4));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.Equal("t1", Assert.Single(vm.Store.Todos).Id);
+            Assert.True(toast.IsVisible);
+            Assert.Equal("撤销落盘期间的新提示", toastText.Text);
+            Assert.True(view.IsToastTimerRunning);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(3000));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            // 7. If UndoAsync throws after click, Run -> Report(e) still surfaces Error toast cleanly.
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "t1")]);
+            window.UpdateLayout();
+            Assert.True(toast.IsVisible);
+            Assert.True(undo.IsVisible);
+
+            heldLock = await StoreLock.AcquireAsync(paths);
+            await File.WriteAllTextAsync(paths.StoreFile, """{"schemaVersion":2,"lists":[],"todos":[]}""");
+            Click(window, undo);
+            window.MouseMove(outsidePoint);
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+
+            await heldLock.DisposeAsync();
+            heldLock = null;
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(4));
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+
+            Assert.True(toast.IsVisible);
+            Assert.False(undo.IsVisible);
+            Assert.Equal(AppIconKind.CircleAlert, toastIcon.Kind);
+            Assert.Contains("error", toast.Classes);
+            Assert.Contains("schemaVersion 2", toastText.Text);
+            Assert.True(view.IsToastTimerRunning);
+            Assert.Equal(64, cards.Margin.Bottom);
+
+            clock.Advance(TimeSpan.FromMilliseconds(4000));
+            view.StepToastDismiss();
+            Assert.False(toast.IsVisible);
+            Assert.Equal(24, cards.Margin.Bottom);
+        }
+        finally
+        {
+            if (heldLock != null)
+                await heldLock.DisposeAsync();
+            await view.DrainAsync().WaitAsync(TimeSpan.FromSeconds(4));
+            window.Close();
+        }
+    }
+
+    [AvaloniaFact]
+    public async Task ToastBarTimerStopsOnVisualTreeDetachAndSurvivesDesktopDrawerModeSwitch()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.LoadAsync();
+        await vm.AddAsync(new Todo("t1", "抽屉切换测试", 1));
+        using var drawer = new DrawerStateMachine(clock);
+        using var shell = new DrawerShell(vm, drawer, clock, new FocusTodo.Desktop.Platform.FixedMotionPreference(true));
+        shell.Start("desktop");
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+
+        var toast = shell.View.FindControl<Border>("ToastBar")!;
+        var cards = shell.View.FindControl<StackPanel>("Cards")!;
+
+        // Show Normal toast in desktop mode (pad=28, bottom=64), timer runs.
+        shell.View.Notify("切模式保活提示");
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        Assert.True(toast.IsVisible);
+        Assert.True(shell.View.IsToastTimerRunning);
+        Assert.Equal(new Thickness(28, 2, 28, 64), cards.Margin);
+
+        // Switch desktop -> drawer (reparents MainView): pad updates to 14, bottom stays 64, timer stays alive.
+        clock.Advance(TimeSpan.FromMilliseconds(1000));
+        drawer.ShowDrawer();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        shell.Main.UpdateLayout();
+        Assert.True(toast.IsVisible);
+        Assert.True(shell.View.IsToastTimerRunning);
+        Assert.Equal(new Thickness(14, 2, 14, 64), cards.Margin);
+
+        // Remaining 2000ms elapses -> auto-dismisses and shrinks drawer margin bottom to 24.
+        clock.Advance(TimeSpan.FromMilliseconds(2000));
+        shell.View.StepToastDismiss();
+        Assert.False(toast.IsVisible);
+        Assert.False(shell.View.IsToastTimerRunning);
+        Assert.Equal(new Thickness(14, 2, 14, 24), cards.Margin);
+
+        // Closing a standalone window detaches MainView and immediately stops its toast timer.
+        var standalone = new MainView(vm, drawer, clock);
+        var win = new Window { Content = standalone, Width = 1140, Height = 740 };
+        win.Show();
+        try
+        {
+            standalone.Notify("窗口关闭停表");
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+            Assert.True(standalone.IsToastTimerRunning);
+        }
+        finally
+        {
+            win.Close();
+            Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        }
+        Assert.False(standalone.IsToastTimerRunning);
+    }
+
+    [AvaloniaFact]
+    public async Task ToastBarFocusedOffscreenSnapshotsRenderErrorAndUndoStatesCleanly()
+    {
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 12, 29, 14, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.AddAsync(new Todo("t1", "整理底部 ToastBar 自动关闭与错误警示验收", 1)
+        {
+            Priority = "high",
+            Bot = new("Shirley")
+        });
+        await vm.AddAsync(new Todo("t2", "核对鼠标悬停暂停倒计时与深浅色对比度", 2)
+        {
+            Priority = "medium",
+            Bot = new("小星")
+        });
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer, clock);
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            var exportDir = Environment.GetEnvironmentVariable("FOCUS_TODO_PR2_SHOT_DIR");
+            if (!string.IsNullOrWhiteSpace(exportDir))
+                Directory.CreateDirectory(exportDir);
+
+            // 1. Dark theme Error ToastBar state
+            await vm.SaveSettingsAsync(vm.Settings with { Theme = "dark" });
+            view.Report(new InvalidOperationException("同步失败：无法连接 Orca 服务，请检查网络或重试"));
+            using var errorShot = Capture.Snapshot(view);
+            Assert.True(errorShot.PixelSize.Width > 0 && errorShot.PixelSize.Height > 0);
+            if (!string.IsNullOrWhiteSpace(exportDir))
+                errorShot.Save(Path.Combine(exportDir, "01-toast-error-dark.png"));
+
+            // 2. Light theme Undo ToastBar state
+            await vm.SaveSettingsAsync(vm.Settings with { Theme = "light" });
+            await vm.DeleteAsync([vm.Store.Todos.Single(t => t.Id == "t2")]);
+            using var undoShot = Capture.Snapshot(view);
+            Assert.True(undoShot.PixelSize.Width > 0 && undoShot.PixelSize.Height > 0);
+            if (!string.IsNullOrWhiteSpace(exportDir))
+                undoShot.Save(Path.Combine(exportDir, "02-toast-undo-light.png"));
+        }
+        finally { window.Close(); }
+    }
 }

@@ -1,6 +1,7 @@
 <Application xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:semi="https://irihi.tech/semi"
+             xmlns:views="using:FocusTodo.Desktop.Views"
              x:Class="FocusTodo.Desktop.App"
              RequestedThemeVariant="Dark">
   <Application.Resources>
@@ -44,6 +45,8 @@
           <SolidColorBrush x:Key="BgOverlay" Color="#85000000"/>
           <SolidColorBrush x:Key="BgToast" Color="#1B1F28"/>
           <SolidColorBrush x:Key="InkToast" Color="#ECEFF4"/>
+          <SolidColorBrush x:Key="ToastErrorInk" Color="#F16A6A"/>
+          <SolidColorBrush x:Key="ToastErrorBorder" Color="#8CF16A6A"/>
 
           <!-- Quiet Ink Ledger Dark Inks & Borders -->
           <SolidColorBrush x:Key="InkPrimary" Color="#ECEFF4"/>
@@ -192,6 +195,8 @@
           <SolidColorBrush x:Key="BgOverlay" Color="#4D0F172A"/>
           <SolidColorBrush x:Key="BgToast" Color="#14171F"/>
           <SolidColorBrush x:Key="InkToast" Color="#F3F5F8"/>
+          <SolidColorBrush x:Key="ToastErrorInk" Color="#F87171"/>
+          <SolidColorBrush x:Key="ToastErrorBorder" Color="#99F87171"/>
 
           <!-- Quiet Ink Ledger Light Inks & Borders -->
           <SolidColorBrush x:Key="InkPrimary" Color="#14171F"/>
@@ -918,6 +923,22 @@
     </Style>
     <Style Selector="ToolTip /template/ ContentPresenter">
       <Setter Property="TextElement.Foreground" Value="{DynamicResource ToolTipInk}"/>
+    </Style>
+
+    <!-- Floating Toast Bar (Normal / Undo / Error) -->
+    <Style Selector="Border.toast">
+      <Setter Property="Background" Value="{DynamicResource BgToast}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource BorderHover}"/>
+      <Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style Selector="Border.toast.error">
+      <Setter Property="BorderBrush" Value="{DynamicResource ToastErrorBorder}"/>
+    </Style>
+    <Style Selector="Border.toast views|AppIcon.toast-icon">
+      <Setter Property="Foreground" Value="{DynamicResource InkToast}"/>
+    </Style>
+    <Style Selector="Border.toast.error views|AppIcon.toast-icon">
+      <Setter Property="Foreground" Value="{DynamicResource ToastErrorInk}"/>
     </Style>
   </Application.Styles>
 </Application>

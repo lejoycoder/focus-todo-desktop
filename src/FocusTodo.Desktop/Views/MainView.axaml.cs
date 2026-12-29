@@ -5,6 +5,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 
 namespace FocusTodo.Desktop.Views;
@@ -14,6 +15,8 @@ public partial class MainView : UserControl
     private MainViewModel vm => (MainViewModel)DataContext!;
     private DrawerStateMachine drawer = null!;
     private readonly HashSet<Task> pending = [];
+    private readonly DispatcherTimer toastTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private ToastDismissController? toastDismiss;
     private bool sidebarCollapsed;
     private bool syncingSearch;
     private bool syncingQuickAdd;
@@ -21,6 +24,7 @@ public partial class MainView : UserControl
     public Task DrainAsync() => Task.WhenAll(pending);
 
     public bool IsDrawerMode => drawer != null && drawer.State != DrawerState.WideWindow;
+    internal bool IsToastTimerRunning => toastTimer.IsEnabled;
 
     internal async Task Run(Func<Task> operation)
     {
@@ -37,18 +41,126 @@ public partial class MainView : UserControl
         finally { pending.Remove(task); }
     }
 
-    public void Report(Exception e) => Notify(e.Message);
+    public void Report(Exception e) =>
+        Notify(string.IsNullOrWhiteSpace(e.Message) ? e.GetType().Name : e.Message, ToastKind.Error);
 
-    internal void Notify(string text, bool withUndo = false)
+    internal void Notify(string text, ToastKind kind = ToastKind.Normal)
     {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            DismissToast();
+            return;
+        }
+
+        bool showUndo = kind == ToastKind.Undo && vm.UndoLabel != null;
+        var effectiveKind = kind == ToastKind.Undo && !showUndo ? ToastKind.Normal : kind;
+        bool isError = effectiveKind == ToastKind.Error;
+
         ToastText.Text = text;
-        Undo.IsVisible = withUndo && vm.UndoLabel != null;
-        ToastBar.IsVisible = !string.IsNullOrWhiteSpace(text);
+        Undo.IsVisible = showUndo;
+        ToastIcon.Kind = isError ? AppIconKind.CircleAlert : AppIconKind.CircleCheck;
+        ToastBar.Classes.Set("error", isError);
+        ToastBar.IsVisible = true;
+        SyncToastCardsMargin();
+
+        toastDismiss?.Show(effectiveKind);
+        if (toastDismiss is { IsHovered: false })
+            StartToastTimer();
+        else
+            toastTimer.Stop();
+    }
+
+    public void StepToastDismiss()
+    {
+        if (toastDismiss == null) return;
+        toastDismiss.Tick();
+        if (!toastDismiss.IsActive || toastDismiss.IsHovered)
+            toastTimer.Stop();
+    }
+
+    private void SetupToast(TimeProvider clock)
+    {
+        toastDismiss = new ToastDismissController(clock, OnToastAutoDismiss);
+        toastTimer.Tick += (_, _) => StepToastDismiss();
+        ToastBar.PointerEntered += (_, _) => OnToastPointerEntered();
+        ToastBar.PointerExited += (_, _) => OnToastPointerExited();
+        ToastBar.PointerPressed += (_, e) =>
+        {
+            if ((e.Source as Visual)?.FindAncestorOfType<Button>(true) == null)
+                DismissToast();
+        };
+    }
+
+    private void StartToastTimer()
+    {
+        if (this.IsAttachedToVisualTree() && !toastTimer.IsEnabled)
+            toastTimer.Start();
+    }
+
+    private void OnToastPointerEntered()
+    {
+        if (toastDismiss == null || !toastDismiss.IsActive) return;
+        toastDismiss.OnPointerEntered();
+        toastTimer.Stop();
+    }
+
+    private void OnToastPointerExited()
+    {
+        if (toastDismiss == null || !toastDismiss.IsActive) return;
+        toastDismiss.OnPointerExited();
+        if (toastDismiss.Remaining <= TimeSpan.Zero)
+            StepToastDismiss();
+        else
+            StartToastTimer();
+    }
+
+    private void PauseToastForDetach()
+    {
+        toastTimer.Stop();
+        if (toastDismiss is { IsActive: true, IsHovered: true })
+            toastDismiss.OnPointerExited();
+    }
+
+    private void ResumeToastAfterAttach()
+    {
+        if (toastDismiss is not { IsActive: true, IsHovered: false }) return;
+        if (toastDismiss.Remaining <= TimeSpan.Zero)
+            StepToastDismiss();
+        else
+            StartToastTimer();
+    }
+
+    private void DismissToast()
+    {
+        toastTimer.Stop();
+        toastDismiss?.Dismiss();
+        HideToastVisuals();
+    }
+
+    private void OnToastAutoDismiss()
+    {
+        toastTimer.Stop();
+        HideToastVisuals();
+    }
+
+    private void HideToastVisuals()
+    {
+        Undo.IsVisible = false;
+        ToastBar.IsVisible = false;
+        ToastBar.Classes.Set("error", false);
+        ToastIcon.Kind = AppIconKind.CircleCheck;
+        SyncToastCardsMargin();
+    }
+
+    private void SyncToastCardsMargin()
+    {
+        double pad = IsDrawerMode ? 14 : 28;
+        Cards.Margin = new Thickness(pad, 2, pad, ToastBar.IsVisible ? 64 : 24);
     }
 
     public MainView() => InitializeComponent();
 
-    public MainView(MainViewModel model, DrawerStateMachine machine) : this()
+    public MainView(MainViewModel model, DrawerStateMachine machine, TimeProvider? clock = null) : this()
     {
         DataContext = model;
         drawer = machine;
@@ -57,6 +169,7 @@ public partial class MainView : UserControl
         vm.PropertyChanged += OnViewModelPropertyChanged;
 
         SetupChrome();
+        SetupToast(clock ?? model.Clock ?? TimeProvider.System);
         SetupToolbar();
         SetupQuickAdd();
         SetupCardDrag();
@@ -85,12 +198,9 @@ public partial class MainView : UserControl
         if (e.PropertyName == nameof(vm.UndoLabel)) return;
         if (e.PropertyName == nameof(vm.UndoRevision))
         {
-            if (vm.UndoLabel is { } label) Notify(label, withUndo: true);
-            else if (Undo.IsVisible)
-            {
-                Undo.IsVisible = false;
-                ToastBar.IsVisible = false;
-            }
+            if (vm.UndoLabel is { } label) Notify(label, ToastKind.Undo);
+            else if (toastDismiss is { IsActive: true, Kind: ToastKind.Undo })
+                DismissToast();
             return;
         }
         if (e.PropertyName == nameof(vm.NeedsCount))
@@ -124,6 +234,7 @@ public partial class MainView : UserControl
     {
         if (DataContext is MainViewModel model) model.PropertyChanged -= OnViewModelPropertyChanged;
         if (drawer != null) drawer.Changed -= OnDrawerStateChanged;
+        DismissToast();
         DetachCardDragWindow();
         ClearCardDrag();
         DisposeSliceEffects();
@@ -314,7 +425,7 @@ public partial class MainView : UserControl
         FilterBannerArea.Margin = new Thickness(pad, drawerMode ? 8 : 0, pad, 8);
         QuickAddBorder.Margin = new Thickness(pad, drawerMode ? 8 : 0, pad, 6);
         QuickAddBorder.Padding = drawerMode ? new Thickness(2, 5, 2, 7) : new Thickness(4, 6, 2, 8);
-        Cards.Margin = new Thickness(pad, 2, pad, ToastBar.IsVisible ? 64 : 24);
+        SyncToastCardsMargin();
     }
 
     private void RenderOrcaStatus()

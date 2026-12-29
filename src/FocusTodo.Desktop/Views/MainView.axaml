@@ -395,14 +395,11 @@
     </Border>
 
     <!-- Floating Undo / Feedback Toast (above modal overlay) -->
-    <Border Grid.RowSpan="3" x:Name="ToastBar" IsVisible="False"
+    <Border Grid.RowSpan="3" x:Name="ToastBar" Classes="toast" IsVisible="False"
             HorizontalAlignment="Center" VerticalAlignment="Bottom"
-            Margin="16,0,16,18" Padding="14,8" CornerRadius="999"
-            Background="{DynamicResource BgToast}"
-            BorderBrush="{DynamicResource BorderHover}" BorderThickness="1">
+            Margin="16,0,16,18" Padding="14,8" CornerRadius="999">
       <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-        <views:AppIcon Kind="CircleCheck" Size="14.5" StrokeWidth="2"
-                           Foreground="{DynamicResource InkToast}"/>
+        <views:AppIcon x:Name="ToastIcon" Classes="toast-icon" Kind="CircleCheck" Size="14.5" StrokeWidth="2"/>
         <TextBlock x:Name="ToastText" Foreground="{DynamicResource InkToast}" FontSize="12.5"
                    VerticalAlignment="Center" MaxWidth="360" TextWrapping="Wrap"/>
         <Button x:Name="Undo" IsVisible="False" Classes="ghost" Padding="4,1" MinHeight="20"
