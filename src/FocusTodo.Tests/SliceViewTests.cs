@@ -985,4 +985,124 @@ public class SliceViewTests : IDisposable
         }
         finally { window.Close(); }
     }
+
+    [AvaloniaTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OverlappingGroupSlicesPreservePositionsAtSecondCutAndSettleWithoutGaps(bool useRightSlash)
+    {
+        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+        var vm = new MainViewModel(paths, clock);
+        await vm.CreateListAsync("研发");
+        var devId = vm.CurrentList;
+        await vm.CreateListAsync("运营");
+        var opsId = vm.CurrentList;
+        vm.SelectSmartView(SmartView.All);
+
+        await vm.AddAsync(new Todo("def-only", "默认分类唯一待办", 1000));
+        await vm.AddAsync(new Todo("dev-only", "研发分类唯一待办", 2000) { List = devId });
+        await vm.AddAsync(new Todo("ops-only", "运营分类唯一待办", 3000) { List = opsId });
+
+        using var drawer = new DrawerStateMachine(clock);
+        drawer.ShowDesktop();
+        var view = new MainView(vm, drawer) { MotionPreference = new FixedMotionPreference(false) };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            Pump(window);
+            var cards = view.FindControl<StackPanel>("Cards")!;
+            Border CardOf(string id) => cards.Children.OfType<Border>().Single(b => b.Tag is Todo t && t.Id == id);
+            Border SlotOf(string id) => cards.Children.OfType<Border>().Single(b => b.Tag as string == id);
+            Button HeaderOf(string title) => cards.GetVisualDescendants().OfType<Button>().Single(b =>
+                b.Classes.Contains("group-header") && b.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == title));
+            double TopY(Control control) => control.TranslatePoint(new Point(0, 0), window)!.Value.Y;
+            Point SlashPoint(Border card, double x) => card.TranslatePoint(new Point(x, card.Bounds.Height / 2), window)!.Value;
+            CheckBox CompleteCheck(Border card) => card.GetVisualDescendants().OfType<CheckBox>().Single(c => c.Name == "Complete");
+            void Advance(int ms)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(ms));
+                view.StepSliceAnimations();
+                Pump(window);
+            }
+
+            var firstGroupY = TopY(HeaderOf("Focus Todo"));
+            var defCard = CardOf("def-only");
+            if (useRightSlash)
+            {
+                window.MouseDown(SlashPoint(defCard, 40), MouseButton.Right);
+                window.MouseMove(SlashPoint(defCard, 260), RawInputModifiers.RightMouseButton);
+            }
+            else
+            {
+                Click(window, CompleteCheck(defCard));
+            }
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(1, view.ActiveSliceCount);
+
+            Advance(100);
+            var devCard = CardOf("dev-only");
+            var beforeDevHeader = TopY(HeaderOf("研发"));
+            var beforeDevSlot = TopY(devCard);
+            var beforeOpsHeader = TopY(HeaderOf("运营"));
+
+            if (useRightSlash)
+            {
+                var end = SlashPoint(devCard, 480);
+                window.MouseMove(end, RawInputModifiers.RightMouseButton);
+                window.MouseUp(end, MouseButton.Right);
+            }
+            else
+            {
+                Click(window, CompleteCheck(devCard));
+            }
+            await view.DrainAsync();
+            Pump(window);
+            Assert.Equal(2, view.ActiveSliceCount);
+
+            var devHeaderY = TopY(HeaderOf("研发"));
+            var devSlotY = TopY(SlotOf("dev-only"));
+            var opsHeaderY = TopY(HeaderOf("运营"));
+            Assert.True(Math.Abs(devHeaderY - beforeDevHeader) <= 1 && Math.Abs(devSlotY - beforeDevSlot) <= 1 &&
+                Math.Abs(opsHeaderY - beforeOpsHeader) <= 1,
+                $"Second cut Y positions: dev header {beforeDevHeader} -> {devHeaderY}, " +
+                $"dev slot {beforeDevSlot} -> {devSlotY}, ops header {beforeOpsHeader} -> {opsHeaderY}");
+
+            var defSlotHeight = SlotOf("def-only").Bounds.Height;
+            var devSlotHeight = SlotOf("dev-only").Bounds.Height;
+            Advance(150); // First cut at 250 ms, second at 150 ms.
+            var firstCollapseY = TopY(HeaderOf("运营"));
+            var defCollapsingHeight = SlotOf("def-only").Bounds.Height;
+            Assert.True(firstCollapseY < opsHeaderY);
+            Assert.InRange(defCollapsingHeight, 1, defSlotHeight - 1);
+            Assert.Equal(devSlotHeight, SlotOf("dev-only").Bounds.Height);
+
+            Advance(100); // Both cuts are collapsing.
+            var bothCollapseY = TopY(HeaderOf("运营"));
+            var devCollapsingHeight = SlotOf("dev-only").Bounds.Height;
+            Assert.True(bothCollapseY < firstCollapseY);
+            Assert.InRange(SlotOf("def-only").Bounds.Height, 1, defCollapsingHeight - 1);
+            Assert.InRange(devCollapsingHeight, 1, devSlotHeight - 1);
+
+            Advance(100); // First cut has finished, second is still collapsing.
+            var secondCollapseY = TopY(HeaderOf("运营"));
+            Assert.True(secondCollapseY < bothCollapseY);
+            Assert.InRange(SlotOf("dev-only").Bounds.Height, 1, devCollapsingHeight - 1);
+            Assert.Equal(1, view.ActiveSliceCount);
+            Assert.DoesNotContain(cards.Children, child => child.Tag as string == "def-only");
+            Assert.DoesNotContain(cards.GetVisualDescendants().OfType<TextBlock>(), t => t.Text == "Focus Todo");
+
+            Advance(100);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.Collection(cards.Children,
+                child => Assert.Same(HeaderOf("运营"), child),
+                child => Assert.Same(CardOf("ops-only"), child),
+                child => Assert.Contains(child.GetVisualDescendants().OfType<Button>(), b => b.Name == "CompletedHeader"));
+            var settledY = TopY(HeaderOf("运营"));
+            Assert.True(settledY < secondCollapseY);
+            Assert.InRange(settledY, firstGroupY - 1, firstGroupY + 1);
+        }
+        finally { window.Close(); }
+    }
 }

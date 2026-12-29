@@ -22,7 +22,8 @@ public partial class MainView
     }
 
     private sealed record CollapsingGroupHeader(
-        Border Header, double HeaderExtent, Border? TrailingGap, double GapExtent, IReadOnlyList<ActiveSlice> Slices);
+        Border Header, double HeaderExtent, Border? TrailingGap, double GapExtent,
+        Button? FollowingFirstHeader, IReadOnlyList<ActiveSlice> Slices);
 
     private SliceAnimationCoordinator? sliceCoordinator;
     private RightClickSlashRecognizer? slashRecognizer;
@@ -400,6 +401,13 @@ public partial class MainView
                 if (activeSlotSpacers.ContainsKey(slice.TodoId))
                     remaining = Math.Max(remaining ?? 0, slice.CurrentState.SlotHeight / slice.Cut.Height);
             }
+            if (group.FollowingFirstHeader is { } followingHeader)
+            {
+                var margin = followingHeader.Margin;
+                followingHeader.Margin = new Thickness(margin.Left,
+                    GroupHeaderTopMargin(true) + group.GapExtent * remaining.GetValueOrDefault(),
+                    margin.Right, margin.Bottom);
+            }
             if (remaining is not { } ratio)
             {
                 Cards.Children.Remove(group.Header);
@@ -414,7 +422,7 @@ public partial class MainView
         }
     }
 
-    private void AddEmptiedGroupSlices(List<ActiveSlice> slices, double trailingGap)
+    private void AddEmptiedGroupSlices(List<ActiveSlice> slices, double gapExtent, Button? followingFirstHeader = null)
     {
         // Several groups may share the same fallback anchor and empty in a different order than they render.
         var displayOrder = vm.Store.Lists.Select(list => TodoGroupSection.CategoryGroupKey(list.Id))
@@ -451,10 +459,13 @@ public partial class MainView
             foreach (var slice in groupSlices)
                 Cards.Children.Add(CreateSlotSpacer(slice));
 
-            // The next section's settled top margin is smaller when it becomes the first section.
-            var gap = trailingGap > 0 && i == groups.Length - 1 ? new Border { IsHitTestVisible = false } : null;
+            // Keep the live header's extra spacing in its margin so a subsequent cut can capture it.
+            // The latest slice keeps that margin collapsing until the last leading group is gone.
+            var compensatedHeader = groupSlices[^1] == slices[^1] ? followingFirstHeader : null;
+            var gap = followingFirstHeader == null && gapExtent > 0 && i == groups.Length - 1
+                ? new Border { IsHitTestVisible = false } : null;
             if (gap != null) Cards.Children.Add(gap);
-            collapsingGroupHeaders.Add(new(host, anchor.HeaderExtent, gap, trailingGap, groupSlices));
+            collapsingGroupHeaders.Add(new(host, anchor.HeaderExtent, gap, gapExtent, compensatedHeader, groupSlices));
         }
     }
 
@@ -562,14 +573,15 @@ public partial class MainView
             for (int g = 0; g < groups.Count; g++)
             {
                 var section = groups[g];
+                bool collapsed = vm.IsGroupCollapsed(section.GroupKey);
+                var header = BuildGroupSectionHeader(section, collapsed, isFirst: g == 0, IsDrawerMode);
                 if (beforeGroupHeaderMap != null && beforeGroupHeaderMap.TryGetValue(section.GroupKey, out var leadingGroupSpacers))
                 {
                     double gap = g == 0 ? GroupHeaderTopMargin(false) - GroupHeaderTopMargin(true) : 0;
-                    AddEmptiedGroupSlices(leadingGroupSpacers, gap);
+                    AddEmptiedGroupSlices(leadingGroupSpacers, gap, g == 0 ? header : null);
                 }
 
-                bool collapsed = vm.IsGroupCollapsed(section.GroupKey);
-                Cards.Children.Add(BuildGroupSectionHeader(section, collapsed, isFirst: g == 0, IsDrawerMode));
+                Cards.Children.Add(header);
                 if (collapsed) continue;
 
                 bool showBadge = section.Kind == TodoGroupKind.NeedsYou;
