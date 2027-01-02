@@ -480,7 +480,9 @@ public sealed class DrawerShell : IDisposable
             Edge.Height = geo.Height;
             Edge.MaxWidth = geo.Width;
             Edge.MaxHeight = geo.Height;
-            Edge.Position = geo.Position;
+            // Avalonia Win32's Position setter re-queries the monitor DPI, overwriting the
+            // scale from WM_DPICHANGED. SetWindowPos already moves and sizes the HWND together.
+            if (edgeWin32Hook == null) Edge.Position = geo.Position;
             Platform.EdgeHandleWin32.EnforceNativeBounds(Edge, geo.Position, geo.PhysicalWidth, geo.PhysicalHeight);
         }
         finally

@@ -362,6 +362,11 @@ public class DesktopLifetimeTests
                         $"({rectAlt.Right - rectAlt.Left}x{rectAlt.Bottom - rectAlt.Top}), expected right={area.Right} ({altGeo.PhysicalWidth}x{altGeo.PhysicalHeight}).");
                 }
 
+                // On high-DPI hosts a downscale can leave the HWND correct but shrink its DIP content.
+                if (shell.Edge.ClientSize != new Size(altGeo.Width, altGeo.Height))
+                    throw new InvalidOperationException(
+                        $"After {baseDpi}->{altDpi} WM_DPICHANGED: Edge client size {shell.Edge.ClientSize}, expected {altGeo.Width}x{altGeo.Height} DIP.");
+
                 // Transition 2: altDpi -> baseDpi with exact slim physical size (unchanged DIP 6x68) shifted left 25 px.
                 var suggestedBack = new Win32Rect
                 {
