@@ -17,6 +17,9 @@ public record LaunchOptions(
 {
     public bool HasExplicitDataDirectory { get; private init; }
 
+    public bool AllowsBackgroundUpdates => CaptureDir == null && !HasExplicitDataDirectory &&
+        Path.GetRelativePath(StorePaths.Resolve(environment: "").Directory, Paths.Directory) == ".";
+
     public static LaunchOptions Parse(string[] args, string? environment = null)
     {
         string? directory = null, theme = null, capture = null, mode = null;

@@ -34,7 +34,13 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "启动 Focus Todo"; Flags: nowait postinstall skipifsilent
 
+Filename: "{app}\{#AppExe}"; Flags: nowait skipifnotsilent; Check: RelaunchRequested
+
 [Code]
+function RelaunchRequested: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
 function OpenEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle;
   external 'OpenEventW@kernel32.dll stdcall';
 function SetEvent(Handle: THandle): Boolean;

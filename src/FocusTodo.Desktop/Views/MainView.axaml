@@ -343,6 +343,12 @@
       </Grid>
     </Grid>
 
+    <Border Grid.RowSpan="3" x:Name="UpdateToastBar" Classes="toast" IsVisible="False"
+            HorizontalAlignment="Center" VerticalAlignment="Bottom"
+            Margin="12,0,12,18" Padding="12,8" CornerRadius="14">
+      <WrapPanel x:Name="UpdateActions" HorizontalAlignment="Center"/>
+    </Border>
+
     <!-- Modal Overlay (Semi Styled Dialog Shell) -->
     <Border Grid.RowSpan="3" x:Name="Overlay" IsVisible="False" Background="{DynamicResource BgOverlay}">
       <Border x:Name="ModalCard" Classes="modal" Margin="16" VerticalAlignment="Center"

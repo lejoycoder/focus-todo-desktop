@@ -40,6 +40,11 @@ internal sealed class DesktopIntegration : IDisposable
                 try { await shell.View.ToggleThemeAsync(); }
                 catch (Exception e) { shell.View.Report(e); }
             });
+            Add("检查更新", () =>
+            {
+                shell.ShowDesktopAndActivate();
+                _ = shell.View.Run(shell.View.CheckFromTrayAsync);
+            });
             Add("退出", exit);
             tray = new TrayIcon { Menu = menu, Icon = CreateAppIcon(), ToolTipText = "Focus Todo", IsVisible = true };
             tray.Clicked += (_, _) => Dispatcher.UIThread.Post(shell.HandleTrayClick);

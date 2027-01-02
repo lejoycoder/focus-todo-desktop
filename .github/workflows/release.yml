@@ -1,0 +1,54 @@
+name: Draft stable release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      FOCUS_TODO_CLI: ${{ github.workspace }}/reference/bin/focus-todo.mjs
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Require an existing stable version tag
+        run: |
+          if ($env:GITHUB_REF_TYPE -ne 'tag') { throw 'Select an existing tag' }
+          ./scripts/generate-release-manifest.ps1 -Tag $env:GITHUB_REF_NAME -ValidateOnly
+      - uses: actions/checkout@v4
+        with:
+          repository: lejoycoder/orca-focus-todo
+          ref: 2b0b2b22d4cda81fa54c646419bbceb4d3c26eb3
+          path: reference
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Ensure Inno Setup 6
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+          }
+      - run: pwsh -NoProfile -File .\scripts\check.ps1
+      - run: pwsh -NoProfile -File .\scripts\build-installer.ps1
+      - name: Prepare draft and attach verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $repo = "repos/$env:GITHUB_REPOSITORY"
+          $notes = gh api "$repo/releases/generate-notes" -f tag_name=$tag --jq .body
+          if ($LASTEXITCODE) { throw 'Could not generate release notes' }
+          $summary = ($notes | Where-Object { $_ -match '^\* |^- ' } | Select-Object -First 4) -join "`n"
+          if (!$summary) { $summary = '详细改动请查看 GitHub 发布说明。' }
+          ./scripts/generate-release-manifest.ps1 -Tag $tag -Notes $summary
+          gh api "$repo/releases" -f tag_name=$tag -f name=$tag -F draft=true -F prerelease=false -F generate_release_notes=true `
+            -f body='安装前请先安装 [.NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。'
+          if ($LASTEXITCODE) { throw 'Could not create draft' }
+          gh release upload $tag artifacts/FocusTodoSetup.exe artifacts/SHA256SUMS.txt artifacts/latest.json
