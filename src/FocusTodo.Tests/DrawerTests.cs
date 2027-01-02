@@ -1,3 +1,4 @@
+using FocusTodo.Desktop.Platform;
 using FocusTodo.Desktop;
 using Microsoft.Extensions.Time.Testing;
 
@@ -5,6 +6,19 @@ namespace FocusTodo.Tests;
 
 public class DrawerTests
 {
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("\"C:\\New Folder\\FocusTodo.Desktop.exe\"", false)]
+    [InlineData("\"C:\\old\\FocusTodo.Desktop.exe\"", true)]
+    public void StartupRefreshOnlyRewritesAnEnabledMovedEntry(string? current, bool shouldWrite)
+    {
+        string? written = null;
+        var startup = new WindowsStartup(() => current, value => written = value, @"C:\New Folder\FocusTodo.Desktop.exe");
+        startup.RefreshPath();
+        Assert.Equal(shouldWrite ? "\"C:\\New Folder\\FocusTodo.Desktop.exe\"" : null, written);
+    }
+
     [Fact]
     public void ReentryCancelsPendingCollapseAndStartsAFreshDelayOnExit()
     {

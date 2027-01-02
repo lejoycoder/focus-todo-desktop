@@ -134,7 +134,7 @@ public class SliceAnimationTests
     }
 
     [Fact]
-    public void CoordinatorRunsConcurrentSlicesReclaimsResourcesAndTracksComboWindow()
+    public void CoordinatorRunsConcurrentSlicesReclaimsResources()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.Zero));
         using var coordinator = new SliceAnimationCoordinator(clock);
@@ -154,10 +154,8 @@ public class SliceAnimationTests
             animationEnabled: true,
             prefersReducedMotion: false));
         Assert.Single(coordinator.ActiveSlices);
-        Assert.Equal(1, coordinator.ComboCount);
-        Assert.False(coordinator.ComboVisible);
 
-        // 2nd slice at t=100ms -> concurrent with 1st, combo reaches x2
+        // 2nd slice at t=100ms -> concurrent with 1st
         clock.Advance(TimeSpan.FromMilliseconds(100));
         Assert.True(coordinator.TryStartSlice(
             todoId: "t2",
@@ -169,11 +167,8 @@ public class SliceAnimationTests
             animationEnabled: true,
             prefersReducedMotion: false));
         Assert.Equal(2, coordinator.ActiveSlices.Count);
-        Assert.Equal(2, coordinator.ComboCount);
-        Assert.True(coordinator.ComboVisible);
-        Assert.Equal(1.0, coordinator.ComboOpacity, precision: 3);
 
-        // 3rd slice at t=220ms -> all 3 running concurrently, combo x3
+        // 3rd slice at t=220ms -> all 3 running concurrently
         clock.Advance(TimeSpan.FromMilliseconds(120));
         Assert.True(coordinator.TryStartSlice(
             todoId: "t3",
@@ -185,7 +180,6 @@ public class SliceAnimationTests
             animationEnabled: true,
             prefersReducedMotion: false));
         Assert.Equal(3, coordinator.ActiveSlices.Count);
-        Assert.Equal(3, coordinator.ComboCount);
 
         // Advance to t=450ms -> slice 1 finished & disposed, slices 2 & 3 still active
         clock.Advance(TimeSpan.FromMilliseconds(230));
@@ -195,26 +189,14 @@ public class SliceAnimationTests
         Assert.Equal(0, res2.DisposeCount);
         Assert.Equal(0, res3.DisposeCount);
 
-        // Advance to t=700ms -> all slices finished & disposed, combo still visible (only 480ms since t3)
+        // Advance to t=700ms -> all slices finished & disposed
         clock.Advance(TimeSpan.FromMilliseconds(250));
         coordinator.Tick();
         Assert.Empty(coordinator.ActiveSlices);
         Assert.Equal(1, res1.DisposeCount);
         Assert.Equal(1, res2.DisposeCount);
         Assert.Equal(1, res3.DisposeCount);
-        Assert.True(coordinator.ComboVisible);
 
-        // Advance to t=1570ms (1350ms after t3) -> combo fading out
-        clock.Advance(TimeSpan.FromMilliseconds(870));
-        coordinator.Tick();
-        Assert.True(coordinator.ComboVisible);
-        Assert.InRange(coordinator.ComboOpacity, 0.05, 0.95);
-
-        // Advance past 1500ms window from t3 -> combo hidden and reset
-        clock.Advance(TimeSpan.FromMilliseconds(200));
-        coordinator.Tick();
-        Assert.False(coordinator.ComboVisible);
-        Assert.Equal(0, coordinator.ComboCount);
         Assert.False(coordinator.HasActiveEffects);
     }
 
@@ -241,12 +223,11 @@ public class SliceAnimationTests
 
         Assert.False(started);
         Assert.Empty(coordinator.ActiveSlices);
-        Assert.False(coordinator.ComboVisible);
         Assert.Equal(1, res.DisposeCount);
     }
 
     [Fact]
-    public void CancelAllImmediatelyDisposesAllActiveResourcesAndClearsCombo()
+    public void CancelAllImmediatelyDisposesAllActiveResources()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 10, 0, 0, TimeSpan.Zero));
         using var coordinator = new SliceAnimationCoordinator(clock);
@@ -258,12 +239,9 @@ public class SliceAnimationTests
         coordinator.TryStartSlice("b", new SliceRect(0, 56, 600, 56), [], 0,
             SliceAnimationEngine.CreateCenterCut(600, 56, 1), res2, true, false);
         Assert.Equal(2, coordinator.ActiveSlices.Count);
-        Assert.True(coordinator.ComboVisible);
 
         coordinator.CancelAll();
         Assert.Empty(coordinator.ActiveSlices);
-        Assert.False(coordinator.ComboVisible);
-        Assert.Equal(0, coordinator.ComboCount);
         Assert.Equal(1, res1.DisposeCount);
         Assert.Equal(1, res2.DisposeCount);
     }
@@ -281,7 +259,6 @@ public class SliceAnimationTests
         coordinator.TryStartSlice("b", new SliceRect(0, 56, 600, 56), [], 0,
             SliceAnimationEngine.CreateCenterCut(600, 56, 1), resB, true, false);
         Assert.Equal(2, coordinator.ActiveSlices.Count);
-        Assert.True(coordinator.ComboVisible);
 
         Assert.True(coordinator.CancelSlice("a"));
         Assert.False(coordinator.CancelSlice("missing"));
@@ -290,7 +267,5 @@ public class SliceAnimationTests
         Assert.Single(coordinator.ActiveSlices);
         Assert.Equal(1, resA.DisposeCount);
         Assert.Equal(0, resB.DisposeCount);
-        Assert.False(coordinator.ComboVisible);
-        Assert.Equal(1, coordinator.ComboCount);
     }
 }

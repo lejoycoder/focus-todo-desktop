@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -34,6 +35,7 @@ public partial class MainView
     private readonly List<CollapsingGroupHeader> collapsingGroupHeaders = [];
     private readonly HashSet<string> completingIds = new(StringComparer.Ordinal);
     private IPointer? rightSlashPointer;
+    private Border? rightPressRow;
 
     public IMotionPreference MotionPreference { get; set; } = new WindowsMotionPreference();
     public SliceSoundController SoundPlayer { get; set; } = SliceSoundController.Silent;
@@ -142,7 +144,6 @@ public partial class MainView
             }
         }
 
-        UpdateComboBadgeVisual();
         SliceOverlay.InvalidateVisual();
 
         // If the final open item finished dissolving and list is now completely empty, show empty state cleanly.
@@ -154,23 +155,6 @@ public partial class MainView
 
         if (!sliceCoordinator.HasActiveEffects && !HasVisibleOrFadingTrailWork)
             sliceTimer?.Stop();
-    }
-
-    private void UpdateComboBadgeVisual()
-    {
-        if (sliceCoordinator == null) return;
-        bool visible = sliceCoordinator.ComboVisible;
-        string text = visible ? $"连斩 ×{sliceCoordinator.ComboCount}" : "";
-        double opacity = visible ? sliceCoordinator.ComboOpacity : 0.0;
-
-        bool drawerMode = IsDrawerMode;
-        ComboBadge.IsVisible = visible && !drawerMode;
-        ComboBadge.Opacity = opacity;
-        if (visible && !drawerMode) ComboBadgeText.Text = text;
-
-        DrawerComboBadge.IsVisible = visible && drawerMode;
-        DrawerComboBadge.Opacity = opacity;
-        if (visible && drawerMode) DrawerComboBadgeText.Text = text;
     }
 
     private void EnsureSliceTimerRunning()
@@ -198,7 +182,6 @@ public partial class MainView
 
         if (cancelled)
         {
-            UpdateComboBadgeVisual();
             SliceOverlay.InvalidateVisual();
             if (sliceCoordinator != null &&
                 !sliceCoordinator.HasActiveEffects && !HasVisibleOrFadingTrailWork)
@@ -225,7 +208,6 @@ public partial class MainView
         sliceHiddenCards.Clear();
         UpdateCollapsingGroupHeaders();
         sliceGroupAnchors.Clear();
-        UpdateComboBadgeVisual();
         SliceOverlay.InvalidateVisual();
     }
 
@@ -269,7 +251,7 @@ public partial class MainView
                 TryCaptureAndLaunchSlice(card, item, slashHit);
 
             // Persist store.json immediately — never wait for the slice animation to finish.
-            await Run(() => vm.ToggleDoneAsync(item));
+            await Run(() => slashHit.HasValue ? vm.CompleteBySlashAsync(item) : vm.ToggleDoneAsync(item));
         }
         finally
         {
@@ -399,7 +381,6 @@ public partial class MainView
             if (groupAnchor != null) sliceGroupAnchors[item.Id] = groupAnchor;
             else sliceGroupAnchors.Remove(item.Id);
             SliceOverlay.ScrollOffsetY = Scroller.Offset.Y;
-            UpdateComboBadgeVisual();
             SliceOverlay.InvalidateVisual();
             EnsureSliceTimerRunning();
         }
@@ -519,7 +500,6 @@ public partial class MainView
                     sliceCoordinator.CancelSlice(id);
                     sliceGroupAnchors.Remove(id);
                 }
-                UpdateComboBadgeVisual();
                 SliceOverlay.InvalidateVisual();
                 if (!sliceCoordinator.HasActiveEffects && !HasVisibleOrFadingTrailWork)
                     sliceTimer?.Stop();
@@ -712,8 +692,9 @@ public partial class MainView
     private void OnRightSlashPressed(object? sender, PointerPressedEventArgs e)
     {
         if (slashRecognizer == null || Overlay.IsVisible) return;
-        if (!e.GetCurrentPoint(ListHostGrid).Properties.IsRightButtonPressed) return;
-        if (e.Source is TextBox) return;
+        if (slashRecognizer.IsTracking ||
+            e.GetCurrentPoint(ListHostGrid).Properties.PointerUpdateKind != PointerUpdateKind.RightButtonPressed) return;
+        if (e.Source is not Visual source || source.GetSelfAndVisualAncestors().Any(v => v is TextBox)) return;
 
         var pos = e.GetPosition(SliceOverlay);
         if (!TryGetListViewportRect(out var viewport) ||
@@ -722,6 +703,7 @@ public partial class MainView
             return;
 
         ClearCardDrag();
+        rightPressRow = source.GetSelfAndVisualAncestors().OfType<Border>().FirstOrDefault(b => b.Tag is Todo);
         slashRecognizer.Begin(new SlicePoint(pos.X, pos.Y));
         rightSlashPointer = e.Pointer;
         e.Pointer.Capture(ListHostGrid);
@@ -737,6 +719,8 @@ public partial class MainView
             return;
         }
 
+        e.Handled = true;
+        if (slashRecognizer.HasHit) return;
         if (!TryGetListViewportRect(out var viewport))
         {
             CancelRightSlash();
@@ -753,28 +737,27 @@ public partial class MainView
             EnsureSliceTimerRunning();
         }
 
-        if (hits.Count > 0)
-        {
-            foreach (var hit in hits)
-            {
-                if (cardById.TryGetValue(hit.TodoId, out var pair))
-                    _ = CompleteTodoWithSliceAsync(pair.Card, pair.Todo, hit);
-            }
-        }
-        e.Handled = true;
+        if (hits is [var hit] && cardById.TryGetValue(hit.TodoId, out var pair))
+            _ = CompleteTodoWithSliceAsync(pair.Card, pair.Todo, hit);
     }
 
     private void OnRightSlashReleased(object? sender, PointerReleasedEventArgs e)
     {
         if (slashRecognizer == null || !slashRecognizer.IsTracking) return;
+        var pos = e.GetPosition(SliceOverlay);
+        var row = slashRecognizer.IsShortPress(new(pos.X, pos.Y)) ? rightPressRow : null;
         EndRightSlash(e.Pointer);
         e.Handled = true;
+        if (!Overlay.IsVisible && row != null && row.IsAttachedToVisualTree() &&
+            FlyoutBase.GetAttachedFlyout(row) is MenuFlyout menu)
+            menu.ShowAt(row, showAtPointer: true);
     }
 
     private void EndRightSlash(IPointer? pointer)
     {
         var activePtr = pointer ?? rightSlashPointer;
         rightSlashPointer = null;
+        rightPressRow = null;
         if (activePtr != null && ReferenceEquals(activePtr.Captured, ListHostGrid))
             activePtr.Capture(null);
 
@@ -792,6 +775,7 @@ public partial class MainView
     {
         var activePtr = rightSlashPointer;
         rightSlashPointer = null;
+        rightPressRow = null;
         if (activePtr != null && ReferenceEquals(activePtr.Captured, ListHostGrid))
             activePtr.Capture(null);
         slashRecognizer?.Cancel();

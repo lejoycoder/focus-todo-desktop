@@ -52,7 +52,14 @@ public partial class App : Application
         nint handle = 0;
         if (NativeDesktop && OperatingSystem.IsWindows())
         {
-            shell.View.Startup = new WindowsStartup();
+            if (Environment.ProcessPath is { } path &&
+                Path.GetFileName(path).Equals("FocusTodo.Desktop.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                var startup = WindowsStartup.Create(path);
+                shell.View.Startup = startup;
+                try { startup.RefreshPath(); }
+                catch (Exception e) { shell.View.Report(e); }
+            }
             shell.View.SoundPlayer = new SliceSoundController(new WindowsWaveOutSoundBackend());
             shell.View.OwnsSoundPlayer = true;
             if (integration.HasTray && options.Tray)

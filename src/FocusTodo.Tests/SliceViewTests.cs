@@ -120,7 +120,7 @@ public class SliceViewTests : IDisposable
     }
 
     [AvaloniaFact]
-    public async Task RightDragSlashCompletesMultipleOpenRowsShowsComboAndIgnoresShortClickOrDoneRows()
+    public async Task RightDragCompletesOnlyFirstRowAndUndoRestoresItDuringAnimation()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 28, 12, 0, 0, TimeSpan.Zero));
         var vm = new MainViewModel(paths, clock);
@@ -161,6 +161,10 @@ public class SliceViewTests : IDisposable
             window.MouseUp(new Point(r3Center.X + 6, r3Center.Y + 2), MouseButton.Right);
             await view.DrainAsync();
             Pump(window);
+            var more = r3.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            Assert.True(more.Flyout!.IsOpen);
+            more.Flyout.Hide();
+            Pump(window);
             Assert.False(vm.Store.Todos.Single(t => t.Id == "r3").Done);
             Assert.Equal(0, view.ActiveSliceCount);
 
@@ -175,7 +179,7 @@ public class SliceViewTests : IDisposable
             Pump(window);
             Assert.Equal(0, view.ActiveSliceCount);
 
-            // 3. Single continuous diagonal right-drag slicing across r1 and r2 -> combo x2!
+            // 3. Single continuous diagonal right-drag slicing across r1 and r2
             var startPt = r1.TranslatePoint(new Point(80, 4), window)!.Value;
             var midPt = r1.TranslatePoint(new Point(220, r1.Bounds.Height - 4), window)!.Value;
             var endPt = r2.TranslatePoint(new Point(360, r2.Bounds.Height - 4), window)!.Value;
@@ -191,11 +195,19 @@ public class SliceViewTests : IDisposable
 
             var persisted = await new FocusTodoStoreRepository(paths).ReadAsync();
             Assert.True(persisted.Todos.Single(t => t.Id == "r1").Done);
-            Assert.True(persisted.Todos.Single(t => t.Id == "r2").Done);
+            Assert.False(persisted.Todos.Single(t => t.Id == "r2").Done);
             Assert.False(persisted.Todos.Single(t => t.Id == "r3").Done);
-            Assert.Equal(2, view.ActiveSliceCount);
-            Assert.True(view.FindControl<Border>("ComboBadge")!.IsVisible);
-            Assert.Equal("连斩 ×2", view.FindControl<TextBlock>("ComboBadgeText")!.Text);
+            Assert.Equal(1, view.ActiveSliceCount);
+            await soundBackend.Played.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(1, soundBackend.Count);
+            var undo = view.FindControl<Button>("Undo")!;
+            Assert.True(undo.IsEffectivelyVisible);
+            Click(window, undo);
+            await view.DrainAsync();
+            Pump(window);
+            Assert.False((await new FocusTodoStoreRepository(paths).ReadAsync()).Todos.Single(t => t.Id == "r1").Done);
+            Assert.Equal(0, view.ActiveSliceCount);
+            Assert.True(RowOf("r1").IsHitTestVisible);
 
             // External file refresh completing r3 must NEVER trigger slice effects.
             clock.Advance(TimeSpan.FromMilliseconds(SliceAnimationEngine.TotalDurationMs + 50));
@@ -1031,7 +1043,9 @@ public class SliceViewTests : IDisposable
             if (useRightSlash)
             {
                 window.MouseDown(SlashPoint(defCard, 40), MouseButton.Right);
-                window.MouseMove(SlashPoint(defCard, 260), RawInputModifiers.RightMouseButton);
+                var firstEnd = SlashPoint(defCard, 260);
+                window.MouseMove(firstEnd, RawInputModifiers.RightMouseButton);
+                window.MouseUp(firstEnd, MouseButton.Right);
             }
             else
             {
@@ -1049,6 +1063,7 @@ public class SliceViewTests : IDisposable
 
             if (useRightSlash)
             {
+                window.MouseDown(SlashPoint(devCard, 40), MouseButton.Right);
                 var end = SlashPoint(devCard, 480);
                 window.MouseMove(end, RawInputModifiers.RightMouseButton);
                 window.MouseUp(end, MouseButton.Right);

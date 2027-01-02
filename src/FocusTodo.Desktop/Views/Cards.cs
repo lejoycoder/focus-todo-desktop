@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -599,6 +600,7 @@ public partial class MainView
             Child = inner,
             Tag = item
         };
+        FlyoutBase.SetAttachedFlyout(row, more.Flyout);
         doneCheck.Click += async (_, _) => await OnTodoCheckboxClickedAsync(row, item);
         EnableCardInteractions(row, item);
         return row;

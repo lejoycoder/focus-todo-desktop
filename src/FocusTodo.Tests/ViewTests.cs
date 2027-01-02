@@ -319,6 +319,54 @@ public class ViewTests : IDisposable
         finally { window.Close(); }
     }
 
+    [AvaloniaTheory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ShortRightPressSharesRowMenuButEightDipExcursionSuppressesIt(bool done, bool archived)
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        var todo = new Todo("one", "核对发布清单\n- [x] 核对版本\n- [ ] 确认安装目录", 1)
+        {
+            Done = done, ArchivedAt = archived ? 123 : null
+        };
+        await vm.AddAsync(todo);
+        vm.ShowCompleted = true;
+        if (archived) vm.SelectSmartView(SmartView.Archived);
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var clipboard = new MemoryClipboard();
+        var view = new MainView(vm, drawer) { TextClipboard = clipboard };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var row = view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo);
+            var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+            var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+            var at = row.TranslatePoint(new Point(135, 20), window)!.Value;
+            window.MouseDown(at, MouseButton.Right);
+            window.MouseMove(at + new Point(8, 0), RawInputModifiers.RightMouseButton);
+            window.MouseUp(at, MouseButton.Right);
+            Assert.False(menu.IsOpen);
+            Assert.Equal(done, Assert.Single(vm.Store.Todos).Done);
+
+            window.MouseDown(at, MouseButton.Right);
+            window.MouseUp(at + new Point(7, 0), MouseButton.Right);
+            var presenter = AssertOpenMenuFlyoutPresenter(window, menu);
+            var items = presenter.GetVisualDescendants().OfType<MenuItem>().ToArray();
+            Assert.Equal("复制", items[0].Header);
+            Assert.Equal("编辑", items[1].Header);
+            Click(window, items[0]);
+            Assert.Equal(todo.Text, clipboard.Text);
+            clipboard.Text = null;
+            DoubleClickAt(window, at);
+            Assert.Equal(todo.Text, clipboard.Text);
+        }
+        finally { window.Close(); }
+    }
+
     [AvaloniaFact]
     public async Task CardMoreMenuExcludesMoveUpDownAndIncludesCoreActions()
     {
@@ -1456,6 +1504,30 @@ public class ViewTests : IDisposable
         finally { window.Close(); }
     }
 
+    private sealed class MemoryClipboard : ITextClipboard
+    {
+        public string? Text { get; set; }
+        public bool Fail { get; set; }
+        public Task SetTextAsync(string text)
+        {
+            if (Fail) throw new InvalidOperationException("剪贴板忙");
+            Text = text;
+            return Task.CompletedTask;
+        }
+    }
+
+    private static void EditFromMenu(Window window, Control title)
+    {
+        var row = title.GetVisualAncestors().OfType<Border>().First(b => b.Tag is Todo);
+        var more = row.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "More");
+        Click(window, more);
+        var menu = Assert.IsType<MenuFlyout>(more.Flyout);
+        menu.Items.OfType<MenuItem>().Single(m => Equals(m.Header, "编辑")).RaiseEvent(new(MenuItem.ClickEvent));
+        menu.Hide();
+        Avalonia.Threading.Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+    }
+
     private static void DoubleClickAt(Window window, Point at)
     {
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
@@ -1480,7 +1552,7 @@ public class ViewTests : IDisposable
     [AvaloniaTheory]
     [InlineData(false, 1140)]
     [InlineData(true, 420)]
-    public async Task DoubleClickingTodoCardTitleBodyAndBlankAreaOpensEditDialogInDesktopAndDrawer(bool drawerMode, double width)
+    public async Task DoubleClickingTodoCardTitleBodyAndBlankAreaCopiesFullTextInDesktopAndDrawer(bool drawerMode, double width)
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
         var longText = "长待办标题\n正文1\n正文2\n正文3\n正文4\n正文5\n正文6";
@@ -1491,7 +1563,8 @@ public class ViewTests : IDisposable
         using var drawer = new DrawerStateMachine(TimeProvider.System);
         if (drawerMode) drawer.ShowDrawer();
         else drawer.ShowDesktop();
-        var view = new MainView(vm, drawer);
+        var clipboard = new MemoryClipboard();
+        var view = new MainView(vm, drawer) { TextClipboard = clipboard };
         var window = new Window { Content = view, Width = width, Height = 740 };
         window.Show();
         try
@@ -1499,22 +1572,18 @@ public class ViewTests : IDisposable
             window.UpdateLayout();
             Border CardFor(string id) => view.GetVisualDescendants().OfType<Border>()
                 .Single(b => b.Tag is Todo t && t.Id == id);
-            void AssertEditOpenAndClose(string expectedText)
+            void AssertCopied(string expectedText)
             {
-                Assert.True(view.FindControl<Border>("Overlay")!.IsVisible, "Expected edit dialog overlay to open");
-                Assert.Equal("编辑待办", view.FindControl<TextBlock>("DialogTitle")!.Text);
-                Assert.Equal(expectedText,
-                    view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor").Text);
-                window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
-                Avalonia.Threading.Dispatcher.UIThread.RunJobs();
-                window.UpdateLayout();
                 Assert.False(view.FindControl<Border>("Overlay")!.IsVisible);
+                Assert.Equal(expectedText, clipboard.Text);
+                clipboard.Text = null;
+                Assert.Equal("已复制", view.FindControl<TextBlock>("ToastText")!.Text);
             }
 
             // 1. Double-click title of short card
             var shortTitle = CardFor("short").GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "短标题");
             DoubleClick(window, shortTitle);
-            AssertEditOpenAndClose("短标题");
+            AssertCopied("短标题");
 
             // 2. Double-click blank area inside short card (padding / right of short text, left of action buttons)
             var shortCard = CardFor("short");
@@ -1523,39 +1592,31 @@ public class ViewTests : IDisposable
             Assert.NotNull(hit);
             Assert.Equal(shortCard, hit);
             DoubleClickAt(window, blankPoint);
-            AssertEditOpenAndClose("短标题");
+            AssertCopied("短标题");
 
-            // 3. Double-click body of long expandable card (must open edit instead of swallowing click 1 to expand)
+            // 3. Double-click body of long expandable card (must copy even the hidden lines)
             var longCard = CardFor("long");
             Assert.True(longCard.GetVisualDescendants().OfType<Button>().Single(b => b.Name == "ExpandText").IsVisible);
             var longBodyLine = longCard.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "正文1");
             DoubleClick(window, longBodyLine);
-            AssertEditOpenAndClose(longText);
+            AssertCopied(longText);
 
-            // 4. Double-click blank area of checklist-first card and verify saving edits works
+            // 4. Double-click blank area of checklist-first card
             var stepsCard = CardFor("steps");
             var stepsBlank = stepsCard.TranslatePoint(new Point(stepsCard.Bounds.Width - 95, stepsCard.Bounds.Height - 4), window)!.Value;
             DoubleClickAt(window, stepsBlank);
-            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
-            var editor = view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor");
-            Assert.Equal(checklistText, editor.Text);
-            editor.Focus();
-            editor.Text = "- [ ] 双击保存后\n- [x] 第二子任务";
-            var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            vm.PropertyChanged += (_, _) =>
-            {
-                if (vm.Store.Todos.Any(t => t.Id == "steps" && t.Text.StartsWith("- [ ] 双击保存后")))
-                    saved.TrySetResult();
-            };
-            window.KeyPress(Key.Enter, RawInputModifiers.Control, PhysicalKey.Enter, null);
-            await saved.Task.WaitAsync(TimeSpan.FromSeconds(4));
-            Assert.False(view.FindControl<Border>("Overlay")!.IsVisible);
+            AssertCopied(checklistText);
+
+            clipboard.Fail = true;
+            DoubleClick(window, shortTitle);
+            Assert.Equal("剪贴板忙", view.FindControl<TextBlock>("ToastText")!.Text);
+            Assert.Contains("error", view.FindControl<Border>("ToastBar")!.Classes);
         }
         finally { window.Close(); }
     }
 
     [AvaloniaFact]
-    public async Task DoubleClickingInteractiveControlsInsideCardDoesNotOpenEditDialog()
+    public async Task DoubleClickingInteractiveControlsInsideCardDoesNotCopyOrEdit()
     {
         var vm = new MainViewModel(paths, TimeProvider.System);
         var runner = new RecordingRunner();
@@ -1568,7 +1629,8 @@ public class ViewTests : IDisposable
         });
         using var drawer = new DrawerStateMachine(TimeProvider.System);
         drawer.ShowDesktop();
-        var view = new MainView(vm, drawer);
+        var clipboard = new MemoryClipboard();
+        var view = new MainView(vm, drawer) { TextClipboard = clipboard };
         var window = new Window { Content = view, Width = 1140, Height = 740 };
         window.Show();
         try
@@ -1577,6 +1639,7 @@ public class ViewTests : IDisposable
             Border Card() => view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo t && t.Id == "rich");
             void AssertEditDialogDidNotOpen(string controlName)
             {
+                Assert.Null(clipboard.Text);
                 var overlay = view.FindControl<Border>("Overlay")!;
                 var title = view.FindControl<TextBlock>("DialogTitle")!.Text;
                 Assert.False(overlay.IsVisible && title == "编辑待办",
@@ -1655,7 +1718,8 @@ public class ViewTests : IDisposable
         await vm.AddAsync(new Todo("second", "卡片乙", 2));
         using var drawer = new DrawerStateMachine(TimeProvider.System);
         drawer.ShowDesktop();
-        var view = new MainView(vm, drawer);
+        var clipboard = new MemoryClipboard();
+        var view = new MainView(vm, drawer) { TextClipboard = clipboard };
         var window = new Window { Content = view, Width = 1140, Height = 740 };
         window.Show();
         try
@@ -1713,9 +1777,7 @@ public class ViewTests : IDisposable
             window.UpdateLayout();
             var secondTitle = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "卡片乙");
             DoubleClick(window, secondTitle);
-            Assert.True(view.FindControl<Border>("Overlay")!.IsVisible);
-            Assert.Equal("编辑待办", view.FindControl<TextBlock>("DialogTitle")!.Text);
-            Assert.Equal("卡片乙", view.GetVisualDescendants().OfType<TextBox>().Single(t => t.Name == "Editor").Text);
+            Assert.Equal("卡片乙", clipboard.Text);
         }
         finally { window.Close(); }
     }
@@ -2608,7 +2670,7 @@ public class ViewTests : IDisposable
             {
                 window.UpdateLayout();
                 var title = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "核对排期日期");
-                DoubleClick(window, title);
+                EditFromMenu(window, title);
                 window.UpdateLayout();
             }
 
@@ -2713,7 +2775,7 @@ public class ViewTests : IDisposable
         try
         {
             window.UpdateLayout();
-            DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "跨端日期测试"));
+            EditFromMenu(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "跨端日期测试"));
             window.UpdateLayout();
 
             var picker = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due");
@@ -2755,7 +2817,7 @@ public class ViewTests : IDisposable
             await NodeInteropTests.RunCliAsync(paths.Directory, "update", "TODO-1", "--due", "2027-02-14");
             await vm.RefreshAsync();
             window.UpdateLayout();
-            DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "跨端日期测试"));
+            EditFromMenu(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "跨端日期测试"));
             window.UpdateLayout();
             var reopened = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due");
             Assert.Equal(new DateTime(2027, 2, 14), reopened.SelectedDate?.Date);
@@ -2908,7 +2970,7 @@ public class ViewTests : IDisposable
             {
                 window.UpdateLayout();
                 var title = view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == titleText);
-                DoubleClick(window, title);
+                EditFromMenu(window, title);
                 window.UpdateLayout();
             }
 
@@ -3031,7 +3093,7 @@ public class ViewTests : IDisposable
             try
             {
                 window.UpdateLayout();
-                DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "英文区域日历检查"));
+                EditFromMenu(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "英文区域日历检查"));
                 window.UpdateLayout();
 
                 var picker = view.GetVisualDescendants().OfType<CalendarDatePicker>().Single(p => p.Name == "Due");
@@ -3706,7 +3768,7 @@ public class ViewTests : IDisposable
             Pump();
 
             // 2. Edit existing "urgent" todo: verify urgent halo + chip live-update Dark -> Light -> Dark.
-            DoubleClick(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "实时切换主题测试"));
+            EditFromMenu(window, view.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == "实时切换主题测试"));
             Pump();
             var existingPri = view.GetVisualDescendants().OfType<ComboBox>().Single(c => c.Name == "PriorityChoice");
             AssertPriorityChipVisuals(existingPri, "紧急", "#FE9393", "#EF4444", "#24EF4444", "#55EF4444",

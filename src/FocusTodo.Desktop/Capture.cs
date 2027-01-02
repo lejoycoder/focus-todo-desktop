@@ -326,13 +326,17 @@ public static class Capture
                 view.FindControl<Button>("DialogClose")!.RaiseEvent(new(Button.ClickEvent));
                 Pump();
 
-                // 9. Open card "..." MenuFlyout (Dark)
+                // 9. Short right-click opens the same card MenuFlyout (Dark)
                 var more = cardsPanel.GetVisualDescendants().OfType<Button>().FirstOrDefault(b => b.Name == "More");
                 if (more?.Flyout is not MenuFlyout flyout)
                     throw new InvalidOperationException("Offscreen capture failed: no card '...' MenuFlyout available for 09-card-menu-dark.png.");
 
                 var beforeMenu = CaptureCompositorBytes("09-card-menu-dark.png (before)");
-                flyout.ShowAt(more);
+                var row = more.GetVisualAncestors().OfType<Border>().First(b => b.Tag is Todo);
+                var menuAt = row.TranslatePoint(new Point(row.Bounds.Width * 0.65, 20), window)!.Value;
+                window.MouseMove(menuAt);
+                window.MouseDown(menuAt, MouseButton.Right);
+                window.MouseUp(menuAt, MouseButton.Right);
                 try
                 {
                     Pump();
@@ -747,7 +751,7 @@ public static class Capture
         "01-dark-slash-beam.png",
         "02-dark-hitstop-seam.png",
         "03-dark-split-slide.png",
-        "04-dark-combo-multi-slice.png",
+        "04-dark-single-slash-undo.png",
         "05-light-slash-beam.png",
         "06-light-hitstop-seam.png",
         "07-light-split-slide.png",
@@ -800,7 +804,7 @@ public static class Capture
                             Priority = "urgent",
                             Bot = new("小星")
                         },
-                        new Todo("slice-demo-2", "补充右键横划连斩手势与内置轻脆切割音效", previewNow - 180_000)
+                        new Todo("slice-demo-2", "补充右键横划单次斜切手势与内置轻脆切割音效", previewNow - 180_000)
                         {
                             Priority = "high",
                             Bot = new("Shirley")
@@ -816,7 +820,7 @@ public static class Capture
                 string slashFile,
                 string hitStopFile,
                 string splitFile,
-                string? comboFile)
+                string? gestureFile)
             {
                 var runDir = Directory.CreateDirectory(Path.Combine(scratchDir.FullName, theme));
                 var storePath = new StorePaths(runDir.FullName);
@@ -902,10 +906,10 @@ public static class Capture
                     clock.AdvanceMs(112);
                     Save(splitFile);
 
-                    // Optional Frame 4: Concurrent multi-slice + Combo badge + live right-drag trail
-                    if (comboFile != null)
+                    // Optional Frame 4: Right-drag across two rows completes only the first
+                    if (gestureFile != null)
                     {
-                        // Finish first demo slice cleanly so combo scene showcases fresh multi-row slash cleanly.
+                        // Finish first demo slice cleanly.
                         clock.AdvanceMs(240);
                         view.StepSliceAnimations();
                         Pump();
@@ -932,9 +936,9 @@ public static class Capture
                             window.MouseMove(pEnd, RawInputModifiers.RightMouseButton);
                             DrainAndPump();
 
-                            // Now rA is at ~190ms (clean diagonal split!) and rB is at ~80ms (gleaming slash/hit-stop!) + trail + 连斩 ×3!
+                            // Only rA splits. The second row remains open.
                             clock.AdvanceMs(80);
-                            Save(comboFile);
+                            Save(gestureFile);
                             window.MouseUp(pEnd, MouseButton.Right);
                             Pump();
                         }
@@ -951,14 +955,14 @@ public static class Capture
                 "01-dark-slash-beam.png",
                 "02-dark-hitstop-seam.png",
                 "03-dark-split-slide.png",
-                "04-dark-combo-multi-slice.png");
+                "04-dark-single-slash-undo.png");
 
             RenderThemeSequence(
                 "light",
                 "05-light-slash-beam.png",
                 "06-light-hitstop-seam.png",
                 "07-light-split-slide.png",
-                comboFile: null);
+                gestureFile: null);
 
             // Settings dialog screenshots (Dark & Light) showing both slice switches clearly
             foreach (var (theme, fileName) in new[]
@@ -1391,7 +1395,8 @@ public static class Capture
                 };
                 File.WriteAllText(storePath.StoreFile, StoreJson.Serialize(longStore));
 
-                var clock = new DeterministicClock(DateTimeOffset.UtcNow);
+                // Keep the new row after the noon-based samples even on morning runs.
+                var clock = new DeterministicClock(DateTimeOffset.FromUnixTimeMilliseconds(previewNow));
                 var vm = new MainViewModel(storePath, clock);
                 WaitForUiTask(vm.LoadAsync(), "headless enter scroll load");
                 vm.Settings = vm.Settings with { Theme = "dark", SidebarCollapsed = false };

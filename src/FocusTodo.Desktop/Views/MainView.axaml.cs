@@ -158,7 +158,11 @@ public partial class MainView : UserControl
         Cards.Margin = new Thickness(pad, 2, pad, ToastBar.IsVisible ? 64 : 24);
     }
 
-    public MainView() => InitializeComponent();
+    public MainView()
+    {
+        InitializeComponent();
+        TextClipboard = new WindowClipboard(this);
+    }
 
     public MainView(MainViewModel model, DrawerStateMachine machine, TimeProvider? clock = null) : this()
     {

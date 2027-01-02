@@ -5,6 +5,9 @@ namespace FocusTodo.Desktop.Platform;
 
 internal static class WindowsIntegration
 {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    internal static extern int SetCurrentProcessExplicitAppUserModelID(string appId);
+
     [DllImport("user32.dll")] static extern bool IsIconic(nint hwnd);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(nint hwnd, int command);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint hwnd);
