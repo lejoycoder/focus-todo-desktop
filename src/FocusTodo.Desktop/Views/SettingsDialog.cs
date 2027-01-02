@@ -128,6 +128,40 @@ public partial class MainView
         if (Hotkeys != null) quickKeyRow.Children.Add(Label(Hotkeys.QuickAddStatus, Hotkeys.QuickAddRegistered ? "GreenInk" : "InkMuted", 11.5));
         quickKeyRow.Children.Add(KeyCap("Ctrl + Alt + Shift + ."));
 
+        var autoCheck = Switch("AutoCheckUpdates", settings.AutoCheckUpdates);
+        string LastCheck() => vm.Settings.LastUpdateCheckUtc is { } time
+            ? $"上次检查  {time.ToLocalTime():yyyy-MM-dd HH:mm}" : "尚未检查更新";
+        var lastCheck = Label(LastCheck(), "InkMuted", 12);
+        var result = Label("", "AccentInk", 12);
+        result.TextWrapping = TextWrapping.Wrap;
+        result.IsVisible = false;
+        var check = new Button { Classes = { "toolbar" }, Content = "检查更新" };
+        Core.StableUpdate? available = null;
+        check.Click += async (_, _) =>
+        {
+            if (available != null) { ShowUpdate(available); return; }
+            result.IsVisible = true;
+            if (Updates == null) { result.Text = "隔离模式下不检查更新"; return; }
+            check.IsEnabled = false;
+            result.Text = "正在检查更新…";
+            try
+            {
+                available = await Updates.CheckAsync();
+                lastCheck.Text = LastCheck();
+                result.Text = available == null ? "已是最新版本" : $"发现新版本 v{available.Version}";
+                if (available != null) check.Content = "查看详情";
+            }
+            catch (Exception e) { result.Text = UpdateError(e); }
+            finally { check.IsEnabled = true; }
+        };
+        var skipped = new StackPanel { IsVisible = settings.SkippedVersion != null };
+        skipped.Children.Add(SettingRow($"已跳过 v{settings.SkippedVersion}", ActionButton("恢复提醒", () =>
+            _ = Run(async () =>
+            {
+                await vm.SaveSettingsAsync(vm.Settings with { SkippedVersion = null });
+                skipped.IsVisible = false;
+            }), "toolbar")));
+
         var form = new StackPanel
         {
             Spacing = 6,
@@ -151,7 +185,14 @@ public partial class MainView
                 DividerLine(),
                 SettingRow("全局热键", hotkeysToggle),
                 SettingRow("切换显隐", toggleKeyRow),
-                SettingRow("快速新建", quickKeyRow)
+                SettingRow("快速新建", quickKeyRow),
+                DividerLine(),
+                SectionHeader("更新"),
+                SettingRow($"当前版本  v{UpdateService.Current}", check),
+                lastCheck,
+                result,
+                SettingRow("自动检查更新", autoCheck),
+                skipped
             }
         };
 
@@ -180,6 +221,7 @@ public partial class MainView
                     DueReminders = reminders.IsChecked == true,
                     AutoTickOnItemDone = autoTick.IsChecked == true,
                     ArchiveAfterDays = (int)d,
+                    AutoCheckUpdates = autoCheck.IsChecked == true,
                     GlobalHotkeysEnabled = hotkeysToggle.IsChecked == true
                 });
             },

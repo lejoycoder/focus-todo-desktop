@@ -119,6 +119,7 @@ public partial class MainView
 
     private void CloseDialog()
     {
+        download?.Cancel();
         submit = null;
         editor = null;
         populatePicker = null;
@@ -143,6 +144,7 @@ public partial class MainView
         AppIconKind? acceptIcon = null,
         bool showCancel = true)
     {
+        download?.Cancel();
         dialogVersion++;
         sendDialog = false;
         submit = action;

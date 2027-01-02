@@ -49,6 +49,11 @@ public partial class App : Application
             catch (Exception e) { System.Diagnostics.Trace.WriteLine(e); }
             finally { lifetime.Shutdown(); }
         }
+        if (NativeDesktop && options.AllowsBackgroundUpdates)
+        {
+            shell.View.Updates = new UpdateService(vm, Exit);
+            _ = shell.View.Updates.PollAsync(shell);
+        }
         var integration = new DesktopIntegration(options, vm, shell, drawer, Exit);
         nint handle = 0;
         if (NativeDesktop && OperatingSystem.IsWindows())
@@ -110,6 +115,7 @@ public partial class App : Application
             if (onVmSettingsChanged != null) vm.PropertyChanged -= onVmSettingsChanged;
             syncScheduler?.Dispose();
             if (handle != 0) WindowsIntegration.Notify(handle, null);
+            shell.View.Updates?.Dispose();
             integration.Dispose();
             shell.Dispose();
             vm.Shutdown.Dispose();

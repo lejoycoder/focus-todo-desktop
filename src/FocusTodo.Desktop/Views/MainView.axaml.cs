@@ -155,7 +155,9 @@ public partial class MainView : UserControl
     private void SyncToastCardsMargin()
     {
         double pad = IsDrawerMode ? 14 : 28;
-        Cards.Margin = new Thickness(pad, 2, pad, ToastBar.IsVisible ? 64 : 24);
+        UpdateToastBar.IsVisible = updatePending && !ToastBar.IsVisible;
+        Cards.Margin = new Thickness(pad, 2, pad, ToastBar.IsVisible ? 64 :
+            UpdateToastBar.IsVisible ? (IsDrawerMode ? 118 : 80) : 24);
     }
 
     public MainView()

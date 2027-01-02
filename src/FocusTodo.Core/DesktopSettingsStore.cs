@@ -38,6 +38,9 @@ public sealed record DesktopSettings : Extensible
     public bool DueReminders { get; init; } = true;
     public bool CompleteSliceAnimationEnabled { get; init; } = true;
     public bool CompleteSliceSoundEnabled { get; init; } = true;
+    public bool AutoCheckUpdates { get; init; } = true;
+    public DateTimeOffset? LastUpdateCheckUtc { get; init; }
+    public string? SkippedVersion { get; init; }
     public bool GroupByCategory { get; init; } = true;
 }
 

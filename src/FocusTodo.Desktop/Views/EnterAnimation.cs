@@ -406,12 +406,13 @@ public partial class MainView
         if (origin is not { } topLeft) return;
 
         double toastOverlap = 0.0;
-        if (ToastBar.IsVisible)
+        var toast = UpdateToastBar.IsVisible ? UpdateToastBar : ToastBar;
+        if (toast.IsVisible)
         {
-            if (ToastBar.TranslatePoint(new Point(0, 0), Scroller) is { } toastTop && toastTop.Y < viewportHeight)
+            if (toast.TranslatePoint(new Point(0, 0), Scroller) is { } toastTop && toastTop.Y < viewportHeight)
                 toastOverlap = Math.Max(0.0, viewportHeight - toastTop.Y);
             else
-                toastOverlap = (ToastBar.Bounds.Height > 1 ? ToastBar.Bounds.Height : 36.0) + ToastBar.Margin.Bottom;
+                toastOverlap = (toast.Bounds.Height > 1 ? toast.Bounds.Height : 36.0) + toast.Margin.Bottom;
         }
 
         double unobstructedBottom = Math.Max(1.0, viewportHeight - toastOverlap);
