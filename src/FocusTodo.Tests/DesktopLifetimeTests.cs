@@ -493,20 +493,38 @@ public class DesktopLifetimeTests
     [InlineData(true, false, true)]
     [InlineData(true, false, false)]
     [InlineData(false, true, true)]
-    public async Task WindowCloseOrTrayExitFlushesSettingsAndCleansPendingSend(bool tray, bool sending, bool closeToTray)
+    [InlineData(true, false, true, true)]
+    public async Task WindowCloseOrTrayExitFlushesSettingsAndCleansPendingSend(bool tray, bool sending, bool closeToTray, bool upgrade = false)
     {
+        if (upgrade && !OperatingSystem.IsWindows()) return;
         var temp = Directory.CreateTempSubdirectory("focus-lifetime-");
         try
         {
             using var process = Process.Start(new ProcessStartInfo("dotnet")
             {
-                ArgumentList = { typeof(DesktopLifetimeTests).Assembly.Location, temp.FullName, tray.ToString(), sending.ToString(), closeToTray.ToString() },
+                ArgumentList = { typeof(DesktopLifetimeTests).Assembly.Location, temp.FullName, tray.ToString(), sending.ToString(), closeToTray.ToString(), upgrade.ToString() },
                 Environment = { ["ORCA_FOCUS_TODO_DIR"] = temp.FullName, ["TEMP"] = temp.FullName,
                     ["TMP"] = temp.FullName, ["TMPDIR"] = temp.FullName },
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true
             })!;
             var errors = process.StandardError.ReadToEndAsync();
-            try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)); }
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                if (upgrade && OperatingSystem.IsWindows())
+                {
+                    while (!File.Exists(Path.Combine(temp.FullName, "tray-hidden")) && !process.HasExited)
+                        await Task.Delay(20, timeout.Token);
+
+                    // Mirror Setup's cross-process request after the tray window has been hidden.
+                    var directory = temp.FullName.ToUpperInvariant();
+                    var key = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                        System.Text.Encoding.UTF8.GetBytes(directory)))[..16];
+                    using var request = EventWaitHandle.OpenExisting($@"Local\FocusTodoDesktop_{key}_Shutdown");
+                    request.Set();
+                }
+                await process.WaitForExitAsync(timeout.Token);
+            }
             finally
             {
                 if (!process.HasExited)
@@ -585,8 +603,12 @@ public class DesktopLifetimeTests
             vm.AddAsync(new Todo("t", "review\nprivate body") { BotChat = new("Sam", 1) { ChatId = "chat:1" } })
                 .GetAwaiter().GetResult();
         }
+        bool upgrade = args.Length > 4 && bool.Parse(args[4]);
+        using var instance = upgrade
+            ? FocusTodo.Desktop.Platform.SingleInstanceGuard.TryAcquire(args[0], () => throw new Exception("Unexpected wake"))
+            : null;
         NativeMenu? menu = null;
-        return AppBuilder.Configure(() => new App { Options = options, Model = vm }).UseSkia()
+        return AppBuilder.Configure(() => new App { Options = options, Model = vm, Instance = instance }).UseSkia()
             .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
             .AfterSetup(_ => TrayIcon.MenuProperty.Changed.AddClassHandler<TrayIcon>((icon, _) => menu = icon.Menu))
             .AfterSetup(builder => Dispatcher.UIThread.Post(async () =>
@@ -613,6 +635,11 @@ public class DesktopLifetimeTests
                 if (!options.Tray || !closeToTray) return;
 
                 Assert.False(window.IsVisible);
+                if (upgrade)
+                {
+                    File.WriteAllText(Path.Combine(args[0], "tray-hidden"), "");
+                    return;
+                }
                 var exit = menu!.Items.OfType<NativeMenuItem>().Single(item => item.Header == "退出");
                 ((INativeMenuItemExporterEventsImplBridge)exit).RaiseClicked();
             }, DispatcherPriority.Background))

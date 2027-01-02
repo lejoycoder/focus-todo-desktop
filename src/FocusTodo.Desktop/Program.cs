@@ -40,6 +40,9 @@ public static class Program
             using var instance = SingleInstanceGuard.TryAcquire(options.Paths.Directory, wake.Signal);
             if (OperatingSystem.IsWindows() && instance == null) return 0;
 
+            if (OperatingSystem.IsWindows())
+                WindowsIntegration.SetCurrentProcessExplicitAppUserModelID("lejoycoder.FocusTodo.Desktop");
+
             if (options.Theme != null) vm.Settings = vm.Settings with { Theme = options.Theme };
             if (!options.DisableOrca) vm.Connect(new(new Orca.ProcessRunner()), WindowsIntegration.FocusOrcaAsync);
             return AppBuilder.Configure(() => new App
@@ -47,6 +50,7 @@ public static class Program
                 Options = options,
                 Model = vm,
                 NativeDesktop = true,
+                Instance = instance,
                 RegisterWakeHandler = wake.Bind
             }).UsePlatformDetect()
               .With(CreateDesktopSkiaOptions())

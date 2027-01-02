@@ -1,3 +1,4 @@
+using FocusTodo.Desktop.Platform;
 using FocusTodo.Desktop;
 using Microsoft.Extensions.Time.Testing;
 
@@ -5,6 +6,56 @@ namespace FocusTodo.Tests;
 
 public class DrawerTests
 {
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("", false)]
+    [InlineData("\"C:\\New Folder\\FocusTodo.Desktop.exe\"", false)]
+    [InlineData("\"C:\\old\\FocusTodo.Desktop.exe\"", true)]
+    public void StartupRefreshOnlyRewritesAnEnabledMovedEntry(string? current, bool shouldWrite)
+    {
+        string? written = null;
+        var startup = new WindowsStartup(() => current, value => written = value, @"C:\New Folder\FocusTodo.Desktop.exe");
+        startup.RefreshPath();
+        Assert.Equal(shouldWrite ? "\"C:\\New Folder\\FocusTodo.Desktop.exe\"" : null, written);
+    }
+
+    [Theory]
+    [InlineData(@"""C:\Old Folder\FocusTodo.Desktop.exe""  --window-mode drawer --theme dark", "  --window-mode drawer --theme dark")]
+    [InlineData(@"C:\old\FocusTodo.Desktop.exe --no-hotkey", " --no-hotkey")]
+    [InlineData(@"C:\New Folder\FocusTodo.Desktop.exe", null)]
+    [InlineData(@"""C:\New Folder\FocusTodo.Desktop.exe"" --no-tray", null)]
+    [InlineData(@"""C:\old\Other.exe"" --run FocusTodo.Desktop.exe", null)]
+    [InlineData(@"""C:\old\FocusTodo.Desktop.exe", null)]
+    [InlineData(@"""C:\old\FocusTodo.Desktop.exe""junk", null)]
+    public void StartupRefreshPreservesArgumentsAndIgnoresAmbiguousOrUnrelatedCommands(string existing, string? suffix)
+    {
+        string? written = null;
+        var startup = new WindowsStartup(() => existing, value => written = value, @"C:\New Folder\FocusTodo.Desktop.exe");
+        startup.RefreshPath();
+        Assert.Equal(suffix == null ? null : @"""C:\New Folder\FocusTodo.Desktop.exe""" + suffix, written);
+    }
+
+    [Fact]
+    public void OnlyNormalDefaultLaunchCanReadOrRefreshLoginStartup()
+    {
+        var preview = Directory.CreateTempSubdirectory("focus-startup-");
+        try
+        {
+            var isolated = new WindowsStartup(() => throw new Exception("Unexpected startup read"),
+                _ => throw new Exception("Unexpected startup write"), @"C:\Preview\FocusTodo.Desktop.exe");
+            Assert.Null(isolated.InitializeFor(LaunchOptions.Parse(["--data-dir", preview.FullName])));
+            Assert.Null(isolated.InitializeFor(LaunchOptions.Parse([], environment: preview.FullName)));
+            Assert.Null(isolated.InitializeFor(LaunchOptions.Parse(["--data-dir", preview.FullName, "--capture-dir", "out"])));
+
+            string? updated = null;
+            var normal = new WindowsStartup(() => @"C:\Old\FocusTodo.Desktop.exe --no-tray",
+                value => updated = value, @"C:\New\FocusTodo.Desktop.exe");
+            Assert.Same(normal, normal.InitializeFor(LaunchOptions.Parse([], environment: "")));
+            Assert.Equal("\"C:\\New\\FocusTodo.Desktop.exe\" --no-tray", updated);
+        }
+        finally { preview.Delete(true); }
+    }
+
     [Fact]
     public void ReentryCancelsPendingCollapseAndStartsAFreshDelayOnExit()
     {

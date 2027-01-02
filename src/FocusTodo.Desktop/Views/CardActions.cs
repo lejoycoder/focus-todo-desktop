@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.VisualTree;
@@ -9,8 +10,28 @@ using FocusTodo.Core;
 
 namespace FocusTodo.Desktop.Views;
 
+public interface ITextClipboard
+{
+    Task SetTextAsync(string text);
+}
+
+internal sealed class WindowClipboard(Control owner) : ITextClipboard
+{
+    public Task SetTextAsync(string text) =>
+        (TopLevel.GetTopLevel(owner)?.Clipboard ?? throw new InvalidOperationException("无法访问剪贴板"))
+            .SetTextAsync(text);
+}
+
 public partial class MainView
 {
+    public ITextClipboard TextClipboard { get; init; }
+
+    private Task CopyTodoAsync(Todo item) => Run(async () =>
+    {
+        await TextClipboard.SetTextAsync(item.Text);
+        Notify("已复制");
+    });
+
     private const double CardDragThreshold = 8;
     private (Todo Source, Point Start, bool Dragging, IPointer? Pointer)? cardDrag;
     private Control? cardDragTarget;
@@ -18,6 +39,7 @@ public partial class MainView
 
     private IEnumerable<object> CardOptions(Todo item)
     {
+        yield return MenuOption("复制", () => _ = CopyTodoAsync(item), AppIconKind.Copy);
         yield return MenuOption("编辑", () => Edit(item), AppIconKind.Pencil);
         yield return MenuOption(item.BotItem == null ? "绑定 Item" : "换绑 Item",
             () => _ = Run(() => PickAsync(item, false)), AppIconKind.LinkHorizontal);
@@ -77,11 +99,12 @@ public partial class MainView
         yield return del;
     }
 
-    private static bool IsCardInteractiveChild(Visual? source, Visual card)
+    private static bool IsCardInteractiveChild(Visual? source, Visual card, bool excludeMetadata = false)
     {
         for (var current = source; current != null && current != card; current = current.GetVisualParent())
         {
             if (current is Button or CheckBox or TextBox) return true;
+            if (excludeMetadata && current is Control control && control.Classes.Contains("todo-metadata")) return true;
         }
         return false;
     }
@@ -201,10 +224,10 @@ public partial class MainView
     {
         card.DoubleTapped += (_, e) =>
         {
-            if (IsCardInteractiveChild(e.Source as Visual, card)) return;
+            if (IsCardInteractiveChild(e.Source as Visual, card, excludeMetadata: true)) return;
             ClearCardDrag();
             e.Handled = true;
-            Edit(source);
+            _ = CopyTodoAsync(source);
         };
         card.PointerPressed += (_, e) =>
         {

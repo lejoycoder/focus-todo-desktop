@@ -102,8 +102,6 @@ public static class SliceAnimationEngine
     public const double SlotCollapseEndMs = 430.0;
     public const double TotalDurationMs = 440.0;
     public const double MaxCutAngleDegrees = 28.0;
-    public const double ComboWindowMs = 1500.0;
-    public const double ComboFadeStartMs = 1150.0;
     private const double BladeOverhang = 26.0;
 
     private static readonly double[] AutoCenterAngles = [-7.8, -6.2, -9.2, 6.8, -7.0, 8.4];
@@ -462,15 +460,10 @@ public sealed class SliceAnimationCoordinator(TimeProvider clock) : IDisposable
 {
     private readonly List<ActiveSlice> slices = [];
     private int sequenceCounter;
-    private long? lastComboStamp;
-    private int comboCount;
     private bool disposed;
 
     public IReadOnlyList<ActiveSlice> ActiveSlices => slices;
-    public int ComboCount => comboCount;
-    public double ComboOpacity { get; private set; }
-    public bool ComboVisible => comboCount >= 2 && ComboOpacity > 0.005;
-    public bool HasActiveEffects => slices.Count > 0 || ComboVisible;
+    public bool HasActiveEffects => slices.Count > 0;
 
     public bool HasActiveSlice(string todoId)
     {
@@ -500,14 +493,6 @@ public sealed class SliceAnimationCoordinator(TimeProvider clock) : IDisposable
 
         var now = clock.GetTimestamp();
 
-        // Update combo window
-        if (lastComboStamp is { } prev && clock.GetElapsedTime(prev).TotalMilliseconds <= SliceAnimationEngine.ComboWindowMs)
-            comboCount++;
-        else
-            comboCount = 1;
-        lastComboStamp = now;
-        ComboOpacity = comboCount >= 2 ? 1.0 : 0.0;
-
         var slice = new ActiveSlice(todoId, bounds, followingOpenIds, initialScrollOffsetY, cut, now, resource)
         {
             CurrentState = SliceAnimationEngine.Evaluate(cut, 0)
@@ -535,31 +520,6 @@ public sealed class SliceAnimationCoordinator(TimeProvider clock) : IDisposable
             }
         }
 
-        if (lastComboStamp is { } stamp)
-        {
-            double comboAgeMs = Math.Max(0, clock.GetElapsedTime(stamp).TotalMilliseconds);
-            if (comboAgeMs >= SliceAnimationEngine.ComboWindowMs)
-            {
-                comboCount = 0;
-                lastComboStamp = null;
-                ComboOpacity = 0.0;
-            }
-            else if (comboCount >= 2)
-            {
-                if (comboAgeMs <= SliceAnimationEngine.ComboFadeStartMs)
-                    ComboOpacity = 1.0;
-                else
-                    ComboOpacity = Math.Clamp(
-                        1.0 - (comboAgeMs - SliceAnimationEngine.ComboFadeStartMs) /
-                        (SliceAnimationEngine.ComboWindowMs - SliceAnimationEngine.ComboFadeStartMs),
-                        0.0, 1.0);
-            }
-            else
-            {
-                ComboOpacity = 0.0;
-            }
-        }
-
         return removedAny;
     }
 
@@ -577,15 +537,6 @@ public sealed class SliceAnimationCoordinator(TimeProvider clock) : IDisposable
         }
         if (removed == 0) return false;
 
-        if (comboCount > 0)
-        {
-            comboCount = Math.Max(0, comboCount - removed);
-            if (comboCount < 2)
-            {
-                ComboOpacity = 0.0;
-                if (comboCount == 0) lastComboStamp = null;
-            }
-        }
         return true;
     }
 
@@ -594,9 +545,6 @@ public sealed class SliceAnimationCoordinator(TimeProvider clock) : IDisposable
         for (int i = slices.Count - 1; i >= 0; i--)
             slices[i].DisposeResource();
         slices.Clear();
-        comboCount = 0;
-        lastComboStamp = null;
-        ComboOpacity = 0.0;
     }
 
     public void Dispose()

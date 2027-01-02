@@ -37,16 +37,19 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
     }
 
     private readonly Dictionary<string, RowAccumulation> rowStates = new(StringComparer.Ordinal);
-    private readonly HashSet<string> triggeredIds = new(StringComparer.Ordinal);
     private readonly List<(SlicePoint Point, long Timestamp)> trail = [];
 
     private SlicePoint pressOrigin;
     private SlicePoint lastPoint;
     private bool trailActivated;
 
+    public bool HasHit { get; private set; }
     public bool IsTracking { get; private set; }
     public bool HasVisibleTrail => trail.Count >= 2;
-    public bool HasActiveOrFadingTrail => IsTracking || trail.Count > 0;
+    public bool HasActiveOrFadingTrail => (IsTracking && !HasHit) || trail.Count > 0;
+
+    public bool IsShortPress(SlicePoint release) =>
+        IsTracking && !HasHit && !trailActivated && Distance(pressOrigin, release) < MinTrailActivationDistance;
 
     public void Begin(SlicePoint start)
     {
@@ -55,7 +58,7 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
         lastPoint = start;
         trailActivated = false;
         rowStates.Clear();
-        triggeredIds.Clear();
+        HasHit = false;
         trail.Clear();
     }
 
@@ -64,7 +67,7 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
         IReadOnlyList<SlashRowTarget> targets,
         SliceRect? viewportBounds = null)
     {
-        if (!IsTracking) return [];
+        if (!IsTracking || HasHit) return [];
 
         var now = clock.GetTimestamp();
         var previous = lastPoint;
@@ -105,12 +108,13 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
             }
         }
 
-        List<(double TOrder, SlashHit Hit)>? newlyHit = null;
+        double firstEntry = double.PositiveInfinity;
+        SlashHit firstHit = default;
 
         for (int i = 0; i < targets.Count; i++)
         {
             var target = targets[i];
-            if (target.IsDone || triggeredIds.Contains(target.TodoId))
+            if (target.IsDone)
                 continue;
 
             if (!TryIntersectSegmentWithRect(segStart, segEnd, target.Bounds,
@@ -140,9 +144,8 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
             bool triggered = acc.TotalDistance >= MinInRowDistance ||
                              (fullCross && acc.TotalDistance >= MinFullCrossDistance);
 
-            if (!triggered) continue;
-
-            triggeredIds.Add(target.TodoId);
+            if (!trailActivated || !triggered || tEnter >= firstEntry) continue;
+            firstEntry = tEnter;
 
             double vx = acc.LastExit.X - acc.FirstEntry.X;
             double vy = acc.LastExit.Y - acc.FirstEntry.Y;
@@ -157,25 +160,19 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
                 ((acc.FirstEntry.X + acc.LastExit.X) * 0.5) - rowBounds.X,
                 ((acc.FirstEntry.Y + acc.LastExit.Y) * 0.5) - rowBounds.Y);
 
-            newlyHit ??= [];
-            newlyHit.Add((tEnter, new SlashHit(target.TodoId, localAnchor, vx, vy, dir)));
+            firstHit = new SlashHit(target.TodoId, localAnchor, vx, vy, dir);
         }
 
-        if (newlyHit == null) return [];
-        if (newlyHit.Count > 1)
-            newlyHit.Sort((a, b) => a.TOrder.CompareTo(b.TOrder));
-
-        var result = new SlashHit[newlyHit.Count];
-        for (int i = 0; i < newlyHit.Count; i++)
-            result[i] = newlyHit[i].Hit;
-        return result;
+        if (double.IsPositiveInfinity(firstEntry)) return [];
+        HasHit = true;
+        return [firstHit];
     }
 
     public void End()
     {
         IsTracking = false;
         rowStates.Clear();
-        triggeredIds.Clear();
+        HasHit = false;
         PruneTrail();
     }
 
@@ -184,7 +181,7 @@ public sealed class RightClickSlashRecognizer(TimeProvider clock)
         IsTracking = false;
         trailActivated = false;
         rowStates.Clear();
-        triggeredIds.Clear();
+        HasHit = false;
         trail.Clear();
     }
 

@@ -57,7 +57,7 @@ public class RightClickSlashTests
     }
 
     [Fact]
-    public void HighSpeedSingleJumpInterpolatesAcrossAllThreeRowsInOrder()
+    public void FirstCrossedRowLocksUntilReleaseEvenWhenRowsMove()
     {
         var clock = new FakeTimeProvider();
         var recognizer = new RightClickSlashRecognizer(clock);
@@ -67,12 +67,14 @@ public class RightClickSlashTests
         clock.Advance(TimeSpan.FromMilliseconds(16));
         var hits = recognizer.Move(new SlicePoint(560, 200), ThreeOpenRows);
 
-        Assert.Equal(["r1", "r2", "r3"], hits.Select(h => h.TodoId).ToArray());
-        foreach (var hit in hits)
-        {
-            Assert.Equal(1, hit.SlashDirection);
-            Assert.True(hit.Dx > 0 && hit.Dy > 0);
-        }
+        Assert.Equal("r1", Assert.Single(hits).TodoId);
+        var trail = recognizer.GetTrailSnapshot();
+        Assert.Empty(recognizer.Move(new(120, 0), ThreeOpenRows));
+        Assert.Equal(trail, recognizer.GetTrailSnapshot());
+        recognizer.End();
+        recognizer.Begin(new(560, 200));
+        Assert.Equal("r3", Assert.Single(recognizer.Move(new(120, 0), ThreeOpenRows)).TodoId);
+        Assert.Empty(recognizer.Move(new(560, 0), [new("new", new(0, 0, 700, 60), false)]));
     }
 
     [Fact]
@@ -119,7 +121,7 @@ public class RightClickSlashTests
         clock.Advance(TimeSpan.FromMilliseconds(16));
         var hits = recognizer.Move(new SlicePoint(100, 200), mixed);
 
-        Assert.Equal(["open1", "open2"], hits.Select(h => h.TodoId).ToArray());
+        Assert.Equal("open1", Assert.Single(hits).TodoId);
         Assert.All(hits, h => Assert.Equal(-1, h.SlashDirection));
 
         recognizer.End();
@@ -181,12 +183,12 @@ public class RightClickSlashTests
         Assert.Equal("r1", hit.TodoId);
         Assert.True(recognizer.HasVisibleTrail);
 
-        // Tiny incremental moves after another aged-out pause must also resume safely without throwing.
+        // After a hit even a long pause cannot reactivate the trail.
         clock.Advance(TimeSpan.FromMilliseconds(RightClickSlashRecognizer.TrailFadeDurationMs + 20));
         recognizer.PruneTrail();
         Assert.Empty(recognizer.Move(new SlicePoint(166, 40), ThreeOpenRows));
         Assert.Empty(recognizer.Move(new SlicePoint(167, 40), ThreeOpenRows));
-        Assert.True(recognizer.HasVisibleTrail);
+        Assert.False(recognizer.HasVisibleTrail);
     }
 
     [Fact]

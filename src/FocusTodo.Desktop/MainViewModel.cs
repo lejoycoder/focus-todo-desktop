@@ -521,5 +521,8 @@ public sealed partial class MainViewModel(StorePaths paths, TimeProvider clock) 
             undoBefore: Replace(edited with { List = original.List }));
     }
 
+    public Task CompleteBySlashAsync(Todo item) =>
+        SaveAsync(Replace(item), Replace(item.WithDone(true, Now)), "已完成");
+
     public Task ToggleDoneAsync(Todo item) => UpdateAsync(item, item.WithDone(!item.Done, Now));
 }

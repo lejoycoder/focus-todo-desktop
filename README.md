@@ -17,7 +17,7 @@ pwsh -NoProfile -File .\scripts\check.ps1
 
 ```powershell
 pwsh -NoProfile -File .\scripts\capture.ps1
-# 导出完成居中斜切动画关键帧（深/浅双主题、连斩与设置开关，输出至 $env:LOCALAPPDATA\Temp\focus-todo-slice-keyframes）
+# 导出完成居中斜切动画关键帧（深/浅双主题、单条斜切撤销与设置开关，输出至 $env:LOCALAPPDATA\Temp\focus-todo-slice-keyframes）
 pwsh -NoProfile -File .\scripts\capture.ps1 -SliceKeyframes
 # 导出右侧抽屉轻快柔和滑出关键帧（深/浅双主题起滑、半展开与停稳，输出至 $env:LOCALAPPDATA\Temp\focus-todo-drawer-keyframes）
 pwsh -NoProfile -File .\scripts\capture.ps1 -DrawerKeyframes
@@ -47,12 +47,12 @@ dotnet run --no-build --project src/FocusTodo.Desktop -- --data-dir $isolatedDir
 
 ### 常用操作
 
-- **默认标准桌面窗口（方案 A · 静墨清单）**：任务栏常驻、46px 单行一体化顶栏（品牌、侧栏收折、搜索框、筛选/排序、切右侧抽屉、深浅主题与窗口控制）、204px 左侧导航（「视图」含全部待办 / 需我决策 / 今天完成 / 已归档，「按 Bot 聚焦」直滤活跃 Bot，单分类收敛 / 多分类展示「我的分类」，底部单行 Orca 状态与设置）；居中 760px 无框细线清单，支持双击编辑、8px 位移阈值拖拽与抽屉一键互切。
+- **默认标准桌面窗口（方案 A · 静墨清单）**：任务栏常驻、46px 单行一体化顶栏（品牌、侧栏收折、搜索框、筛选/排序、切右侧抽屉、深浅主题与窗口控制）、204px 左侧导航（「视图」含全部待办 / 需我决策 / 今天完成 / 已归档，「按 Bot 聚焦」直滤活跃 Bot，单分类收敛 / 多分类展示「我的分类」，底部单行 Orca 状态与设置）；居中 760px 无框细线清单，支持双击复制完整原文（含 Markdown 子任务）、右键短按或三点菜单复制与编辑、8 DIP 位移阈值拖拽与抽屉一键互切。
 - **安静快速录入与柔和落墨入场**：清单顶部常驻底细线快速录入行（支持选择默认绑定 Bot 并回车直接保存，右侧提供完整表单新建入口，切换视图/形态或失焦保留草稿）；交互式新建待办落地时默认播放「方案 A · 柔和落墨」入场动效（`280ms` 平滑展开与轻滑淡入 + `680ms` 钴蓝微光高亮渐隐，自动遵循系统减少动画偏好，分组模式下自动展开所属折叠分类，超屏自动滚入可视区且不抢占输入框焦点，立刻勾选或右键横划完成时自动还原满高度再执行斜切）；`Ctrl+K` 聚焦搜索；`Ctrl+Alt+.` 切换显隐；`Ctrl+Alt+Shift+.` 快速聚焦录入行（若编辑弹窗已打开则保留草稿并重聚焦正文）；编辑弹窗支持 `Ctrl+Enter` 保存、`Esc` 取消。
 - **系统托盘与关闭行为**：标准窗口点击关闭按钮默认最小化到托盘，可在「应用设置」中改为直接退出；托盘单击/双击或单实例二次启动均可可靠恢复主窗口，右键菜单支持打开主窗口、切换右侧抽屉、快速新建、深浅主题与退出。
 - **拖拽、分类徽章与分组折叠**：多分类跨分类视图默认启用「按分类分组」（置顶「需我决策」并按分类顺序分节，支持点击分组头折叠/展开、一键切换平铺模式并将 `groupByCategory` 持久化至 `desktop-settings.json`）；平铺态与「需我决策」组内为全部含默认分类的待办展示无冲突 `6px` 轻描边图标徽章。同组内拖动待办到另一张卡片切换手动排序，分组态拖到另一分类分组头或异类卡片、或拖到侧栏分类均可直接移分类；移动、归档与删除均支持撤销 Toast。侧栏「我的分类」右侧 `...` 打开管理分类弹窗，支持重命名、删除及 JSON/Markdown 导入导出。
 - **Orca 联动**：卡片三点菜单可绑定、换绑或解绑本机 Bot 事项与对话；点击事项条或对话回链直接打开 Orca，悬停事项条可查看完整问题与选项详情。点击纸飞机图标打开「发送到 Orca」确认框，已绑本机对话默认续发，远程 Bot 仅可新建。
-- **完成居中斜切与右键连斩**：点击未完成待办勾选框自动触发居合斜切动画并播放内置轻脆切割音效，或在待办列表区按住鼠标右键横划/斜划连斩多行（按实际划过斜率即时劈开，短窗口连续完成 `≥ 2` 条展示 `连斩 ×N` 徽标）；状态触发瞬间立即落盘，重开/筛选/外部刷新绝不误播。
+- **完成与撤销**　勾选未完成项或在列表中按住右键划动可完成待办。右划一次只完成沿途首条达到阈值的待办，可在 5 秒内点击底部「撤销」。右键位移达到 8 DIP 后即使回到原点也不会打开菜单。
 - **应用设置**：侧栏左下角或抽屉顶栏进入「应用设置」，可配置默认启动形态、关闭窗口行为、默认主题、抽屉收起延迟、开机自启、完成待办斜切动画与切割音效开关（默认均开启，动画自动遵循系统减少动画偏好）、提醒、事项完成自动勾选、自动归档天数（默认 14 天，0 关闭）及全局热键开关与注册状态。
 
 ## 原生命令行（`focus-todo.exe`）
@@ -82,13 +82,27 @@ $isolatedDir = Join-Path $env:TEMP 'focus-todo-cli-demo'
 
 ## Windows 本地发布
 
+### 当前用户安装包
+
+安装 Inno Setup 6（支持 `x64compatible` 的版本）后，在仓库根运行以下命令。
+
+```powershell
+pwsh -NoProfile -File .\scripts\build-installer.ps1
+```
+
+脚本在独占临时目录调用原有双入口发布，再从当前用户、Program Files (x86)、Program Files 或 PATH 查找 ISCC。可传 `-IsccPath` 指定编译器，传 `-OutputDir` 覆盖默认输出目录。默认生成 `artifacts/FocusTodoSetup.exe`，仅构建，不运行安装程序。
+
+安装前需要 [微软 .NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。安装程序默认写入 `%LOCALAPPDATA%\FocusTodoDesktop`，注册「Focus Todo」开始菜单快捷方式和卸载项。通过 Windows 搜索打开可唤醒同数据目录的现有实例。覆盖安装会通知默认数据目录的驻留实例保存并退出。旧版不支持或等待 8 秒仍未退出时，请从托盘选择「退出」后重试。卸载会清理自启项，并保留 `~/.orca/focus-todo/` 数据。
+
+### 直接发布文件
+
 ```powershell
 pwsh -NoProfile -File .\scripts\publish.ps1
 # 或指定独立输出目录
 pwsh -NoProfile -File .\scripts\publish.ps1 -OutputDir "$env:LOCALAPPDATA\FocusTodoPreview"
 ```
 
-默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。脚本先对 `FocusTodo.sln` 执行一次 Release 构建，再将 `FocusTodo.Desktop.exe`（WinExe）与 `focus-todo.exe`（Console Exe）以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）发布至同一输出目录，共用唯一一份 `FocusTodo.Core.dll`，随目录附带 `THIRD-PARTY-NOTICES.txt`，并清理非 `win-x64` 跨平台原生运行库及历史已移除的 UI 依赖（总目录体积约 25–30 MB，CLI 增量不足 300 KB），需要 .NET 10 运行时。建议在最终目录运行后再开启自启，移动目录后关闭并重新打开自启以更新路径。脚本仅发布文件，**绝不修改系统/用户 `PATH`、注册表或启动应用**。
+默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。脚本先对 `FocusTodo.sln` 执行一次 Release 构建，再将 `FocusTodo.Desktop.exe`（WinExe）与 `focus-todo.exe`（Console Exe）以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）发布至同一输出目录，共用唯一一份 `FocusTodo.Core.dll`，随目录附带 `THIRD-PARTY-NOTICES.txt`，并清理非 `win-x64` 跨平台原生运行库及历史已移除的 UI 依赖（总目录体积约 25–30 MB，CLI 增量不足 300 KB），需要 .NET 10 运行时。迁址后以默认数据目录常规启动，会更新已有的本程序自启路径并保留参数。显式指定 `--data-dir`、通过环境变量切换到其他数据目录或离屏运行时不读写自启项。脚本仅发布文件，**绝不修改系统/用户 `PATH`、注册表或启动应用**。
 
 ## 接入核心库
 

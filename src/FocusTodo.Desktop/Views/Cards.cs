@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Primitives;
 using Avalonia.Controls.Shapes;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
@@ -323,7 +324,9 @@ public partial class MainView
             var sep = Label("·", "InkMuted", 11.5);
             sep.IsVisible = expand.IsVisible;
             footerRow.Children.Add(sep);
-            footerRow.Children.Add(Label($"子任务 {doneSteps} / {totalSteps}", "InkMuted", 11.5));
+            var progress = Label($"子任务 {doneSteps} / {totalSteps}", "InkMuted", 11.5);
+            progress.Classes.Add("todo-metadata");
+            footerRow.Children.Add(progress);
             expand.PropertyChanged += (_, e) =>
             {
                 if (e.Property == IsVisibleProperty) sep.IsVisible = expand.IsVisible;
@@ -473,6 +476,7 @@ public partial class MainView
 
         // Right-side concise metadata (urgent badge, due/done time, category when multi-list, Bot chip)
         var metaControls = BuildInlineMetaControls(item, drawerMode, showCategoryBadge);
+        foreach (var control in metaControls) control.Classes.Add("todo-metadata");
 
         var rowStack = new StackPanel { Spacing = 4 };
         var topGrid = new Grid();
@@ -543,6 +547,7 @@ public partial class MainView
                     Margin = new Thickness(0, 0, 5, 2),
                     Child = tagLabel
                 };
+                chip.Classes.Add("todo-metadata");
                 ToolTip.SetTip(chip, "#" + tag);
                 tagsWrap.Children.Add(chip);
             }
@@ -599,6 +604,7 @@ public partial class MainView
             Child = inner,
             Tag = item
         };
+        FlyoutBase.SetAttachedFlyout(row, more.Flyout);
         doneCheck.Click += async (_, _) => await OnTodoCheckboxClickedAsync(row, item);
         EnableCardInteractions(row, item);
         return row;
