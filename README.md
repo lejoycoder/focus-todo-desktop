@@ -92,7 +92,7 @@ pwsh -NoProfile -File .\scripts\build-installer.ps1
 
 脚本在独占临时目录调用原有双入口发布，再从当前用户、Program Files (x86)、Program Files 或 PATH 查找 ISCC。可传 `-IsccPath` 指定编译器，传 `-OutputDir` 覆盖默认输出目录。默认生成 `artifacts/FocusTodoSetup.exe`，仅构建，不运行安装程序。
 
-安装前需要 [微软 .NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。安装程序默认写入 `%LOCALAPPDATA%\FocusTodoDesktop`，注册「Focus Todo」开始菜单快捷方式和卸载项。通过 Windows 搜索打开可唤醒同数据目录的现有实例。卸载会清理自启项，并保留 `~/.orca/focus-todo/` 数据。
+安装前需要 [微软 .NET 10 Desktop Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。安装程序默认写入 `%LOCALAPPDATA%\FocusTodoDesktop`，注册「Focus Todo」开始菜单快捷方式和卸载项。通过 Windows 搜索打开可唤醒同数据目录的现有实例。覆盖安装会通知默认数据目录的驻留实例保存并退出。旧版不支持或等待 8 秒仍未退出时，请从托盘选择「退出」后重试。卸载会清理自启项，并保留 `~/.orca/focus-todo/` 数据。
 
 ### 直接发布文件
 
@@ -102,7 +102,7 @@ pwsh -NoProfile -File .\scripts\publish.ps1
 pwsh -NoProfile -File .\scripts\publish.ps1 -OutputDir "$env:LOCALAPPDATA\FocusTodoPreview"
 ```
 
-默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。脚本先对 `FocusTodo.sln` 执行一次 Release 构建，再将 `FocusTodo.Desktop.exe`（WinExe）与 `focus-todo.exe`（Console Exe）以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）发布至同一输出目录，共用唯一一份 `FocusTodo.Core.dll`，随目录附带 `THIRD-PARTY-NOTICES.txt`，并清理非 `win-x64` 跨平台原生运行库及历史已移除的 UI 依赖（总目录体积约 25–30 MB，CLI 增量不足 300 KB），需要 .NET 10 运行时。已开启的自启项在桌面程序迁址后首次启动时自动更新。脚本仅发布文件，**绝不修改系统/用户 `PATH`、注册表或启动应用**。
+默认发布至 `$env:LOCALAPPDATA\FocusTodoDesktop`。脚本先对 `FocusTodo.sln` 执行一次 Release 构建，再将 `FocusTodo.Desktop.exe`（WinExe）与 `focus-todo.exe`（Console Exe）以 `win-x64` 框架依赖模式（`--no-self-contained -r win-x64`）发布至同一输出目录，共用唯一一份 `FocusTodo.Core.dll`，随目录附带 `THIRD-PARTY-NOTICES.txt`，并清理非 `win-x64` 跨平台原生运行库及历史已移除的 UI 依赖（总目录体积约 25–30 MB，CLI 增量不足 300 KB），需要 .NET 10 运行时。迁址后以默认数据目录常规启动，会更新已有的本程序自启路径并保留参数。显式指定 `--data-dir`、通过环境变量切换到其他数据目录或离屏运行时不读写自启项。脚本仅发布文件，**绝不修改系统/用户 `PATH`、注册表或启动应用**。
 
 ## 接入核心库
 

@@ -12,6 +12,7 @@ public partial class App : Application
     public LaunchOptions? Options { get; init; }
     public MainViewModel? Model { get; init; }
     public bool NativeDesktop { get; init; }
+    public SingleInstanceGuard? Instance { get; init; }
     public Action<Action>? RegisterWakeHandler { get; init; }
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -55,9 +56,7 @@ public partial class App : Application
             if (Environment.ProcessPath is { } path &&
                 Path.GetFileName(path).Equals("FocusTodo.Desktop.exe", StringComparison.OrdinalIgnoreCase))
             {
-                var startup = WindowsStartup.Create(path);
-                shell.View.Startup = startup;
-                try { startup.RefreshPath(); }
+                try { shell.View.Startup = WindowsStartup.Create(path).InitializeFor(options); }
                 catch (Exception e) { shell.View.Report(e); }
             }
             shell.View.SoundPlayer = new SliceSoundController(new WindowsWaveOutSoundBackend());
@@ -100,9 +99,9 @@ public partial class App : Application
         }
         shell.Main.Closing += (_, e) =>
         {
-            if (e.CloseReason != WindowCloseReason.WindowClosing) return;
+            // Only a user's close request may be redirected to the tray.
+            if (exiting || e.CloseReason != WindowCloseReason.WindowClosing) return;
             e.Cancel = true;
-            if (exiting) return;
             if (integration.HasTray && vm.Settings.CloseToTray) drawer.HideToTray();
             else Dispatch(Exit);
         };
@@ -116,6 +115,7 @@ public partial class App : Application
             vm.Shutdown.Dispose();
             drawer.Dispose();
         };
+        Instance?.RegisterShutdown(() => Dispatch(Exit));
         shell.Start(options.Mode);
         syncScheduler?.Start();
     }

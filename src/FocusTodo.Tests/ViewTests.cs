@@ -1616,6 +1616,42 @@ public class ViewTests : IDisposable
     }
 
     [AvaloniaFact]
+    public async Task DoubleClickingRowBadgesPreservesClipboardButBodyCopiesFullText()
+    {
+        var vm = new MainViewModel(paths, TimeProvider.System);
+        await vm.CreateListAsync("研发");
+        vm.SelectSmartView(SmartView.All);
+        vm.Settings = vm.Settings with { GroupByCategory = false };
+        const string text = "发布检查\n检查目录和版本";
+        await vm.AddAsync(new Todo("badges", text, 1)
+        {
+            Priority = "urgent", Tags = ["发布"], Due = vm.TodayDate.ToString("yyyy-MM-dd"),
+            Bot = new("Desk"), BotChat = new("Desk", 1) { Title = "对话" }
+        });
+        using var drawer = new DrawerStateMachine(TimeProvider.System);
+        drawer.ShowDesktop();
+        var clipboard = new MemoryClipboard { Text = "原有内容" };
+        var view = new MainView(vm, drawer) { TextClipboard = clipboard };
+        var window = new Window { Content = view, Width = 1140, Height = 740 };
+        window.Show();
+        try
+        {
+            window.UpdateLayout();
+            var row = view.GetVisualDescendants().OfType<Border>().Single(b => b.Tag is Todo);
+            TextBlock Label(string label) => row.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Text == label);
+            var category = row.GetVisualDescendants().OfType<Border>().Single(b => b.Name == "CategoryBadge");
+            foreach (var badge in new Control[] { Label("紧急"), category, Label("今天"), Label("Desk"), Label("#发布") })
+            {
+                DoubleClick(window, badge);
+                Assert.Equal("原有内容", clipboard.Text);
+            }
+            DoubleClick(window, Label("检查目录和版本"));
+            Assert.Equal(text, clipboard.Text);
+        }
+        finally { window.Close(); }
+    }
+
+    [AvaloniaFact]
     public async Task DoubleClickingInteractiveControlsInsideCardDoesNotCopyOrEdit()
     {
         var vm = new MainViewModel(paths, TimeProvider.System);

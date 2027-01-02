@@ -50,6 +50,7 @@ public static class Program
                 Options = options,
                 Model = vm,
                 NativeDesktop = true,
+                Instance = instance,
                 RegisterWakeHandler = wake.Bind
             }).UsePlatformDetect()
               .With(CreateDesktopSkiaOptions())

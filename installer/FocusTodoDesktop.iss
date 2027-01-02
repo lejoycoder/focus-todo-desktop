@@ -35,6 +35,48 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: 
 Filename: "{app}\{#AppExe}"; Description: "启动 Focus Todo"; Flags: nowait postinstall skipifsilent
 
 [Code]
+function OpenEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SetEvent(Handle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+function CloseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  Directory, Prefix: String;
+  Request: THandle;
+  I: Integer;
+begin
+  Result := '';
+  if not FileExists(ExpandConstant('{app}\{#AppExe}')) then Exit;
+
+  { Same key as SingleInstanceGuard. Never wake an instance or start an old executable. }
+  Directory := Uppercase(ExpandConstant('{%USERPROFILE}\.orca\focus-todo'));
+  Prefix := 'Local\FocusTodoDesktop_' + Uppercase(Copy(GetSHA256OfString(Utf8Encode(Directory)), 1, 16)) + '_';
+  if not CheckForMutexes(Prefix + 'Mutex') then Exit;
+
+  Result := '请在系统托盘中退出 Focus Todo，然后重试安装。';
+  Request := OpenEvent(2, False, Prefix + 'Shutdown');  { EVENT_MODIFY_STATE }
+  if Request = 0 then Exit;  { Older versions require a manual exit. }
+  try
+    if not SetEvent(Request) then Exit;
+  finally
+    CloseHandle(Request);
+  end;
+
+  { The primary releases the mutex after flushing settings and leaving the UI loop. }
+  for I := 1 to 80 do
+  begin
+    Sleep(100);
+    if not CheckForMutexes(Prefix + 'Mutex') then
+    begin
+      Result := '';
+      Exit;
+    end;
+  end;
+end;
+
 function HasDesktopRuntime: Boolean;
 var
   Root, Base: String;

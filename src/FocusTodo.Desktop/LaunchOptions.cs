@@ -15,7 +15,9 @@ public record LaunchOptions(
     bool CaptureDrawerKeyframes = false,
     bool CaptureEnterKeyframes = false)
 {
-    public static LaunchOptions Parse(string[] args)
+    public bool HasExplicitDataDirectory { get; private init; }
+
+    public static LaunchOptions Parse(string[] args, string? environment = null)
     {
         string? directory = null, theme = null, capture = null, mode = null;
         bool tray = true, hotkey = true, offline = false, showcase = false, sliceKeyframes = false, drawerKeyframes = false, enterKeyframes = false;
@@ -50,7 +52,10 @@ public record LaunchOptions(
                 throw new ArgumentException("离屏截图需要独立的 --data-dir");
             tray = hotkey = false;
         }
-        return new(StorePaths.Resolve(directory), mode, theme, tray, hotkey, capture, offline || capture != null,
-            showcase, sliceKeyframes, drawerKeyframes, enterKeyframes);
+        return new(StorePaths.Resolve(directory, environment), mode, theme, tray, hotkey, capture, offline || capture != null,
+            showcase, sliceKeyframes, drawerKeyframes, enterKeyframes)
+        {
+            HasExplicitDataDirectory = directory != null
+        };
     }
 }

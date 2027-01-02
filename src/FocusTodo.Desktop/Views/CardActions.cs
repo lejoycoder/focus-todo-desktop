@@ -99,11 +99,12 @@ public partial class MainView
         yield return del;
     }
 
-    private static bool IsCardInteractiveChild(Visual? source, Visual card)
+    private static bool IsCardInteractiveChild(Visual? source, Visual card, bool excludeMetadata = false)
     {
         for (var current = source; current != null && current != card; current = current.GetVisualParent())
         {
             if (current is Button or CheckBox or TextBox) return true;
+            if (excludeMetadata && current is Control control && control.Classes.Contains("todo-metadata")) return true;
         }
         return false;
     }
@@ -223,7 +224,7 @@ public partial class MainView
     {
         card.DoubleTapped += (_, e) =>
         {
-            if (IsCardInteractiveChild(e.Source as Visual, card)) return;
+            if (IsCardInteractiveChild(e.Source as Visual, card, excludeMetadata: true)) return;
             ClearCardDrag();
             e.Handled = true;
             _ = CopyTodoAsync(source);

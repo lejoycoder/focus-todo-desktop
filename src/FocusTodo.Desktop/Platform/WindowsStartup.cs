@@ -1,3 +1,4 @@
+using FocusTodo.Core;
 using Microsoft.Win32;
 using System.Runtime.Versioning;
 
@@ -34,10 +35,34 @@ internal sealed class WindowsStartup(Func<string?> read, Action<string?> write, 
         set => write(value ? command : null);
     }
 
+    public WindowsStartup? InitializeFor(LaunchOptions options)
+    {
+        if (options.CaptureDir != null || options.HasExplicitDataDirectory ||
+            Path.GetRelativePath(StorePaths.Resolve(environment: "").Directory, options.Paths.Directory) != ".")
+            return null;
+
+        RefreshPath();
+        return this;
+    }
+
     public void RefreshPath()
     {
-        var current = read();
-        if (!string.IsNullOrEmpty(current) && !string.Equals(current, command, StringComparison.OrdinalIgnoreCase))
-            write(command);
+        var current = read()?.TrimStart();
+        if (string.IsNullOrEmpty(current)) return;
+
+        // Only replace the executable token. Keep the argument tail, including its original quoting.
+        bool quoted = current[0] == '"';
+        int end = quoted ? current.IndexOf('"', 1) : current.IndexOfAny([' ', '\t']);
+        if (end < 0)
+        {
+            if (quoted) return;
+            end = current.Length;
+        }
+        var executable = quoted ? current[1..end] : current[..end];
+        int tail = quoted ? end + 1 : end;
+        if (tail < current.Length && !char.IsWhiteSpace(current[tail])) return;
+        if (!Path.GetFileName(executable.Replace('\\', '/')).Equals("FocusTodo.Desktop.exe", StringComparison.OrdinalIgnoreCase)
+            || executable.Equals(processPath, StringComparison.OrdinalIgnoreCase)) return;
+        write(command + current[tail..]);
     }
 }
